@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/socks5"
 )
 
@@ -77,9 +77,9 @@ func timeoutSeconds(raw string) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%d.%09d", d/time.Second, d%time.Second), "0"), ".")
 }
 
-func (c *controller) outbound() core.Node {
+func (c *controller) outbound() ui.FormSection {
 	p := &c.proxy
-	form := box("gap-4", c.choices(&p.mode, "direct", "直连", "socks5", "SOCKS5 代理", "ssh", "SSH 隧道"))
+	form := section(c.choices("出站方式", &p.mode, "direct", "直连", "socks5", "SOCKS5 代理", "ssh", "SSH 隧道"))
 	if p.mode == "ssh" {
 		s := &c.file.Connection.SSH
 		form.Children = append(form.Children,
@@ -89,15 +89,11 @@ func (c *controller) outbound() core.Node {
 	}
 	if p.mode == "socks5" {
 		form.Children = append(form.Children,
-			box("flex-row gap-4",
-				box("flex-1", c.field("代理主机", &p.host, "IP 地址或域名", false)),
-				box("w-36", c.field("代理端口", &p.port, "1080", false))),
-			box("flex-row gap-4",
-				box("flex-1", c.field("代理用户名", &p.username, "可选", false)),
-				box("flex-1", c.field("代理密码", &p.password, "可选", true))))
+			c.field("代理主机", &p.host, "IP 地址或域名", false),
+			c.field("代理端口", &p.port, "1080", false),
+			c.field("代理用户名", &p.username, "可选", false),
+			c.field("代理密码", &p.password, "可选", true))
 	}
-	form.Children = append(form.Children, box("flex-row items-end gap-2",
-		box("w-36", c.field("连接超时", &c.seconds, "默认 15", false)),
-		text("秒", "text-sm text-slate-600 py-2")))
+	form.Children = append(form.Children, ui.FormRow{Title: "连接超时", Control: box("flex-row items-center gap-2", box("w-24", ui.Input{Label: "连接超时", TestID: "连接超时", DefaultValue: c.seconds, Placeholder: "默认 15", Disabled: c.locked, OnChange: func(v string) { c.seconds = v; c.changed() }}), text("秒", ""))})
 	return form
 }

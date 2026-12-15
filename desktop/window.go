@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"sort"
+	"strings"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"sort"
-	"strings"
+	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/client"
 )
 
@@ -15,13 +17,14 @@ func box(class string, nodes ...core.Node) core.View { return core.View{Class: c
 func text(s, class string) core.Text { return core.Text{Content: s, Class: class} }
 
 func button(label string, primary bool, disabled func() bool, click func()) core.Node {
-	bg, fg := "bg-slate-100 hover:bg-slate-200", "text-slate-700"
+	variant := ui.ButtonSecondary
 	if primary {
-		bg, fg = "bg-teal-700 hover:bg-teal-800", "text-white"
+		variant = ui.ButtonPrimary
 	}
-	return base.Button{Class: "rounded-lg items-center px-4 py-2 disabled:opacity-50 " + bg, Disabled: disabled, Label: label,
-		OnPress: func(core.PressEvent) { click() }, Children: []core.Node{text(label, "text-sm font-semibold "+fg)}}
+	return ui.Button{Text: label, Variant: variant, Disabled: disabled, OnPress: click}
 }
+
+func section(rows ...core.Node) ui.FormSection { return ui.FormSection{Children: rows} }
 
 func (c *controller) changed() {
 	c.dirty = true
@@ -29,37 +32,35 @@ func (c *controller) changed() {
 }
 
 func (c *controller) field(label string, value *string, hint string, secret bool) core.Node {
-	return box("gap-1.5", text(label, "text-xs font-semibold text-slate-600"),
-		base.Input{Label: label, TestID: label, DefaultValue: *value, Placeholder: hint, Masked: secret, Disabled: c.locked, NoAutoCorrect: true,
-			Class:    "h-9 border border-slate-200 rounded-lg px-3 bg-white text-sm text-slate-900 focus:border-teal-600",
-			OnChange: func(s string) { *value = s; c.changed() }})
+	return ui.FormField{Title: label, Input: base.Input{TestID: label, DefaultValue: *value, Placeholder: hint, Masked: secret, Disabled: c.locked, NoAutoCorrect: true,
+		OnChange: func(s string) { *value = s; c.changed() }}}
 }
 
-func (c *controller) choices(current *string, options ...string) core.Node {
-	row := box("flex-row gap-2")
+func choiceRow(title string, get func() string, set func(string), disabled func() bool, options ...string) core.Node {
+	tabs := ui.Tabs[string]{Label: title, Value: get, OnChange: set}
 	for i := 0; i < len(options); i += 2 {
-		value, label := options[i], options[i+1]
-		row.Children = append(row.Children, button(label, *current == value, c.locked, func() {
-			if *current == value {
-				return
-			}
-			*current = value
-			if current == &c.file.VPN.Protocol {
-				c.file.VPN.ATrust = nil
-				c.file.VPN.EasyConnect = nil
-				c.file.VPN.Topsec = nil
-				c.file.Connection.Reconnect = nil
-			}
-			c.changed()
-			c.redraw()
-		}))
+		tabs.Options = append(tabs.Options, ui.Option[string]{Value: options[i], Label: options[i+1], Disabled: disabled})
 	}
-	return row
+	return ui.FormRow{Title: title, Control: tabs}
 }
 
-func (c *controller) gateway() core.Node {
+func (c *controller) choices(title string, current *string, options ...string) core.Node {
+	return choiceRow(title, func() string { return *current }, func(value string) {
+		*current = value
+		if current == &c.file.VPN.Protocol {
+			c.file.VPN.ATrust = nil
+			c.file.VPN.EasyConnect = nil
+			c.file.VPN.Topsec = nil
+			c.file.Connection.Reconnect = nil
+		}
+		c.changed()
+		c.redraw()
+	}, c.locked, options...)
+}
+
+func (c *controller) gateway() ui.FormSection {
 	v := &c.file.VPN
-	form := box("gap-3", c.choices(&v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
+	form := section(c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
 		c.field("网关地址", &v.Server, "https://vpn.example.com", false),
 		c.field("用户名", &v.Username, "VPN 账号", false),
 		c.field("密码", &v.Password, "输入密码", true))
@@ -115,7 +116,7 @@ func (c *controller) applyHosts() error {
 func separator(r rune) bool { return r == ',' || r == '，' || r == '\n' }
 
 func (c *controller) listField(label string, values *[]string, hint string) core.Node {
-	return box("gap-1", text(label, "text-xs font-semibold text-slate-600"), base.Input{DefaultValue: strings.Join(*values, ", "), Label: label, TestID: label, Placeholder: hint, Disabled: c.locked, Class: "h-9 px-3 border border-slate-200 rounded-lg text-sm text-slate-900", OnChange: func(s string) {
+	return ui.FormField{Title: label, Input: base.Input{DefaultValue: strings.Join(*values, ", "), Label: label, TestID: label, Placeholder: hint, Disabled: c.locked, OnChange: func(s string) {
 		parts := strings.FieldsFunc(s, separator)
 		*values = nil
 		for _, v := range parts {
@@ -124,18 +125,18 @@ func (c *controller) listField(label string, values *[]string, hint string) core
 			}
 		}
 		c.changed()
-	}})
+	}}}
 }
 
-func (c *controller) rules() core.Node {
+func (c *controller) rules() ui.FormSection {
 	n := &c.file.Network
-	form := box("gap-3")
+	form := section()
 	if n.Mode == "tun" {
 		r := &n.Routes
 		if r.Mode == "" {
 			r.Mode = "auto"
 		}
-		form.Children = append(form.Children, text("路由模式", "text-sm text-slate-600"), c.choices(&r.Mode, "auto", "自动获取", "manual", "手动配置"))
+		form.Children = append(form.Children, c.choices("路由模式", &r.Mode, "auto", "自动获取", "manual", "手动配置"))
 		if r.Mode == "manual" {
 			form.Children = append(form.Children, c.listField("包含网段", &r.Include, "10.0.0.0/8, 192.168.0.0/16"))
 		}
@@ -145,7 +146,7 @@ func (c *controller) rules() core.Node {
 	if d.Mode == "" {
 		d.Mode = "disabled"
 	}
-	form.Children = append(form.Children, text("DNS 模式", "text-sm text-slate-600"), c.choices(&d.Mode, "auto", "自动", "manual", "手动", "disabled", "禁用"))
+	form.Children = append(form.Children, c.choices("DNS 模式", &d.Mode, "auto", "自动", "manual", "手动", "disabled", "禁用"))
 	if d.Mode == "manual" {
 		form.Children = append(form.Children, c.listField("DNS 服务器", &d.Servers, "多个 IPv4 地址用逗号分隔"))
 	}
@@ -156,32 +157,30 @@ func (c *controller) rules() core.Node {
 	return form
 }
 
-func (c *controller) editor() core.Node {
+func (c *controller) editor() ui.FormSection {
 	n, conn := &c.file.Network, &c.file.Connection
 	switch c.tab.Get() {
 	case "本机接入":
-		form := box("gap-4", c.choices(&n.Mode, "socks", "SOCKS5", "tun", "系统 TUN"))
+		form := section(c.choices("接入模式", &n.Mode, "socks", "SOCKS5", "tun", "系统 TUN"))
 		if n.Mode == "socks" {
 			if n.SocksListen == "" {
 				n.SocksListen = "127.0.0.1:1081"
 			}
-			form.Children = append(form.Children, c.field("本地监听地址", &n.SocksListen, "127.0.0.1:1081", false), text("端口填 0 可自动分配，例如 127.0.0.1:0。", "text-xs text-slate-500"))
+			form.Children = append(form.Children, c.field("本地监听地址", &n.SocksListen, "127.0.0.1:1081", false))
+			form.Footer = "端口填 0 可自动分配，例如 127.0.0.1:0。"
 		} else {
-			form.Children = append(form.Children, text("配置系统网卡与路由需要管理员权限。", "text-sm text-slate-600"))
+			form.Footer = "配置系统网卡与路由需要管理员权限。"
 		}
 		return form
 	case "分流规则", "域名解析":
 		return c.rules()
 	case "出站方式":
 		return c.outbound()
-
 	}
-	form := box("gap-4", c.gateway())
+	form := c.gateway()
 	if c.file.VPN.Protocol == "easyconnect" {
-		form.Children = append(form.Children, box("flex-row items-center gap-3",
-			base.Switch{Label: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
-				OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }, Class: "w-10 h-6 rounded-full bg-slate-300 checked:bg-teal-600", ThumbClass: "size-5 m-0.5 rounded-full bg-white"},
-			text("断线后自动重连", "text-sm text-slate-700")))
+		form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{Label: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
+			OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }}})
 	}
 	return form
 }
@@ -202,39 +201,63 @@ func (c *controller) flow() core.Node {
 	} else if c.proxy.mode == "ssh" {
 		out = "SSH"
 	}
+	// Keep each step's label and live summary inside the same hit target.
 	row := box("flex-row items-center gap-1")
 	for i, item := range []struct {
 		name, detail string
 		icon         *core.SVG
 	}{
-		{"本机接入", mode, lucide.Monitor()}, {rules, summary, lucide.Route()}, {"出站方式", out, lucide.Network()}, {"VPN 网关", protocol, lucide.ShieldCheck()},
+		{"本机接入", mode, lucide.Monitor()},
+		{rules, summary, lucide.Route()},
+		{"出站方式", out, lucide.Network()},
+		{"VPN 网关", protocol, lucide.ShieldCheck()},
 	} {
 		if i > 0 {
-			row.Children = append(row.Children, core.Icon{SVG: lucide.ArrowRight(), Class: "size-4 text-slate-400"})
+			row.Children = append(row.Children, core.Icon{SVG: lucide.ArrowRight(), Class: "size-4 text-text-muted"})
 		}
-		bg, fg := "bg-white border-slate-200 hover:bg-slate-50", "text-slate-700"
-		if item.name == c.tab.Get() {
-			bg, fg = "bg-teal-50 border-teal-600", "text-teal-700"
+		selected := func() bool { return c.tab.Get() == item.name }
+		frame, ink := "border-border hover:bg-surface-hover", "text-text"
+		if selected() {
+			frame, ink = "border-accent bg-accent/5", "text-accent"
 		}
-		row.Children = append(row.Children, base.Button{Label: item.name, Class: "flex-1 gap-1.5 items-center rounded-xl border py-4 " + bg, OnPress: func(core.PressEvent) { c.tab.Set(item.name) }, Children: []core.Node{
-			core.Icon{SVG: item.icon, Class: "size-6 " + fg}, text(item.name, "font-semibold text-sm "+fg), text(item.detail, "text-xs text-slate-500")}})
+		row.Children = append(row.Children, base.Button{
+			Label: item.name, Selected: selected, OnPress: func(core.PressEvent) { c.tab.Set(item.name) },
+			Class: "flex-1 h-20 items-center justify-center gap-2 border rounded-xl focus-visible:border-focus " + frame,
+			Children: []core.Node{
+				box("flex-row items-center gap-2", core.Icon{SVG: item.icon, Class: "size-4 " + ink}, text(item.name, "text-sm font-semibold "+ink)),
+				text(item.detail, "text-xs text-text-muted"),
+			},
+		})
 	}
 	return row
 }
 
+const (
+	headerClass = "h-16 justify-center border-b border-border"
+	footerClass = "h-14 flex-row items-center border-t border-border"
+)
+
+func (c *controller) editorPane(cx *core.Scope) core.Node {
+	form := c.editor()
+	form.CardStyleFunc = func() core.Style {
+		return core.Style{BorderWidth: 1, BorderColor: cx.Palette().Border, Background: cx.Palette().Surface}
+	}
+	return core.Scroll{Class: "flex-1", Children: []core.Node{form}}
+}
+
 func (c *controller) window(cx *core.Scope) core.Node {
-	root := box("flex-1 flex-row bg-white", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
+	root := box("flex-1 flex-row bg-background", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
 		c.refresh.Get()
 		if c.path == "" {
-			return box("flex-1 items-center justify-center gap-4", core.Icon{SVG: lucide.Shield(), Class: "size-12 text-teal-600"}, text("添加 VPN 配置", "text-xl font-semibold text-slate-800"), box("flex-row gap-2", button("新建配置", true, nil, func() { c.dialog.Set("新建配置") }), button("导入 YAML", false, nil, func() { c.pick(cx) })), core.Text{Class: "text-sm text-red-600", ContentFunc: c.notice.Get})
+			return box("flex-1 items-center justify-center gap-4", core.Icon{SVG: lucide.Shield(), Class: "size-12 text-accent"}, text("添加 VPN 配置", "text-xl font-semibold"), box("flex-row gap-2", button("新建配置", true, nil, func() { c.dialog.Set("新建配置") }), button("导入 YAML", false, nil, func() { c.pick(cx) })), core.Text{Class: "text-sm text-danger", ContentFunc: c.notice.Get})
 		}
-		return box("flex-1 p-6 gap-5",
-			core.Dynamic(func(*core.Scope) core.Node { return c.sessionHeader(cx) }),
-			core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.notice.Get(); return c.flow() }),
-			box("flex-1 rounded-xl border border-slate-200 p-5 gap-4",
-				core.Text{Class: "text-base font-semibold text-slate-900", ContentFunc: c.tab.Get},
-				core.Dynamic(func(*core.Scope) core.Node { return core.Scroll{Class: "flex-1", Children: []core.Node{c.editor()}} })),
-			box("flex-row items-center gap-3", core.Text{Class: "flex-1 text-xs text-slate-600", ContentFunc: c.notice.Get},
+		return box("flex-1",
+			box(headerClass+" px-6",
+				core.Dynamic(func(*core.Scope) core.Node { return c.sessionHeader(cx) })),
+			box("flex-1 px-6 py-5 gap-5",
+				core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.notice.Get(); return c.flow() }),
+				core.Dynamic(c.editorPane)),
+			box(footerClass+" px-6 gap-3", core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
 				button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
 				button("保存配置", true, c.locked, func() { c.save() })))
 	}), core.Dynamic(func(*core.Scope) core.Node { return c.modal(cx) }))

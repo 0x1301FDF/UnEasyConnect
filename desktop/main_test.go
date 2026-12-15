@@ -39,6 +39,12 @@ func TestTraySettings(t *testing.T) {
 	if nsgotest.Target() != "" {
 		window.Screenshot("gateway")
 	}
+	window.Press("id:更多操作")
+	app.ChoosePopup("重命名…")
+	window.Clear("id:配置名称")
+	window.Type("id:配置名称", "office")
+	window.Press("确定")
+	window.Press("office")
 	window.Press("aTrust")
 	window.Find("text:认证域")
 	window.Press("本机接入")

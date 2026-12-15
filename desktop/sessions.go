@@ -134,7 +134,7 @@ func (c *controller) showLogs(path string) {
 		title += " · " + c.name(path)
 	}
 	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(*core.Scope) core.Node {
-		return core.Scroll{Class: "flex-1 bg-white p-5", Children: []core.Node{core.Text{Class: "text-sm text-slate-800", ContentFunc: func() string {
+		return core.Scroll{Class: "flex-1 bg-background p-5", Children: []core.Node{core.Text{Class: "text-sm", ContentFunc: func() string {
 			log := c.logs.Get()
 			if path != "" {
 				log = c.history[path]
@@ -150,12 +150,12 @@ func (c *controller) showLogs(path string) {
 func (c *controller) sessionHeader(cx *core.Scope) core.Node {
 	c.changes.Get()
 	path := c.path
-	row := box("flex-row gap-2 items-center", text(c.name(path), "flex-1 text-xl font-bold text-slate-900"))
+	row := box("flex-row gap-2 items-center", text(c.name(path), "flex-1 text-xl font-bold"))
 	if s := c.sessions[path]; s != nil {
 		if addr := s.listen; addr != "" {
 			row.Children = append(row.Children, button(addr+" · 复制", false, nil, func() { cx.SetClipboard(addr) }))
 		}
-		row.Children = append(row.Children, text(s.state, "text-sm text-slate-600"))
+		row.Children = append(row.Children, text(s.state, "text-sm text-text-muted"))
 	}
 	row.Children = append(row.Children, button("日志", false, nil, func() { c.showLogs(path) }))
 	if s := c.sessions[path]; s != nil {
@@ -169,7 +169,7 @@ func (c *controller) sessionHeader(cx *core.Scope) core.Node {
 // Independent controls for Linux desktops without a tray host.
 func (c *controller) openSession() {
 	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "session", Title: "VPN 连接", Width: 360, Height: 420}, func(*core.Scope) core.Node {
-		return box("flex-1 gap-4 bg-white p-5", core.Text{ContentFunc: c.status.Get, Class: "font-semibold text-slate-800"},
+		return box("flex-1 gap-4 bg-background p-5", core.Text{ContentFunc: c.status.Get, Class: "font-semibold"},
 			core.Dynamic(func(*core.Scope) core.Node {
 				c.refresh.Get()
 				c.changes.Get()
