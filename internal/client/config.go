@@ -1,0 +1,416 @@
+package client
+
+import (
+	"bytes"
+	"errors"
+	"gopkg.in/yaml.v3"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"uneasyconnect/internal/easyconnect"
+)
+
+type SSHOptions struct {
+	Host       string `yaml:"host"`
+	ConfigFile string `yaml:"config_file,omitempty"`
+	Executable string `yaml:"executable,omitempty"`
+}
+
+type Config struct {
+	session        *session
+	SSH            SSHOptions
+	Reconnect      bool
+	Hosts          map[string][]netip.Addr
+	TopsecDeviceID string `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
+	TOTPSecret     string `json:"totp_secret" yaml:"totp_secret"`
+	ClientCert     string `json:"client_cert" yaml:"client_cert"`
+	ClientKey      string `json:"client_key" yaml:"client_key"`
+	Protocol       string `json:"protocol" yaml:"protocol"`
+	ATrustDomain   string `json:"atrust_domain" yaml:"atrust_domain"`
+	Server         string `json:"server" yaml:"server"`
+	Mode           string `json:"mode" yaml:"mode"`
+	Outbound       string `json:"outbound" yaml:"outbound"`
+	Proxy          string `json:"proxy" yaml:"proxy"`
+	Username       string `json:"username" yaml:"username"`
+	Password       string `json:"password" yaml:"password"`
+	Insecure       bool   `json:"insecure" yaml:"insecure"`
+	CA             string `json:"ca" yaml:"ca"`
+	Listen         string `json:"listen" yaml:"listen"`
+	Routes         string `json:"routes" yaml:"routes"`
+	DNS            string `json:"dns" yaml:"dns"`
+	DNSDomains     string `json:"dns_domains" yaml:"dns_domains"`
+	Exclude        string `json:"exclude" yaml:"exclude"`
+	Target         string `json:"target" yaml:"target"`
+	TargetInsecure bool   `json:"target_insecure" yaml:"target_insecure"`
+	Timeout        string `json:"timeout" yaml:"timeout"`
+}
+
+// Profile is the only accepted external schema. Config is the normalized
+// runtime representation shared by the protocol implementations.
+type Profile struct {
+	VPN struct {
+		Protocol    string              `yaml:"protocol"`
+		Server      string              `yaml:"server"`
+		Username    string              `yaml:"username"`
+		Password    string              `yaml:"password"`
+		Topsec      *TopsecOptions      `yaml:"topsec,omitempty"`
+		ATrust      *ATrustOptions      `yaml:"atrust,omitempty"`
+		EasyConnect *EasyConnectOptions `yaml:"easyconnect,omitempty"`
+	} `yaml:"vpn"`
+	Connection struct {
+		Transport string     `yaml:"transport,omitempty"`
+		SSH       SSHOptions `yaml:"ssh,omitempty"`
+		Reconnect *bool      `yaml:"reconnect,omitempty"`
+		Timeout   string     `yaml:"timeout"`
+		UseProxy  bool       `yaml:"use_proxy"`
+		ProxyURL  string     `yaml:"proxy_url"`
+		TLS       struct {
+			Verify *bool  `yaml:"verify,omitempty"`
+			CA     string `yaml:"ca"`
+		} `yaml:"tls"`
+	} `yaml:"connection"`
+	Network struct {
+		Hosts       map[string]string `yaml:"hosts"`
+		Mode        string            `yaml:"mode"`
+		SocksListen string            `yaml:"socks_listen"`
+		Routes      struct {
+			Mode    string   `yaml:"mode"`
+			Include []string `yaml:"include"`
+			Exclude []string `yaml:"exclude"`
+		} `yaml:"tun_routes"`
+		DNS struct {
+			Mode    string   `yaml:"mode"`
+			Servers []string `yaml:"servers"`
+			Domains []string `yaml:"domains"`
+		} `yaml:"dns"`
+	} `yaml:"network"`
+}
+
+func loadConfig(path string) (Config, error) { return loadCommandConfig(path, "", "", false) }
+
+func loadCommandConfig(path, diagnostic, target string, targetInsecure bool) (Config, error) {
+	var c Config
+	if path == "" {
+		return c, errors.New("-config is required; no default configuration file")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	return parseCommandConfig(b, path, diagnostic, target, targetInsecure)
+}
+
+func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecure bool) (Config, error) {
+	var c Config
+	var doc yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	if dec.Decode(&doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return c, errors.New("configuration must be a YAML mapping")
+	}
+	var extra yaml.Node
+	if dec.Decode(&extra) != io.EOF {
+		return c, errors.New("configuration must contain exactly one document")
+	}
+	if err := validateConfigNode(doc.Content[0]); err != nil {
+		return c, err
+	}
+	var raw Profile
+	dec = yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if dec.Decode(&raw) != nil {
+		return c, errors.New("configuration contains unknown fields or invalid field types; use the nested YAML examples in configs/")
+	}
+	c.Protocol = raw.VPN.Protocol
+	c.Server = raw.VPN.Server
+	c.Username = raw.VPN.Username
+	c.Password = raw.VPN.Password
+	if c.Protocol != "easyconnect" && c.Protocol != "atrust" && c.Protocol != "topsec" {
+		return c, errors.New("vpn.protocol must be easyconnect, atrust or topsec")
+	}
+	if raw.VPN.Topsec != nil {
+		if c.Protocol != "topsec" {
+			return c, errors.New("vpn.topsec requires protocol topsec")
+		}
+		c.TopsecDeviceID = raw.VPN.Topsec.DeviceID
+	}
+	if raw.VPN.ATrust != nil {
+		if c.Protocol != "atrust" {
+			return c, errors.New("vpn.atrust requires protocol atrust")
+		}
+		c.ATrustDomain = raw.VPN.ATrust.AuthDomain
+	}
+	if raw.VPN.EasyConnect != nil {
+		if c.Protocol != "easyconnect" {
+			return c, errors.New("vpn.easyconnect requires protocol easyconnect")
+		}
+		c.TOTPSecret = raw.VPN.EasyConnect.TOTPSecret
+		c.ClientCert = raw.VPN.EasyConnect.Certificate.Cert
+		c.ClientKey = raw.VPN.EasyConnect.Certificate.Key
+	}
+	u, e := url.Parse(c.Server)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return c, errors.New("vpn.server must be an HTTPS gateway URL")
+	}
+	if u.Port() != "" {
+		port, e := strconv.Atoi(u.Port())
+		if e != nil || port < 1 || port > 65535 {
+			return c, errors.New("invalid gateway port")
+		}
+	}
+	c.Reconnect = c.Protocol == "easyconnect"
+	if raw.Connection.Reconnect != nil {
+		if *raw.Connection.Reconnect && c.Protocol != "easyconnect" {
+			return c, errors.New("connection.reconnect currently requires easyconnect")
+		}
+		c.Reconnect = *raw.Connection.Reconnect
+	}
+	c.Timeout = raw.Connection.Timeout
+	if c.Timeout == "" {
+		c.Timeout = "15s"
+	}
+	if d, e := time.ParseDuration(c.Timeout); e != nil || d <= 0 {
+		return c, errors.New("connection.timeout must be a positive duration")
+	}
+	c.Outbound = raw.Connection.Transport
+	if c.Outbound == "" {
+		c.Outbound = "direct"
+		if raw.Connection.UseProxy {
+			c.Outbound = "socks5"
+		}
+	}
+	if c.Outbound != "socks5" && raw.Connection.UseProxy {
+		return c, errors.New("use_proxy conflicts with connection.transport")
+	}
+	if c.Outbound == "ssh" {
+		c.SSH = raw.Connection.SSH
+		if !validSSHHost(c.SSH.Host) {
+			return c, errors.New("connection.ssh.host must be an SSH alias or hostname")
+		}
+		if p := c.SSH.ConfigFile; p != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~/") {
+			c.SSH.ConfigFile = filepath.Join(filepath.Dir(path), p)
+		}
+	} else if raw.Connection.SSH != (SSHOptions{}) {
+		return c, errors.New("connection.ssh requires transport: ssh")
+	}
+	if c.Outbound != "direct" && c.Outbound != "ssh" && c.Outbound != "socks5" {
+		return c, errors.New("connection.transport must be direct, socks5 or ssh")
+	}
+	if c.Outbound == "socks5" {
+		c.Proxy = raw.Connection.ProxyURL
+		if c.Proxy == "" {
+			return c, errors.New("connection.proxy_url required for SOCKS5")
+		}
+	} else if raw.Connection.ProxyURL != "" {
+		return c, errors.New("proxy_url must be empty unless using SOCKS5")
+	}
+	c.Insecure = raw.Connection.TLS.Verify != nil && !*raw.Connection.TLS.Verify
+	c.CA = raw.Connection.TLS.CA
+	switch raw.Network.Mode {
+	case "tun":
+		c.Mode = "connect"
+	case "socks":
+		c.Mode = "socks"
+	default:
+		return c, errors.New("network.mode must be tun or socks; diagnostics use debug subcommands")
+	}
+	c.Listen = raw.Network.SocksListen
+	routeMode := raw.Network.Routes.Mode
+	if routeMode == "" {
+		routeMode = "auto"
+	}
+	switch routeMode {
+	case "auto":
+		c.Routes = "auto"
+		if len(raw.Network.Routes.Include) > 0 {
+			return c, errors.New("tun_routes.include requires mode manual")
+		}
+	case "manual":
+		if len(raw.Network.Routes.Include) == 0 {
+			return c, errors.New("manual tun_routes requires include")
+		}
+		for _, s := range raw.Network.Routes.Include {
+			p, e := netip.ParsePrefix(s)
+			if e != nil || !p.Addr().Is4() || p.Bits() == 0 {
+				return c, errors.New("tun_routes.include requires IPv4 split CIDRs")
+			}
+		}
+		c.Routes = strings.Join(raw.Network.Routes.Include, ",")
+	default:
+		return c, errors.New("tun_routes.mode must be auto or manual")
+	}
+	for _, s := range raw.Network.Routes.Exclude {
+		ip, e := netip.ParseAddr(s)
+		if e != nil || !ip.Is4() {
+			return c, errors.New("tun_routes.exclude requires IPv4 addresses")
+		}
+	}
+	c.Exclude = strings.Join(raw.Network.Routes.Exclude, ",")
+	dnsMode := raw.Network.DNS.Mode
+	if dnsMode == "" {
+		dnsMode = "disabled"
+	}
+	switch dnsMode {
+	case "auto":
+		c.DNS = "auto"
+		if len(raw.Network.DNS.Servers) > 0 {
+			return c, errors.New("dns.servers requires mode manual")
+		}
+	case "disabled":
+		if len(raw.Network.DNS.Servers) > 0 || len(raw.Network.DNS.Domains) > 0 {
+			return c, errors.New("disabled DNS cannot specify servers or domains")
+		}
+	case "manual":
+		if len(raw.Network.DNS.Servers) == 0 {
+			return c, errors.New("manual DNS requires servers")
+		}
+		for _, s := range raw.Network.DNS.Servers {
+			ip, e := netip.ParseAddr(s)
+			if e != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() {
+				return c, errors.New("dns.servers requires unicast IPv4 addresses")
+			}
+		}
+		c.DNS = strings.Join(raw.Network.DNS.Servers, ",")
+	default:
+		return c, errors.New("dns.mode must be auto, manual or disabled")
+	}
+	for _, domain := range raw.Network.DNS.Domains {
+		if len(domain) == 0 || len(domain) > 253 {
+			return c, errors.New("invalid DNS domain")
+		}
+		for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return c, errors.New("invalid DNS domain")
+			}
+			for _, r := range label {
+				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+					return c, errors.New("invalid DNS domain")
+				}
+			}
+		}
+	}
+	c.Hosts = make(map[string][]netip.Addr)
+	for name, value := range raw.Network.Hosts {
+		host, err := easyconnect.NormalizeHost(name)
+		ip, ipErr := netip.ParseAddr(value)
+		if err != nil || ipErr != nil || !easyconnect.ValidHostIP(ip) {
+			return c, errors.New("network.hosts requires exact hostnames mapped to unicast IPv4 addresses")
+		}
+		if _, exists := c.Hosts[host]; exists {
+			return c, errors.New("network.hosts contains duplicate normalized hostnames")
+		}
+		c.Hosts[host] = []netip.Addr{ip}
+	}
+	c.DNSDomains = strings.Join(raw.Network.DNS.Domains, ",")
+	switch diagnostic {
+	case "":
+	case "probe", "login":
+		c.Mode = diagnostic
+	case "routes":
+		c.Mode = "plan"
+	case "check":
+		c.Mode = "check"
+		c.Target = target
+		c.TargetInsecure = targetInsecure
+	default:
+		return c, errors.New("unknown debug command")
+	}
+	if c.Mode == "connect" && len(c.Hosts) > 0 && runtime.GOOS != "darwin" {
+		return c, errors.New("network.hosts in TUN mode currently requires macOS; use SOCKS or debug check on this platform")
+	}
+	if c.Mode != "probe" && (c.Username == "" || c.Password == "") {
+		return c, errors.New("vpn.username and vpn.password required")
+	}
+	if c.Mode == "socks" {
+		host, port, e := net.SplitHostPort(c.Listen)
+		ip, pe := netip.ParseAddr(host)
+		n, ne := strconv.Atoi(port)
+		if e != nil || pe != nil || !ip.IsLoopback() || ne != nil || n < 0 || n > 65535 {
+			return c, errors.New("network.socks_listen requires a loopback IP and port")
+		}
+	}
+	if c.Mode == "check" {
+		u, e := url.Parse(c.Target)
+		if e != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+			return c, errors.New("debug check requires -url with an HTTP(S) target")
+		}
+	}
+	if (c.ClientCert == "") != (c.ClientKey == "") {
+		return c, errors.New("client_certificate.cert and key must be supplied together")
+	}
+	for _, p := range []*string{&c.CA, &c.ClientCert, &c.ClientKey} {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(filepath.Dir(path), *p)
+		}
+	}
+	return c, nil
+}
+
+// Reject aliases, nulls, duplicates and non-string list elements before decoding.
+// Validation errors deliberately do not echo values that may contain credentials.
+func validateConfigNode(n *yaml.Node) error {
+	return validateConfigNodeValues(n, false)
+}
+
+func validateConfigNodeValues(n *yaml.Node, hostValues bool) error {
+	switch n.Kind {
+	case yaml.MappingNode:
+		seen := map[string]bool{}
+		for i := 0; i < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || seen[k.Value] {
+				return errors.New("configuration has duplicate or invalid keys")
+			}
+			seen[k.Value] = true
+			v := n.Content[i+1]
+			if v.Kind == yaml.ScalarNode {
+				want := "!!str"
+				if !hostValues && (k.Value == "verify" || k.Value == "use_proxy" || k.Value == "reconnect") {
+					want = "!!bool"
+				}
+				if v.Tag != want {
+					return errors.New("configuration scalar has an invalid type")
+				}
+			}
+
+			if err := validateConfigNodeValues(n.Content[i+1], k.Value == "hosts"); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode:
+		for _, v := range n.Content {
+			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+				return errors.New("configuration lists must contain strings")
+			}
+		}
+	case yaml.ScalarNode:
+		if n.Tag != "!!str" && n.Tag != "!!bool" {
+			return errors.New("configuration values must have explicit string or boolean types; null is not allowed")
+		}
+	default:
+		return errors.New("configuration aliases are not supported")
+	}
+	return nil
+}
+
+type TopsecOptions struct {
+	DeviceID string `yaml:"device_id"`
+}
+
+type ATrustOptions struct {
+	AuthDomain string `yaml:"auth_domain"`
+}
+
+type EasyConnectOptions struct {
+	TOTPSecret  string `yaml:"totp_secret"`
+	Certificate struct {
+		Cert string `yaml:"cert"`
+		Key  string `yaml:"key"`
+	} `yaml:"client_certificate"`
+}

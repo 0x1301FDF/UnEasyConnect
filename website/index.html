@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>更好的国产VPN客户端 · UnEasyConnect</title>
+    <meta
+      name="description"
+      content="支持直连、SOCKS5 代理和 SSH 隧道的开源 VPN 客户端，可同时连接多个 VPN，适用于 macOS、Windows 和 Linux。"
+    />
+    <link rel="icon" href="logo.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#"><img src="logo.svg" width="38" alt="" />UnEasyConnect</a>
+        <nav>
+          <a href="#ways">连接方式</a><a href="#flow">配置演示</a><a href="#multi">多 VPN 连接</a
+          ><a href="#cli">命令行</a
+          ><a href="https://github.com/NemoAlex/UnEasyConnect#readme">使用文档 ↗</a>
+        </nav>
+        <a class="github" href="https://github.com/NemoAlex/UnEasyConnect" aria-label="GitHub 仓库"
+          ><svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path
+              d="M12 .5a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.9 2.8 1.4 3.5 1.1.1-.8.4-1.4.8-1.7-2.7-.3-5.5-1.3-5.5-5.8 0-1.3.5-2.4 1.3-3.2-.1-.3-.6-1.5.1-3.2 0 0 1-.3 3.3 1.2a11 11 0 0 1 6 0C17.5 4.7 18.5 5 18.5 5c.7 1.7.2 2.9.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.5-2.8 5.5-5.5 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .5"
+            /></svg
+          >GitHub</a
+        >
+      </div>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="wrap split">
+          <div>
+            <div class="tag"><i></i>开源 · 跨平台 VPN 客户端</div>
+            <h1>更好的<span class="keycap">国产VPN</span>客户端</h1>
+            <p>支持 EasyConnect、aTrust 和天融信 TopSAP 协议。<br />三种方式任选，可同时连接多个 VPN。</p>
+            <div class="actions">
+              <a
+                id="open-download"
+                aria-haspopup="dialog"
+                class="button primary"
+                href="https://github.com/NemoAlex/UnEasyConnect/releases"
+                ><svg
+                  viewBox="0 0 24 24"
+                  width="21"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" /></svg
+                >立即下载</a
+              >
+              <a class="button" href="https://github.com/NemoAlex/UnEasyConnect#快速开始"
+                >快速开始 <b>→</b></a
+              >
+            </div>
+            <small>适用于 macOS <em>·</em> Windows <em>·</em> Linux</small>
+          </div>
+          <img
+            class="art"
+            src="network.svg"
+            alt="一台电脑通过直连、SOCKS5 代理和 SSH 隧道同时连接三台 VPN 服务器"
+          />
+        </div>
+      </section>
+      <section class="wrap" id="ways">
+        <h2>三种方式，连接 VPN 服务器</h2>
+        <div class="cards">
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <path d="M36 4 11 37h17l-3 23 28-36H34Z" fill="#53e1ae" />
+            </svg>
+            <h3>直连</h3>
+            <p>当前网络可以访问 VPN 服务器时，填好网关地址和账号即可直接连接。</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <path d="M12 44 32 16l20 28" fill="none" />
+              <circle cx="32" cy="16" r="10" fill="#b098ff" />
+              <circle cx="12" cy="45" r="9" />
+              <circle cx="52" cy="45" r="9" fill="#b098ff" />
+            </svg>
+            <h3>SOCKS5 代理</h3>
+            <p>本机无法直达网关时，通过能访问 VPN 服务器的 SOCKS5 代理建立连接。</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <g transform="rotate(8 32 32)">
+                <rect x="5" y="10" width="54" height="44" rx="7" fill="#ffb15b" />
+                <path d="m17 24 9 8-9 8m15 0h13" fill="none" />
+              </g>
+            </svg>
+            <h3>SSH 隧道</h3>
+            <p>填写本机 SSH 别名，通过跳板机连接网关。支持 SSH 配置中的多级跳转。</p>
+          </article>
+        </div>
+      </section>
+      <section class="wrap" id="flow">
+        <h2>从本机到 VPN 网关</h2>
+        <p>点击流程节点，试试不同的配置组合。以下为示例，不会修改本机设置。</p>
+        <div class="editor">
+          <div class="steps" role="group" aria-label="连接流程">
+            <button aria-pressed="true">
+              <svg viewBox="0 0 32 32">
+                <rect x="3" y="4" width="26" height="18" rx="3" fill="#90baff" />
+                <path d="M16 22v5m-7 0h14" />
+              </svg>
+              <strong>本机接入</strong><small>系统 TUN</small>
+            </button>
+            <button>
+              <svg viewBox="0 0 32 32">
+                <path d="M8 24V10q0-3 3-3h12m-15 12h12q4 0 4 5" />
+                <g fill="#64e6b7">
+                  <circle cx="8" cy="25" r="4" />
+                  <circle cx="24" cy="7" r="4" />
+                  <circle cx="24" cy="25" r="4" />
+                </g>
+              </svg>
+              <strong>分流规则</strong><small>自动路由</small>
+            </button>
+            <button>
+              <svg viewBox="0 0 32 32">
+                <circle cx="16" cy="16" r="13" fill="#c4afff" />
+                <ellipse cx="16" cy="16" rx="6" ry="13" />
+                <path d="M3 16h26" />
+              </svg>
+              <strong>出站方式</strong><small>直连</small>
+            </button>
+            <button>
+              <svg viewBox="0 0 32 32">
+                <path d="M16 2 28 7v8q0 10-12 15Q4 25 4 15V7Z" fill="#ffbf74" />
+                <path d="m10 15 4 4 8-8" />
+              </svg>
+              <strong>VPN 网关</strong><small>EasyConnect</small>
+            </button>
+          </div>
+          <div class="settings"></div>
+        </div>
+      </section>
+      <script src="flow.js"></script>
+      <section class="wrap split" id="multi">
+        <div>
+          <h2>多个 VPN，独立管理</h2>
+          <p>
+            办公网和实验室内网可以同时在线。每条连接独立认证、保活和重连，断开其中一条，其他连接继续运行。
+          </p>
+          <p>TUN 和 SOCKS5 可混用。多条 TUN 连接要避开路由和 DNS 冲突。</p>
+          <a href="https://github.com/NemoAlex/UnEasyConnect#同时连接多个-vpn">查看多连接配置 →</a>
+        </div>
+        <div class="demo">
+          <div class="row">连接演示 <output aria-live="polite">3 / 3 在线</output></div>
+          <label class="row"
+            ><i></i>办公网 <small>EasyConnect</small><input type="checkbox" role="switch" checked
+          /></label>
+          <label class="row"
+            ><i></i>实验室 <small>aTrust</small><input type="checkbox" role="switch" checked
+          /></label>
+          <label class="row"
+            ><i></i>测试环境 <small>天融信 TopSAP</small><input type="checkbox" role="switch" checked
+          /></label>
+        </div>
+      </section>
+      <section class="wrap portable">
+        <div>
+          <h2>开源安全，绿色干净</h2>
+          <p>代码完全公开，发布包不附带第三方二进制文件。</p>
+          <p>解压即可运行，无需安装官方客户端，也不注册常驻服务。</p>
+        </div>
+        <svg viewBox="0 0 250 180" fill="none" stroke="#152948" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <ellipse cx="122" cy="161" rx="86" ry="9" fill="#bbefdb" stroke="none"/>
+          <g transform="rotate(-5 125 95)">
+            <path d="M54 142V65q0-10 10-10h34l17 15h70q10 0 10 10v62Z" fill="#2ac695"/>
+            <path d="M129 66Q89 71 87 20q46 1 42 46Z" fill="#a0eb87"/>
+            <path d="M137 58Q137 9 195 13q-5 53-58 45Z" fill="#68e4b3"/>
+            <path d="M105 39q29 24 29 54m-2-24q11-22 38-39"/>
+            <path d="M45 94q-1-10 10-10h139q11 0 10 10l-7 50q-1 10-12 10H65q-11 0-12-10Z" fill="#87f0c8"/>
+            <path d="M99 111v9m51-9v9m-34 4q9 12 18 0" stroke-width="5"/>
+          </g>
+          <path d="M37 25q1 13 12 15-11 2-12 15-2-13-12-15 10-2 12-15Zm183 22q1 10 10 12-9 2-10 12-2-10-10-12 8-2 10-12Z" fill="#ffdb5c" stroke-width="2.5"/>
+        </svg>
+      </section>
+      <section class="wrap split" id="cli">
+        <div>
+          <h2>纯命令行，也能运行</h2>
+          <p>服务器上也可以部署。</p>
+          <p>
+            按协议选择 YAML 模板，另存为 <code>vpn.local.yaml</code>，填好网关地址和账号信息。
+            启动后可在终端查看连接日志，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 断开连接。
+          </p>
+          <a href="https://github.com/NemoAlex/UnEasyConnect#2-选择配置模板">获取 YAML 配置模板 →</a>
+        </div>
+        <div class="terminal">
+          <div class="terminal-title"><b aria-hidden="true"></b>macOS / Linux · TUN 模式</div>
+          <div class="commands">
+            <small>编辑配置文件</small>
+            <code>vi vpn.local.yaml</code>
+            <small>在程序目录启动 VPN</small>
+            <code>sudo ./uneasyconnect -config vpn.local.yaml</code>
+            <small>同时连接多个配置</small>
+            <code>sudo ./uneasyconnect -config office.yaml -config lab.yaml</code>
+          </div>
+        </div>
+      </section>
+    </main>
+    <dialog id="download" aria-labelledby="download-title">
+      <form method="dialog">
+        <div class="download-heading">
+          <img src="logo.svg" width="34" alt="" />
+          <h2 id="download-title">下载 UnEasyConnect</h2>
+          <button aria-label="关闭下载窗口" formnovalidate>×</button>
+        </div>
+        <p id="download-status" role="status">正在获取发布版本…</p>
+        <div id="download-options" hidden>
+          <div class="release-picker">
+            <label for="version">发布版本</label>
+            <select id="version" name="version"></select>
+          </div>
+          <fieldset>
+            <legend>客户端</legend>
+            <div class="download-options">
+              <label
+                ><input type="radio" name="edition" value="desktop" checked />
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                  <rect x="3" y="4" width="26" height="18" rx="3" fill="#91efd0" />
+                  <path d="M16 22v5m-7 0h14" />
+                </svg>
+                桌面版</label
+              >
+              <label
+                ><input type="radio" name="edition" value="cli" />
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                  <rect x="2" y="5" width="28" height="22" rx="4" fill="#ffc37d" />
+                  <path d="m8 12 4 4-4 4m9 0h6" />
+                </svg>
+                命令行版</label
+              >
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>操作系统</legend>
+            <div class="download-options">
+              <label><input type="radio" name="system" value="darwin" checked />macOS</label>
+              <label><input type="radio" name="system" value="windows" />Windows</label>
+              <label><input type="radio" name="system" value="linux" />Linux</label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>处理器架构</legend>
+            <div class="download-options">
+              <label
+                ><input type="radio" name="arch" value="arm64" checked /><strong>ARM64</strong
+                ><small id="arm-label">Apple 芯片</small></label
+              >
+              <label
+                ><input type="radio" name="arch" value="amd64" /><strong>x64</strong
+                ><small id="x64-label">Intel 芯片</small></label
+              >
+            </div>
+          </fieldset>
+          <div class="download-file" aria-live="polite"></div>
+          <a class="button primary" id="download-file">下载压缩包</a>
+        </div>
+        <div class="download-links">
+          <a id="source-download" href="https://github.com/NemoAlex/UnEasyConnect/archive/refs/heads/main.zip">下载源码</a>
+          <a id="checksums" hidden>SHA-256 校验文件</a>
+          <a href="https://github.com/NemoAlex/UnEasyConnect/releases">所有版本 ↗</a>
+        </div>
+      </form>
+    </dialog>
+    <script src="download.js"></script>
+    <footer>
+      <div class="wrap bar">
+        <a class="brand" href="#"><img src="logo.svg" width="29" alt="" />UnEasyConnect</a
+        ><a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/LICENSE">AGPL-3.0</a>
+      </div>
+    </footer>
+    <script>
+      const demo = document.querySelector(".demo");
+      function updateCount() {
+        demo.querySelector("output").value = demo.querySelectorAll(":checked").length + " / 3 在线";
+      }
+      demo.addEventListener("change", updateCount);
+      updateCount();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,166 @@
+package systemtun
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log"
+	"net/netip"
+	"sync"
+
+	"golang.zx2c4.com/wireguard/tun"
+)
+
+// Covers Darwin's four-byte prefix and Linux's ten-byte virtio header.
+const packetHeadroom = 16
+
+type PacketTunnel interface {
+	ReadPacket() ([]byte, error)
+	WritePacket([]byte) error
+	Close() error
+}
+type Session struct {
+	Name     string
+	device   tun.Device
+	tunnel   PacketTunnel
+	dnsClose func() error
+	once     sync.Once
+	wg       sync.WaitGroup
+	done     chan struct{}
+	failures chan error
+	closeErr error
+}
+
+func Open(ip netip.Addr, transport PacketTunnel, plan Plan) (*Session, error) {
+	plan, err := Normalize(plan)
+	if err != nil {
+		return nil, err
+	}
+	device, name, err := createDevice(ip, plan)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{Name: name, device: device, tunnel: transport, done: make(chan struct{}), failures: make(chan error, 3)}
+	s.dnsClose, err = configureDNS(name, plan)
+	if err != nil {
+		device.Close()
+		return nil, err
+	}
+	s.wg.Add(3)
+	go func() {
+		defer s.wg.Done()
+		for {
+			select {
+			case <-s.done:
+				return
+			case _, ok := <-device.Events():
+				if !ok {
+					return
+				}
+			}
+		}
+	}()
+	go func() {
+		defer s.wg.Done()
+		batch := device.BatchSize()
+		if batch < 1 {
+			batch = 1
+		}
+		buf := make([][]byte, batch)
+		for i := range buf {
+			buf[i] = make([]byte, 65535+packetHeadroom)
+		}
+		sizes := make([]int, batch)
+		dropped := 0
+		for {
+			n, err := device.Read(buf, sizes, packetHeadroom)
+			if err != nil {
+				s.fail(err)
+				return
+			}
+			if n == 0 {
+				continue
+			}
+			for i := 0; i < n; i++ {
+				p := buf[i][packetHeadroom : packetHeadroom+sizes[i]]
+				allowed := allowOutbound(p, ip, plan.Routes)
+				if !allowed {
+					if policy, ok := transport.(interface{ AllowsPacket([]byte) bool }); ok && len(p) >= 20 {
+						dst := netip.AddrFrom4([4]byte(p[16:20]))
+						allowed = allowOutbound(p, ip, []netip.Prefix{netip.PrefixFrom(dst, 32)}) && policy.AllowsPacket(p)
+					}
+				}
+				if !allowed {
+					dropped++
+					if dropped <= 3 {
+						log.Print("TUN ignored local/out-of-route packet (not sent to VPN)")
+					}
+					continue
+				}
+				if err = transport.WritePacket(p); err != nil {
+					s.fail(err)
+					return
+				}
+			}
+		}
+	}()
+	go func() {
+		defer s.wg.Done()
+		for {
+			p, err := transport.ReadPacket()
+			if err != nil {
+				s.fail(err)
+				return
+			}
+			buf := make([]byte, len(p)+packetHeadroom)
+			copy(buf[packetHeadroom:], p)
+			if _, err = device.Write([][]byte{buf}, packetHeadroom); err != nil {
+				s.fail(err)
+				return
+			}
+		}
+	}()
+	return s, nil
+}
+func (s *Session) fail(err error) {
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	select {
+	case s.failures <- fmt.Errorf("system TUN: %w", err):
+	default:
+	}
+}
+func (s *Session) Errors() <-chan error { return s.failures }
+func (s *Session) Close() error {
+	s.once.Do(func() {
+		close(s.done)
+		if s.dnsClose != nil {
+			s.closeErr = s.dnsClose()
+		}
+		s.closeErr = errors.Join(s.closeErr, s.tunnel.Close(), s.device.Close())
+		s.wg.Wait()
+	})
+	return s.closeErr
+}
+
+// A utun also receives interface-local discovery traffic. Forward only packets
+// belonging to this VPN, never packets addressed to the virtual interface itself.
+func allowOutbound(p []byte, ip netip.Addr, routes []netip.Prefix) bool {
+	if len(p) < 20 || p[0]>>4 != 4 || int(p[0]&15)*4 < 20 || int(p[0]&15)*4 > len(p) || int(binary.BigEndian.Uint16(p[2:4])) != len(p) {
+		return false
+	}
+	src := netip.AddrFrom4([4]byte{p[12], p[13], p[14], p[15]})
+	dst := netip.AddrFrom4([4]byte{p[16], p[17], p[18], p[19]})
+	if src != ip || dst == ip || dst.IsMulticast() || dst.IsLoopback() || dst.IsUnspecified() {
+		return false
+	}
+	for _, route := range routes {
+		if route.Contains(dst) {
+			return true
+		}
+	}
+	return false
+}

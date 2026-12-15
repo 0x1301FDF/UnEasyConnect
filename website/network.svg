@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 610 460" fill="none" stroke="#152948" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+ <g id="box">
+  <path d="M0 0 23-14H111Q118-14 118-7V15Q118 20 114 23L95 35H0Z" fill="currentColor"/>
+  <path d="M96 3 117-10V19L96 34Z" fill="#183468" opacity=".2" stroke="none"/>
+  <path d="M0 1 23-14H111Q116-14 117-10L95 5Z" fill="white" opacity=".6" stroke="none"/>
+  <rect y="0" width="97" height="36" rx="8" fill="currentColor"/>
+  <path d="m96 4 20-13"/>
+  <circle cx="16" cy="18" r="5" fill="white" stroke-width="2.6"/>
+  <path d="M65 15v6m9-6v6m9-6v6"/>
+ </g>
+ <g id="server">
+  <ellipse cx="62" cy="82" rx="70" ry="10" fill="#bed6fa" opacity=".55" stroke="none"/>
+  <use xlink:href="#box" y="39"/><use xlink:href="#box"/>
+  <circle cx="111" cy="58" r="19" fill="#fff"/>
+  <path d="m103 58 5 5 10-11" stroke-width="4.5"/>
+ </g>
+ <path id="star" d="M0-17Q2-2 14 0 2 2 0 17-2 2-14 0-2-2 0-17Z" fill="#ffda57" stroke-width="2.5"/>
+ <path id="cloud" d="M0 0a14 14 0 0 1 4-28 23 23 0 0 1 45-3 16 16 0 0 1 12 31Z" fill="white" stroke="#b3cff5" stroke-width="2.5"/>
+</defs>
+<path d="M41 258C-2 147 96 69 200 73S335-16 466 46C594 107 520 180 572 273S527 448 393 414 107 475 41 258Z" fill="#e1efff" stroke="none"/>
+<use xlink:href="#cloud" transform="translate(165 115) scale(.77)"/>
+<use xlink:href="#cloud" transform="translate(309 411) scale(.66)"/>
+<g stroke-dasharray="7 10" stroke-width="3.6">
+ <path d="M218 190C279 190 263 78 382 78"/>
+ <path d="M225 228H451"/>
+ <path d="M222 263C290 264 337 352 459 352"/>
+</g>
+<g stroke-width="2.6">
+ <rect x="248" y="100" width="86" height="43" rx="21" fill="#a2f5d7"/>
+ <rect x="261" y="206" width="169" height="44" rx="22" fill="#ddcfff"/>
+ <rect x="293" y="290" width="132" height="44" rx="22" fill="#ffd397"/>
+ <g text-anchor="middle" font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="22" font-weight="700" fill="#152948" stroke="none">
+  <text x="291" y="129">直连</text>
+  <text x="345.5" y="236">SOCKS5 代理</text>
+  <text x="359" y="320">SSH 隧道</text>
+ </g>
+</g>
+<use xlink:href="#server" transform="translate(370 44) rotate(5 60 35)" color="#64e6b7"/>
+<use xlink:href="#server" transform="translate(449 190) rotate(-4 60 35)" color="#b79aff"/>
+<use xlink:href="#server" transform="translate(449 322) rotate(4 60 35)" color="#ffb15b"/>
+<ellipse cx="151" cy="352" rx="125" ry="14" fill="#bdd8ff" stroke="none"/>
+<g transform="translate(35 166) rotate(-8 106 80)" stroke-width="4">
+ <rect x="9" width="197" height="149" rx="16" fill="#2560da"/>
+ <rect width="197" height="149" rx="16" fill="#589cff"/>
+ <rect x="12" y="13" width="173" height="122" rx="8" fill="#f8fdff"/>
+ <path d="M-18 148H220L235 165Q235 177 222 177H-6Q-18 177-18 165Z" fill="#316ef0"/>
+ <path d="M0 148H206L234 164H-18Z" fill="#91c6ff"/>
+ <path d="M79 155h42" stroke-width="5"/>
+ <path d="M31 43 48 26m-14 32 13-13" stroke="#c9e5ff" stroke-width="6"/>
+ <g stroke="none" fill="#152948"><rect x="61" y="57" width="11" height="25" rx="6"/><rect x="126" y="57" width="11" height="25" rx="6"/></g>
+ <path d="M82 88Q99 111 116 88" stroke-width="5"/>
+ <path d="M46 90h10m86 0h10" stroke="#ff9e90" stroke-width="10"/>
+</g>
+<path d="m40 153-18-11m32-3-10-22m29 18 2-13" stroke="#346ffa" stroke-width="5"/>
+<use xlink:href="#star" transform="translate(107 77) scale(.84)"/><use xlink:href="#star" transform="translate(383 163)"/><use xlink:href="#star" transform="translate(228 400)"/><use xlink:href="#star" transform="translate(546 103) scale(.66)"/>
+<path d="m277 62 39-33-13 43-10-11-10 9 2-15 31-26" fill="#fff" stroke-width="2.6"/>
+<path d="m285 55 8 6 23-32" fill="#74adff" stroke-width="2.6"/>
+<path d="M214 56q25-33 56 9" stroke-dasharray="4 7" stroke-width="2"/>
+</svg>

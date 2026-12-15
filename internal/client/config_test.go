@@ -1,0 +1,158 @@
+package client
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const minimalConfig = `vpn:
+  protocol: easyconnect
+  server: https://vpn.example.com:10443
+  username: test-user
+  password: 'secret#test'
+network:
+  mode: tun
+`
+
+func writeConfig(t *testing.T, s string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "vpn.yaml")
+	if e := os.WriteFile(p, []byte(s), 0600); e != nil {
+		t.Fatal(e)
+	}
+	return p
+}
+func TestNestedConfigDefaults(t *testing.T) {
+	c, e := loadConfig(writeConfig(t, minimalConfig))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if c.Mode != "connect" || c.Timeout != "15s" || c.Outbound != "direct" || c.Insecure || c.Routes != "auto" || c.DNS != "" {
+		t.Fatalf("unexpected defaults: mode=%s timeout=%s", c.Mode, c.Timeout)
+	}
+}
+func TestConfigRejectsInvalidInput(t *testing.T) {
+	for name, s := range map[string]string{
+		"legacy":               "server: https://vpn.example.com\nmode: connect\n",
+		"version":              "version: 2\n" + minimalConfig,
+		"duplicate":            strings.Replace(minimalConfig, "  mode: tun", "  mode: tun\n  mode: socks", 1),
+		"unknown":              minimalConfig + "  socks_lisen: 127.0.0.1:1081\n",
+		"null":                 strings.Replace(minimalConfig, "test-user", "null", 1),
+		"bool username":        strings.Replace(minimalConfig, "test-user", "true", 1),
+		"diagnostic mode":      strings.Replace(minimalConfig, "mode: tun", "mode: login", 1),
+		"wrong protocol block": strings.Replace(minimalConfig, "  username:", "  topsec: {}\n  username:", 1),
+		"document":             minimalConfig + "---\nnetwork: {}\n",
+		"proxy missing":        minimalConfig + "connection:\n  use_proxy: true\n",
+		"proxy unused":         minimalConfig + "connection:\n  proxy_url: socks5h://localhost:1080\n",
+		"bool string":          minimalConfig + "connection:\n  use_proxy: 'true'\n",
+		"manual routes empty":  minimalConfig + "  tun_routes:\n    mode: manual\n",
+		"CIDR list required":   minimalConfig + "  tun_routes:\n    include: 10.0.0.0/8\n",
+		"DNS disabled":         minimalConfig + "  dns:\n    mode: disabled\n    servers: ['10.0.0.53']\n",
+		"socks public":         strings.Replace(minimalConfig, "mode: tun", "mode: socks\n  socks_listen: 0.0.0.0:1080", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := loadConfig(writeConfig(t, s)); e == nil {
+				t.Fatal("accepted invalid configuration")
+			}
+		})
+	}
+}
+func TestConfigListsAndTLS(t *testing.T) {
+	s := strings.Replace(minimalConfig, "  mode: tun", `  mode: tun
+  tun_routes:
+    mode: manual
+    include: ["10.20.0.0/16", "10.30.0.1/32"]
+    exclude: ["10.20.0.2"]
+  dns:
+    mode: manual
+    servers: ["10.20.0.53"]
+    domains: ["internal.example"]`, 1) + `connection:
+  use_proxy: true
+  proxy_url: socks5h://127.0.0.1:1080
+  tls:
+    verify: false
+    ca: ca.pem
+`
+	p := writeConfig(t, s)
+	c, e := loadConfig(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !c.Insecure || c.CA != filepath.Join(filepath.Dir(p), "ca.pem") || c.Routes != "10.20.0.0/16,10.30.0.1/32" || c.DNSDomains != "internal.example" || c.Exclude != "10.20.0.2" {
+		t.Fatal("nested fields not mapped correctly")
+	}
+}
+func TestDebugConfiguration(t *testing.T) {
+	p := writeConfig(t, minimalConfig)
+	for command, mode := range map[string]string{"probe": "probe", "login": "login", "routes": "plan", "check": "check"} {
+		c, e := loadCommandConfig(p, command, "https://10.0.0.1", true)
+		if e != nil || c.Mode != mode {
+			t.Fatalf("%s: %v", command, e)
+		}
+		if command == "check" && (!c.TargetInsecure || c.Insecure) {
+			t.Fatal("target and gateway verification conflated")
+		}
+	}
+	empty := writeConfig(t, strings.Replace(strings.Replace(minimalConfig, "test-user", "''", 1), "'secret#test'", "''", 1))
+	if _, e := loadCommandConfig(empty, "probe", "", false); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := loadConfig(empty); e == nil {
+		t.Fatal("missing credentials accepted")
+	}
+	for _, args := range [][]string{{}, {"debug"}, {"debug", "bad"}, {"debug", "login", "-url", "https://10.0.0.1"}, {"debug", "check", "-config", p}, {"-config", p, "-url", "https://10.0.0.1"}} {
+		if e := Run(context.Background(), args, io.Discard); e == nil {
+			t.Fatalf("invalid command accepted: %v", args)
+		}
+	}
+}
+func TestExamples(t *testing.T) {
+	for _, name := range []string{"easyconnect", "topsec", "atrust"} {
+		b, e := os.ReadFile("../../configs/" + name + ".example.yaml")
+		if e != nil {
+			t.Fatal(e)
+		}
+		p := writeConfig(t, string(b))
+		if _, e = loadCommandConfig(p, "probe", "", false); e != nil {
+			t.Fatalf("%s: %v", name, e)
+		}
+	}
+}
+func TestNoEnvCredentialFallback(t *testing.T) {
+	t.Setenv("UNEASYCONNECT_USERNAME", "test")
+	t.Setenv("UNEASYCONNECT_PASSWORD", "test")
+	if _, e := loadConfig("../../configs/easyconnect.example.yaml"); e == nil {
+		t.Fatal("environment replaced credentials")
+	}
+}
+
+func TestStaticHostsConfig(t *testing.T) {
+	config := minimalConfig + "  hosts:\n    APP.Internal.: 10.0.0.8\n"
+	path := writeConfig(t, config)
+	c, err := loadCommandConfig(path, "check", "https://app.internal", false)
+	if err != nil || c.Hosts["app.internal"][0].String() != "10.0.0.8" {
+		t.Fatalf("%+v %v", c.Hosts, err)
+	}
+	if _, err := loadConfig(path); (err == nil) != (runtime.GOOS == "darwin") {
+		t.Fatal("unexpected platform support for TUN hosts")
+	}
+	for _, mapping := range []string{"'*.internal': 10.0.0.8", "app: ::1", "app: 127.0.0.1", "app: 0.0.0.0", "app: 224.0.0.1", "app: 169.254.0.1", "'10.0.0.1': 10.0.0.8", "app: 10.0.0.1\n    APP.: 10.0.0.2"} {
+		_, err := loadCommandConfig(writeConfig(t, minimalConfig+"  hosts:\n    "+mapping+"\n"), "check", "https://app.internal", false)
+		if err == nil {
+			t.Fatalf("accepted %s", mapping)
+		}
+	}
+}
+
+func TestSocksHostsWithoutDNSServer(t *testing.T) {
+	s := strings.Replace(minimalConfig, "  mode: tun", "  mode: socks\n  socks_listen: 127.0.0.1:1081\n  hosts:\n    verify: 10.0.0.1\n    use_proxy: 10.0.0.2", 1)
+	c, err := loadConfig(writeConfig(t, s))
+	if err != nil || len(c.Hosts) != 2 || c.DNS != "" {
+		t.Fatalf("hosts=%v dns=%s err=%v", c.Hosts, c.DNS, err)
+	}
+}

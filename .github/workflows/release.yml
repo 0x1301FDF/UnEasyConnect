@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.ref_name }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+      - run: python3 tools/release.py --validate-only "$VERSION"
+      - run: go test -race ./... && go vet ./...
+      - run: go test ./... && go vet ./...
+        working-directory: desktop
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin_amd64, darwin_arm64, linux_amd64, linux_arm64, windows_amd64, windows_arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+      - name: Install NSGo for Windows icon resources
+        if: startsWith(matrix.target, 'windows_')
+        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@v0.6.0
+      - run: python3 tools/release.py "$VERSION" --target "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: packages
+      - name: Verify and assemble archives
+        run: |
+          mkdir dist
+          for dir in packages/*; do
+            (cd "$dir" && sha256sum --check SHA256SUMS)
+            cp "$dir"/uneasyconnect* dist/
+          done
+          cd dist
+          test "$(find . -type f | wc -l)" -eq 12
+          sha256sum uneasyconnect* > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          - 桌面托盘版请选择 `uneasyconnect-desktop_` 开头的压缩包。
+          - 命令行版请选择 `uneasyconnect_` 开头的压缩包。
+          - 压缩包只包含应用程序。[配置模板](https://github.com/NemoAlex/UnEasyConnect/tree/main/configs) · [项目许可](https://github.com/NemoAlex/UnEasyConnect/blob/main/LICENSE) · [NSGo 许可与声明](https://github.com/nsgo-dev/nsgo/tree/v0.6.0)
+          - macOS 对应 `darwin`，Apple 芯片选 `arm64`，Intel 芯片选 `amd64`。
+          - 发行包未使用开发者证书签名，macOS 版未经公证。可使用 `SHA256SUMS` 核对下载文件。
+          NOTES
+          args=(--verify-tag --title "$VERSION" --notes-file notes.md)
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease --latest=false)
+          fi
+          gh release create "$VERSION" dist/* "${args[@]}"

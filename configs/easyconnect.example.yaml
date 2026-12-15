@@ -1,0 +1,37 @@
+vpn:
+  protocol: easyconnect
+  server: "https://vpn.example.com:10443"  # HTTPS 网关地址
+  username: ""
+  password: ""
+  easyconnect:
+    totp_secret: ""  # 可选，Base32 密钥
+    client_certificate:  # 可选；cert 和 key 须同时填写
+      cert: ""  # 证书认证时填写，PEM 路径
+      key: ""  # 证书认证时填写，私钥路径
+
+connection:
+  reconnect: true  # 可选，默认 true；自动重新认证并重建会话，仅正常 tun/socks 模式生效
+  timeout: 15s  # 可选，默认 15s
+  # 使用系统 OpenSSH 时取消下两行注释，保持 use_proxy 为 false、proxy_url 为空
+  # transport: ssh
+  # ssh: {host: vpn-exit}  # 本机 SSH Config 别名
+  use_proxy: false  # 可选，默认 false；是否通过 SOCKS5 连接网关
+  proxy_url: ""  # use_proxy 为 true 时填写，否则留空或省略。例：socks5h://127.0.0.1:1080
+  tls:  # 可选
+    verify: true  # 可选，默认 true
+    ca: ""  # 可选，私有 CA PEM 路径
+
+network:
+  mode: tun  # tun / socks
+  # hosts: {"app.internal.example": "10.20.0.8"}  # 可选；macOS TUN / SOCKS / debug check；手工映射优先
+  # socks_listen: "127.0.0.1:1081"  # socks 模式填写
+
+  tun_routes:  # 可选
+    mode: auto  # 可选，默认 auto；auto / manual
+    include: []  # manual 模式填写 IPv4 CIDR
+    exclude: []  # 可选，排除的 IPv4 地址
+
+  dns:  # 可选
+    mode: auto  # 可选，默认 disabled；auto / manual / disabled
+    servers: []  # manual 模式填写
+    domains: []  # 可选，分域后缀；disabled 时须为空

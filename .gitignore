@@ -1,0 +1,19 @@
+/bin/
+.env
+*.local.json
+*.pcap
+*.keylog
+
+*.local.yaml
+*.local.yml
+*.topsec-device-id
+
+# Local profiles, vendor packages and build outputs
+/*.yaml
+/*.yml
+/*.json
+/ref/
+/dist/
+
+# Private reference documentation
+/docs/

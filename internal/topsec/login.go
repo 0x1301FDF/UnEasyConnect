@@ -1,0 +1,313 @@
+package topsec
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"runtime"
+	"strings"
+)
+
+// AuthError exposes a numeric status and fixed local guidance, never response text/cookies.
+type AuthError struct{ Code int }
+
+func (e *AuthError) Error() string {
+	reason, ok := authErrorReasons[e.Code]
+	if !ok {
+		reason = "认证被拒绝或需要额外认证"
+	}
+	message := fmt.Sprintf("TopSAP：%s（错误码 %d）；未自动重试", reason, e.Code)
+	switch e.Code {
+	case -40022, -40023, -40024, -40199:
+		message += "；请在交互式终端中设置新密码，成功后更新配置中的 vpn.password"
+	}
+	return message
+}
+
+// Meanings verified against the supplied official Linux client's zh_cn.js.
+// Keep messages local: gateway responses can contain credentials or cookies.
+var authErrorReasons = map[int]string{
+	-40000: "无法连接 VPN 网关",
+	-40014: "用户名或密码为空",
+	-40016: "请输入图形验证码",
+	-40018: "图形验证码错误",
+	-40019: "账号已被锁定",
+	-40020: "账号已被临时锁定",
+	-40021: "登录 IP 地址不被允许",
+	-40022: "密码已过期，需要修改密码",
+	-40023: "密码过于简单，需要修改密码",
+	-40024: "首次登录，需要修改初始密码",
+	-40025: "用户名或密码不正确，认证失败",
+	-40026: "密码错误",
+	-40027: "需要客户端证书认证",
+	-40029: "无法创建登录会话",
+	-40030: "SSL 连接无效",
+	-40031: "未提交客户端证书",
+	-40034: "双因子认证需要提供密码",
+	-40037: "修改密码失败",
+	-40038: "用户数量已达上限",
+	-40039: "动态验证码错误",
+	-40042: "短信发送失败",
+	-40044: "动态验证码已过期",
+	-40045: "动态验证码校验失败",
+	-40046: "无法获取认证服务器",
+	-40047: "动态验证码校验失败",
+	-40053: "可信认证失败",
+	-40054: "可信认证及设备标识校验失败",
+	-40055: "设备特征码校验失败，可能需要管理员审核",
+	-40226: "新密码不符合网关密码策略",
+	-40058: "新密码长度不足",
+	-40059: "新密码需要包含大写字母",
+	-40060: "新密码需要包含小写字母",
+	-40061: "新密码需要包含数字",
+	-40062: "新密码需要包含符号",
+	-40063: "新密码不能包含用户名",
+	-40064: "账号不允许修改密码",
+	-40077: "不允许同时在多处登录",
+	-40078: "原密码错误，无法修改密码",
+	-40079: "网关不允许密码认证",
+	-40080: "用户名或密码错误",
+	-40081: "用户名或密码错误",
+	-40082: "客户端证书认证失败",
+	-40091: "账号已过期",
+	-40094: "无法连接认证服务器",
+	-40095: "与认证服务器通信失败",
+	-40191: "动态验证码验证失败",
+	-40193: "离线时间超限，账号已被禁用",
+	-40199: "管理员要求修改密码",
+	-40201: "动态口令认证失败",
+	-40203: "登录设备数量已达上限",
+	-40204: "证书已过期",
+}
+
+// Login performs one NG password attempt. Unsupported policies stop before
+// sending credentials. HASH is empty for a fresh, unbound client; S_CODE
+// identifies this client instance using 16 random bytes, encoded as Base64.
+// Session state remains private and is never included in diagnostic output.
+func (c *Client) Login(ctx context.Context, user, password string, caPEM []byte) error {
+	return c.login(ctx, user, password, "", caPEM)
+}
+
+// SetDeviceID selects the caller's stable 16-byte device identity, expressed as
+// 32 hex characters. It must be set before any authentication attempt.
+func (c *Client) SetDeviceID(id string) error {
+	if c.closed || c.attempted || c.deviceCode != "" {
+		return errors.New("TopSAP device identity is already fixed")
+	}
+	b, err := hex.DecodeString(id)
+	if err != nil || len(b) != 16 {
+		return errors.New("TopSAP device identity must be 32 hex characters")
+	}
+	c.deviceCode = base64.StdEncoding.EncodeToString(b)
+	return nil
+}
+
+// LoginWithCaptcha submits a human-entered answer for the image most recently
+// fetched by this Client. It never fetches a replacement or retries a POST.
+func (c *Client) LoginWithCaptcha(ctx context.Context, user, password, answer string, caPEM []byte) error {
+	if answer == "" || len(answer) > 31 || strings.ContainsAny(answer, "\x00\r\n") {
+		return errors.New("invalid TopSAP captcha answer")
+	}
+	if !c.captchaFetched {
+		return errors.New("fetch a TopSAP captcha on this client first")
+	}
+	return c.login(ctx, user, password, answer, caPEM)
+}
+
+func (c *Client) login(ctx context.Context, user, password, answer string, caPEM []byte) error {
+	if c.attempted {
+		return errors.New("TopSAP client already used for login; automatic credential retries are disabled")
+	}
+	if user == "" || password == "" || strings.ContainsAny(user+password, "\x00\r\n") {
+		return errors.New("invalid TopSAP credentials")
+	}
+	if err := c.prepareAuth(ctx, caPEM); err != nil {
+		return err
+	}
+	if c.captchaRequired && answer == "" {
+		return &AuthError{Code: -40026}
+	}
+	form := passwordForm(user, password)
+	if c.deviceCode == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return errors.New("cannot generate TopSAP client identity")
+		}
+		c.deviceCode = base64.StdEncoding.EncodeToString(id[:])
+	}
+	form.Set("S_CODE", c.deviceCode)
+	if answer != "" {
+		form.Set("Gid", answer)
+	}
+	c.attempted = true
+	c.captchaFetched = false
+	b, cookies, err := c.authRequest(ctx, c.authEndpoint, "/vone/login/user_pswd", form)
+	if err != nil {
+		return err
+	}
+	session, err := parseLoginResponse(b, cookies)
+	if err != nil {
+		var ae *AuthError
+		if errors.As(err, &ae) && ae.RequiresPasswordChange() && !c.passwordChangeAttempted {
+			c.passwordChangePending = true
+			c.passwordChangeCredential = credentialDigest(user, password)
+		}
+		// Permit exactly one explicit continuation after a missing-captcha response.
+		// An answer-bearing request is terminal even if the server asks again.
+		if answer == "" && errors.As(err, &ae) && ae.Code == -40026 {
+			c.captchaRequired = true
+			c.attempted = false
+		}
+		return err
+	}
+	c.session = session
+	c.loginInfo = append([]byte(nil), b...)
+	return nil
+}
+
+func (c *Client) prepareAuth(ctx context.Context, caPEM []byte) error {
+	if c.closed {
+		return errors.New("TopSAP client is closed")
+	}
+	if c.authEndpoint != nil {
+		return nil
+	}
+	p, err := c.Probe(ctx)
+	if err != nil {
+		return err
+	}
+	if p.Version != "ngvone" || p.Password != "on" || p.ClientCheck != "off" {
+		return errors.New("unsupported TopSAP password authentication policy")
+	}
+	if p.Captcha != "auto" && p.Captcha != "off" && p.Captcha != "on" {
+		return errors.New("unsupported TopSAP captcha policy")
+	}
+	c.authHTTP = c.http
+	if p.AuthProtocol == "1" {
+		cfg, e := TLCPConfig(caPEM, c.opts.Insecure)
+		if e != nil {
+			return e
+		}
+		tr := &http.Transport{DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address != p.AuthEndpoint {
+				return nil, errors.New("unexpected TopSAP authentication endpoint")
+			}
+			return DialTLCP(ctx, c.opts.Dialer, address, c.opts.Timeout, cfg)
+		}, ResponseHeaderTimeout: c.opts.Timeout, MaxResponseHeaderBytes: 64 << 10, DisableKeepAlives: true}
+		c.authHTTP = &http.Client{Transport: tr, Timeout: c.opts.Timeout, Jar: c.http.Jar, CheckRedirect: c.http.CheckRedirect}
+	}
+	endpoint := &url.URL{Scheme: "https", Host: p.AuthEndpoint}
+	// Initialize portal cookies on the same host before the password request.
+	if _, _, err = c.authRequest(ctx, endpoint, "/", nil); err != nil {
+		return err
+	}
+	c.authEndpoint = endpoint
+	c.dataEndpoint = p.DataEndpoint
+	c.dataProtocol = p.DataProtocol
+	c.caPEM = append([]byte(nil), caPEM...)
+	c.captchaRequired = p.Captcha == "on"
+	return nil
+}
+
+func (c *Client) authRequest(ctx context.Context, endpoint *url.URL, path string, form url.Values) ([]byte, []*http.Cookie, error) {
+	b, h, err := c.authRequestWithHeaders(ctx, endpoint, path, form)
+	if err != nil {
+		return nil, nil, err
+	}
+	return b, (&http.Response{Header: h}).Cookies(), nil
+}
+
+func (c *Client) authRequestWithHeaders(ctx context.Context, endpoint *url.URL, path string, form url.Values) ([]byte, http.Header, error) {
+	u := *endpoint
+	u.Path = path
+	method := http.MethodGet
+	var body io.Reader
+	if form != nil {
+		method = http.MethodPost
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("User-Agent", "VONE-AUTH,"+runtime.GOOS+","+runtime.GOARCH+",CLIENT,UnEasyConnect,NULL,NULL,VERSION=0.1")
+	// The transport can use the advertised TLCP port while HTTP authority
+	// remains the configured portal. Verified against official Linux traffic.
+	req.Host = c.entry.Host
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		origin := c.entry.Scheme + "://" + c.entry.Host
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Referer", origin+"/vone/login/user_pswd/")
+		req.GetBody = nil
+	}
+	res, err := c.authHTTP.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, nil, fmt.Errorf("TopSAP authentication transport failed (submission may have occurred; not retried): %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("TopSAP authentication HTTP %d; not retried", res.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) > 1<<20 {
+		return nil, nil, errors.New("TopSAP authentication response too large")
+	}
+	return b, res.Header.Clone(), nil
+}
+func parseLoginResponse(b []byte, cookies []*http.Cookie) (string, error) {
+	var r struct {
+		Ret       *int   `json:"Ret"`
+		Session   string `json:"topafasfasfassession_id"`
+		UserParam struct {
+			Session string `json:"topafasfasfassession_id"`
+		} `json:"user_param"`
+	}
+	if json.Unmarshal(b, &r) != nil || r.Ret == nil {
+		return "", errors.New("unrecognized TopSAP authentication response; not retried")
+	}
+	if *r.Ret != 0 {
+		return "", &AuthError{Code: *r.Ret}
+	}
+	session := r.Session
+	candidates := []string{r.UserParam.Session}
+	for _, cookie := range cookies {
+		if cookie.Name == "topafasfasfassession_id" {
+			candidates = append(candidates, cookie.Value)
+		}
+	}
+	for _, s := range candidates {
+		if s == "" {
+			continue
+		}
+		if session != "" && session != s {
+			return "", errors.New("conflicting TopSAP session identifiers")
+		}
+		session = s
+	}
+	if session == "" || len(session) > 256 || strings.ContainsAny(session, "\x00\r\n; ") {
+		return "", errors.New("TopSAP did not return a valid authenticated session")
+	}
+	return session, nil
+}
+
+// NG maps VERSION_NG (3) to GetServerVersion()==5. The portal and
+// IsBase64Needed/GetVaildCharacter agree on Base64 UTF-8 then URL encoding.
+func passwordForm(user, password string) url.Values {
+	return url.Values{"U": {base64.StdEncoding.EncodeToString([]byte(user))}, "P": {base64.StdEncoding.EncodeToString([]byte(password))}, "HASH": {""}, "S_CODE": {""}, "AUTH_CODE": {""}}
+}
