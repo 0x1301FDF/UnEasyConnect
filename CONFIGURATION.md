@@ -1,0 +1,208 @@
+# UnEasyConnect 配置文件说明
+
+命令行版通过 `-config` 读取 YAML 文件，桌面版可直接导入同一份文件。每份配置描述一个 VPN。首次使用可从 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 模板开始，启动方法见 [README](README.md)。
+
+| 配置段 | 用途 | 是否必填 |
+|---|---|---|
+| [vpn](#vpn) | 连接哪个网关、使用什么账号 | 必填 |
+| [connection](#connection) | 客户端如何访问网关，包括代理、SSH、证书和重连 | 可省略，默认直连 |
+| [network](#network) | 本机应用如何访问内网，包括 TUN、SOCKS5、路由和 DNS | 必填 |
+
+## 最小配置
+
+下面的示例使用 EasyConnect 直连网关，通过 TUN 接入内网。替换网关地址、用户名和密码后即可使用。此例未配置 VPN DNS，如需使用网关下发的 DNS，请在 `network` 下添加 `dns: {mode: auto}`。
+
+```yaml
+vpn:
+  protocol: easyconnect
+  server: "https://vpn.example.com:10443"
+  username: "alice"
+  password: "replace-me"
+
+network:
+  mode: tun
+```
+
+**填写规则**
+
+- 文中的点号表示层级。例如 `vpn.server` 表示在 `vpn` 下缩进填写 `server`。后续示例都是局部片段，请合并到已有配置段中，避免重复定义。
+- 每个文件只能包含一份 YAML 文档。不支持未知字段、重复键、YAML 别名或空值 `null`。可选字段可以省略。空字符串写成 `""`，空列表写成 `[]`，空映射写成 `{}`。
+- `reconnect`、`use_proxy` 和 `verify` 使用不带引号的布尔值 `true` 或 `false`。其他标量及列表元素均为字符串。纯数字账号、密码、设备 ID 等请加引号，避免被识别为数字。
+- 下表的默认值指省略字段时的行为。模板可能显式设置其他值。配置文件中可能包含密码和 TOTP 密钥，请妥善保管，分享前删除敏感信息。
+
+## vpn
+
+| 字段 | 要求 | 说明 |
+|---|---|---|
+| `vpn.protocol` | 必填 | `easyconnect`、`atrust` 或 `topsec`，分别对应 EasyConnect、aTrust 和天融信 TopSAP。 |
+| `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
+| `vpn.username` | 连接时必填 | VPN 登录账号。 |
+| `vpn.password` | 连接时必填 | VPN 登录密码。按提示完成改密后，请手动更新此字段。 |
+
+以下三个协议配置段均可省略。只保留与 `vpn.protocol` 匹配的段，切换协议时请删除原协议的配置段。
+
+### EasyConnect
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `vpn.easyconnect.totp_secret` | 空 | 用于自动生成动态口令的 Base32 密钥。不要填入当前的六位验证码。 |
+| `vpn.easyconnect.client_certificate.cert` | 空 | 客户端证书的 PEM 文件路径。 |
+| `vpn.easyconnect.client_certificate.key` | 空 | 与客户端证书匹配的 PEM 私钥文件路径。 |
+
+证书和私钥必须同时填写或同时留空。相对路径以 YAML 文件所在目录为准。客户端证书用于向网关证明身份，验证网关证书所用的 CA 则填在 `connection.tls.ca`。
+
+```yaml
+vpn:
+  protocol: easyconnect
+  easyconnect:
+    client_certificate:
+      cert: "certs/client.pem"
+      key: "certs/client.key"
+```
+
+### aTrust
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `vpn.atrust.auth_domain` | 自动选择 | 网关恰好有一个密码认证域时可省略。存在多个时，填写目标认证域的 `loginDomain` 值。 |
+
+### 天融信 TopSAP
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `vpn.topsec.device_id` | 自动生成并复用 | 可填写已有的 32 位十六进制设备标识。 |
+
+留空时，客户端在配置文件名后追加 `.topsec-device-id` 保存设备标识。例如 `vpn.local.yaml` 对应 `vpn.local.yaml.topsec-device-id`。首次生成时目录须可写，移动或重命名配置时请同步处理这个文件。
+
+## connection
+
+### 出站方式和重连
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `connection.transport` | 由 `use_proxy` 决定 | `direct` 直连、`socks5` 通过已有代理、`ssh` 通过 SSH 隧道。 |
+| `connection.use_proxy` | `false` | 未指定 `transport` 时，`true` 选择 SOCKS5，`false` 选择直连。显式指定 `socks5` 时可省略此项。 |
+| `connection.proxy_url` | 空 | 仅 SOCKS5 出站时必填。使用 `socks5://` 或 `socks5h://`，两者都由代理解析网关域名。 |
+| `connection.timeout` | `15s` | 连接和请求的超时时间。使用大于零、带单位的时长，例如 `500ms`、`30s` 或 `1m30s`。 |
+| `connection.reconnect` | EasyConnect 为 `true`，其余为 `false` | EasyConnect 的 TUN 和 SOCKS5 均可自动重连。aTrust 和 TopSAP 不可设为 `true`。需要人工验证时请重新登录。 |
+
+直连和 SSH 出站时，`use_proxy` 必须省略或设为 `false`，`proxy_url` 必须省略或留空。客户端不读取代理环境变量，代理或 SSH 隧道连接失败时不会回退直连。
+
+### 通过 SOCKS5 代理访问网关
+
+```yaml
+connection:
+  transport: socks5
+  proxy_url: "socks5h://127.0.0.1:1080"
+```
+
+代理地址须包含主机和端口（1–65535），不能附加路径、查询参数或片段。需要认证时可写成 `socks5h://user:password@proxy.example.com:1080`。用户名和密码各为 1–255 字节，特殊字符使用 URL 百分号编码。
+
+### 通过 SSH 隧道访问网关
+
+仅当 `connection.transport` 为 `ssh` 时填写以下字段。保留原来的 `vpn.server`，把跳板机或出口主机信息放在 SSH 配置中。
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `connection.ssh.host` | SSH 出站时必填 | OpenSSH 主机别名或主机名，例如 `vpn-exit`。不要填写整条 SSH 命令。 |
+| `connection.ssh.config_file` | OpenSSH 默认配置 | 自定义 SSH 配置文件路径。支持 `~/`，其他相对路径以 YAML 文件所在目录为准。 |
+| `connection.ssh.executable` | `ssh` | 系统 OpenSSH 客户端命令名，也可指定可执行文件的绝对路径。 |
+
+```yaml
+connection:
+  transport: ssh
+  ssh:
+    host: vpn-exit
+    config_file: "~/.ssh/config"
+```
+
+先在终端运行 `ssh vpn-exit` 确认主机公钥，并配置密钥或 SSH Agent，确保可以免交互登录且服务器允许 TCP 转发。支持通过 `ProxyJump` 多级跳转。使用自定义 `ProxyCommand` 时，请将实际出口 IPv4 地址加入 `network.tun_routes.exclude`。只使用可信的 SSH 配置和可执行文件。
+
+### 网关证书
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `connection.tls.verify` | `true` | 验证网关证书。设为 `false` 会跳过证书验证，存在连接到冒充网关的风险。 |
+| `connection.tls.ca` | 空 | 私有 CA 的 PEM 文件路径。相对路径以 YAML 文件所在目录为准。 |
+
+```yaml
+connection:
+  timeout: 30s
+  tls:
+    verify: true
+    ca: "certs/company-ca.pem"
+```
+
+## network
+
+### 本机接入方式
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `network.mode` | 必填 | `tun` 使用系统虚拟网卡，需要管理员权限。使用 `socks` 时，由应用自行配置 SOCKS5 代理。 |
+| `network.socks_listen` | `socks` 模式必填 | 本机回环 IP 和端口，例如 `127.0.0.1:1081`。端口为 0–65535，填 `0` 自动分配。不能用 `localhost` 或 `0.0.0.0`。 |
+
+`connection.proxy_url` 是客户端访问网关时使用的**已有代理**，`network.socks_listen` 是客户端提供给本机应用的**新代理**。两者可以同时使用，监听地址不能冲突。例如，客户端通过本机 1080 端口访问网关，浏览器通过 1081 端口访问内网。
+
+```yaml
+connection:
+  transport: socks5
+  proxy_url: "socks5h://127.0.0.1:1080"
+network:
+  mode: socks
+  socks_listen: "127.0.0.1:1081"
+```
+
+### TUN 路由
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `network.tun_routes.mode` | `auto` | `auto` 使用网关下发的路由，`manual` 手动指定网段。 |
+| `network.tun_routes.include` | `[]` | `manual` 时至少填写一个 IPv4 CIDR，例如 `10.20.0.0/16`。不接受默认路由 `0.0.0.0/0`。自动模式下须省略或留空。 |
+| `network.tun_routes.exclude` | `[]` | 需要绕过 VPN 的单个 IPv4 地址列表，两种路由模式均可填写。不能填 CIDR。 |
+
+手动配置只改变本机路由，无法扩大网关授权范围。多条 TUN 连接同时运行时，路由网段不能重叠。
+
+### DNS
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `network.dns.mode` | `disabled` | `disabled` 禁用 VPN DNS，`auto` 使用网关下发的 DNS，`manual` 使用指定服务器。自动模式下网关未下发 DNS 时不配置 DNS。 |
+| `network.dns.servers` | `[]` | 仅 `manual` 时填写，至少一个单播 IPv4 地址。不能使用回环、组播或未指定地址。 |
+| `network.dns.domains` | `[]` | 分域后缀列表，例如 `["internal.example"]`。不加 `*.` 前缀。留空表示不限定域名。 |
+
+禁用 DNS 时，`servers` 和 `domains` 都须省略或留空。EasyConnect 和 aTrust 模板显式选择了 `auto`，TopSAP 模板选择了 `disabled`。TUN 模式配置系统 DNS，SOCKS5 模式在客户端内解析域名，请在应用中启用通过代理解析域名。
+
+以下示例将 `10.20.0.0/16` 交给 TUN，排除 `10.20.0.8`，并让 `internal.example` 及其子域使用内网 DNS。
+
+```yaml
+network:
+  mode: tun
+  tun_routes:
+    mode: manual
+    include: ["10.20.0.0/16"]
+    exclude: ["10.20.0.8"]
+  dns:
+    mode: manual
+    servers: ["10.20.0.53"]
+    domains: ["internal.example"]
+```
+
+### 静态域名映射
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `network.hosts` | `{}` | 域名到单个单播 IPv4 地址的映射。支持所有平台的 SOCKS5 模式及 macOS TUN。Linux 和 Windows 的 TUN 模式不能填写非空映射。 |
+
+```yaml
+network:
+  mode: socks
+  socks_listen: "127.0.0.1:1081"
+  hosts:
+    app.internal.example: "10.20.0.8"
+    wiki.internal.example: "10.20.0.9"
+```
+
+- 域名精确匹配，不支持通配符。忽略大小写和末尾的点，规范化后不能重复。目标地址不能是回环、链路本地、组播或未指定地址。
+- 先查手动映射，再查 EasyConnect 网关下发的映射，最后使用已配置的 DNS。禁用 VPN DNS 后映射仍然生效。
+- macOS TUN 下，目标地址必须在本次 VPN 路由范围内，不能是排除地址、旁路地址或 VPN 自身地址。
