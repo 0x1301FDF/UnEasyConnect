@@ -17,15 +17,14 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.build_run }}
   cancel-in-progress: false
-
-env:
-  VERSION: ${{ github.ref_name }}
 
 jobs:
   windows:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -33,7 +32,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify original builds, Authenticode signatures, publisher and timestamps
+        id: verify
         env:
+          PYTHONUTF8: "1"
           GH_TOKEN: ${{ github.token }}
           BUILD_RUN: ${{ inputs.build_run }}
         run: python tools/windows_sign.py "$env:BUILD_RUN" --verify
@@ -47,6 +48,8 @@ jobs:
 
   publish:
     needs: windows
+    env:
+      VERSION: ${{ needs.windows.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -26,7 +26,7 @@ SSIGN = {
 
 
 def gh(*args, data=None):
-    return subprocess.check_output(["gh", *args], input=data, text=True).strip()
+    return subprocess.check_output(["gh", *args], input=data, encoding="utf-8").strip()
 
 
 def fetch(run_id, root):
@@ -35,11 +35,8 @@ def fetch(run_id, root):
     if (run["path"] != ".github/workflows/release.yml" or run["event"] != "push"
             or run["conclusion"] != "success" or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?", tag)):
         raise ValueError("Expected a successful Release tag build")
-    if gh("api", f"repos/{REPO}/commits/{tag}", "--jq", ".sha") != run["head_sha"]:
+    if gh("api", f"repos/{REPO}/commits/refs/tags/{tag}", "--jq", ".sha") != run["head_sha"]:
         raise ValueError("Tag moved since build")
-    if os.environ.get("GITHUB_ACTIONS") and (
-            os.environ["GITHUB_REF"] != f"refs/tags/{tag}" or os.environ["GITHUB_SHA"] != run["head_sha"]):
-        raise ValueError("Publish must run on the same tag and commit")
     print(f"{REPO} {tag} @ {run['head_sha']}", flush=True)
     files = {}
     for arch in ("amd64", "arm64"):
@@ -121,7 +118,11 @@ def sign(tag, run_id, files, root):
     public = base64.b64encode(zlib.compress(json.dumps(signatures).encode())).decode()
     if len(public) > 64000:
         raise ValueError("Signature payload exceeds workflow dispatch limit")
-    print(gh("workflow", "run", "publish.yml", "-R", REPO, "--ref", tag, "--json",
+    return public
+
+
+def dispatch(run_id, public):
+    print(gh("workflow", "run", "publish.yml", "-R", REPO, "--ref", "main", "--json",
              data=json.dumps({"build_run": str(run_id), "signatures": public})))
 
 
@@ -157,11 +158,22 @@ def publish(files, payload):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", type=int)
-    parser.add_argument("--verify", action="store_true", help="Actions only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="Actions only")
+    mode.add_argument("--retry", action="store_true", help="resend saved public signatures without signing again")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         tag, files = fetch(args.run_id, Path(temp))
+        saved = Path(__file__).resolve().parents[1] / "dist" / f"signatures-{args.run_id}.txt"
         if args.verify:
-            publish(files, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["inputs"]["signatures"])
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            publish(files, event["inputs"]["signatures"])
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print(f"version={tag}", file=output)
+        elif args.retry:
+            dispatch(args.run_id, saved.read_text(encoding="ascii"))
         else:
-            sign(tag, args.run_id, files, Path(temp))
+            public = sign(tag, args.run_id, files, Path(temp))
+            saved.parent.mkdir(exist_ok=True)
+            saved.write_text(public, encoding="ascii")
+            dispatch(args.run_id, public)
