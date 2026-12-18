@@ -216,7 +216,7 @@ h3 {
   margin-bottom: 16px;
 }
 #multi {
-  padding: 100px 0;
+  padding: 88px 0;
   grid-template-columns: 44% 48%;
   gap: 8%;
 }
@@ -379,7 +379,7 @@ footer .brand {
     margin-bottom: 6px;
   }
   #multi {
-    padding: 58px 0;
+    padding: 54px 0;
     gap: 30px;
   }
   .demo {
