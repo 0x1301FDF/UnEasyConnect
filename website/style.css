@@ -584,7 +584,7 @@ footer .brand {
 }
 
 #cli {
-  padding-bottom: 88px;
+  padding-top: 88px;
   grid-template-columns: 52% 42%;
   gap: 6%;
 }
@@ -672,7 +672,7 @@ kbd {
   #cli {
     grid-template-columns: 100%;
     gap: 26px;
-    padding-bottom: 54px;
+    padding-top: 54px;
   }
   .terminal {
     grid-area: auto;

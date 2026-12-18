@@ -16,9 +16,11 @@
       <div class="wrap bar">
         <a class="brand" href="#"><img src="logo.svg" width="38" alt="" />UnEasyConnect</a>
         <nav>
-          <a href="#ways">连接方式</a><a href="#flow">配置演示</a><a href="#multi">多 VPN 连接</a
-          ><a href="#cli">命令行</a
-          ><a href="https://github.com/NemoAlex/UnEasyConnect#readme">使用文档 ↗</a>
+          <a href="#ways">连接方式</a>
+          <a href="#flow">桌面版</a>
+          <a href="#cli">命令行版</a>
+          <a href="#multi">多 VPN 连接</a>
+          <a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/CONFIGURATION.md">配置说明 ↗</a>
         </nav>
         <a class="github" href="https://github.com/NemoAlex/UnEasyConnect" aria-label="GitHub 仓库"
           ><svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -35,7 +37,7 @@
           <div>
             <div class="tag"><i></i>开源 · 跨平台 VPN 客户端</div>
             <h1>更好的<span class="keycap">国产VPN</span>客户端</h1>
-            <p>支持 EasyConnect、aTrust 和天融信 TopSAP 协议。<br />三种方式任选，可同时连接多个 VPN。</p>
+            <p>支持 EasyConnect、aTrust 和天融信 TopSAP 协议。<br />桌面版和命令行版均支持同时连接多个 VPN。</p>
             <div class="actions">
               <a
                 id="open-download"
@@ -55,7 +57,7 @@
                   <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" /></svg
                 >立即下载</a
               >
-              <a class="button" href="https://github.com/NemoAlex/UnEasyConnect#快速开始"
+              <a class="button" href="#flow"
                 >快速开始 <b>→</b></a
               >
             </div>
@@ -101,8 +103,11 @@
         </div>
       </section>
       <section class="wrap" id="flow">
-        <h2>从本机到 VPN 网关</h2>
-        <p>点击流程节点，试试不同的配置组合。以下为示例，不会修改本机设置。</p>
+        <h2>桌面版</h2>
+        <p>
+          新建配置或导入 YAML，保存后点击「连接」。也可以通过菜单栏或系统托盘管理连接。<br />
+          点击下方节点体验配置流程，演示不会修改本机设置。
+        </p>
         <div class="editor">
           <div class="steps" role="group" aria-label="连接流程">
             <button aria-pressed="true">
@@ -143,14 +148,39 @@
         </div>
       </section>
       <script src="flow.js"></script>
+      <section class="wrap split" id="cli">
+        <div>
+          <h2>命令行版</h2>
+          <p>
+            按协议选择 <a href="https://github.com/NemoAlex/UnEasyConnect/tree/main/configs">YAML 模板</a>，
+            另存为 <code>vpn.local.yaml</code>，填写网关地址、用户名和密码。
+          </p>
+          <p>
+            模板默认使用 TUN 模式。macOS 和 Linux 需加 <code>sudo</code>，Windows 请以管理员身份打开 PowerShell。
+            按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 断开连接。
+          </p>
+          <a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/CONFIGURATION.md">详细配置说明 ↗</a>
+        </div>
+        <div class="terminal">
+          <div class="terminal-title"><b aria-hidden="true"></b>macOS / Linux · TUN 模式</div>
+          <div class="commands">
+            <small>编辑配置文件</small>
+            <code>vi vpn.local.yaml</code>
+            <small>在程序目录启动 VPN</small>
+            <code>sudo ./uneasyconnect -config vpn.local.yaml</code>
+            <small>同时连接多个配置</small>
+            <code>sudo ./uneasyconnect -config office.yaml -config lab.yaml</code>
+          </div>
+        </div>
+      </section>
       <section class="wrap split" id="multi">
         <div>
           <h2>多个 VPN，独立管理</h2>
           <p>
-            办公网和实验室内网可以同时在线。每条连接独立认证、保活和重连，断开其中一条，其他连接继续运行。
+            办公网和实验室内网可以同时在线。桌面版可在托盘中依次选择配置，命令行版可重复指定 <code>-config</code>。断开其中一条，其他连接继续运行。
           </p>
           <p>TUN 和 SOCKS5 可混用。多条 TUN 连接要避开路由和 DNS 冲突。</p>
-          <a href="https://github.com/NemoAlex/UnEasyConnect#同时连接多个-vpn">查看多连接配置 →</a>
+          <a href="https://github.com/NemoAlex/UnEasyConnect#多个-vpn-的路由和端口">查看路由和端口注意事项 →</a>
         </div>
         <div class="demo">
           <div class="row">连接演示 <output aria-live="polite">3 / 3 在线</output></div>
@@ -183,28 +213,6 @@
           </g>
           <path d="M37 25q1 13 12 15-11 2-12 15-2-13-12-15 10-2 12-15Zm183 22q1 10 10 12-9 2-10 12-2-10-10-12 8-2 10-12Z" fill="#ffdb5c" stroke-width="2.5"/>
         </svg>
-      </section>
-      <section class="wrap split" id="cli">
-        <div>
-          <h2>纯命令行，也能运行</h2>
-          <p>服务器上也可以部署。</p>
-          <p>
-            按协议选择 YAML 模板，另存为 <code>vpn.local.yaml</code>，填好网关地址和账号信息。
-            启动后可在终端查看连接日志，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 断开连接。
-          </p>
-          <a href="https://github.com/NemoAlex/UnEasyConnect#2-选择配置模板">获取 YAML 配置模板 →</a>
-        </div>
-        <div class="terminal">
-          <div class="terminal-title"><b aria-hidden="true"></b>macOS / Linux · TUN 模式</div>
-          <div class="commands">
-            <small>编辑配置文件</small>
-            <code>vi vpn.local.yaml</code>
-            <small>在程序目录启动 VPN</small>
-            <code>sudo ./uneasyconnect -config vpn.local.yaml</code>
-            <small>同时连接多个配置</small>
-            <code>sudo ./uneasyconnect -config office.yaml -config lab.yaml</code>
-          </div>
-        </div>
       </section>
     </main>
     <dialog id="download" aria-labelledby="download-title">
