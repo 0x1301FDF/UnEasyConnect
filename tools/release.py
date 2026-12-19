@@ -60,7 +60,7 @@ def verify_notarized(app, tickets):
 
 
 def build(staging, version, system, arch, desktop):
-    prefix = "uneasyconnect-desktop" if desktop else "uneasyconnect-cli"
+    prefix = "uneasyconnect-desktop" if desktop else "uneasyconnect_cli"
     name = f"{prefix}_{version}_{system}_{arch}"
     package = staging / name
     package.mkdir()

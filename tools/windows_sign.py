@@ -43,7 +43,7 @@ def fetch(run_id, root):
         folder = root / arch
         gh("run", "download", str(run_id), "-R", REPO, "-n", f"packages-windows_{arch}", "-D", str(folder))
         checks = (folder / "SHA256SUMS").read_text().splitlines()
-        for suffix, exe in (("-cli", "uneasyconnect.exe"), ("-desktop", "UnEasyConnect.exe")):
+        for suffix, exe in (("_cli", "uneasyconnect.exe"), ("-desktop", "UnEasyConnect.exe")):
             name = f"uneasyconnect{suffix}_{tag}_windows_{arch}.zip"
             archive = folder / name
             if f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {name}" not in checks:
