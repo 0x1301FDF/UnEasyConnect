@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"runtime"
 	"sort"
 
 	"uneasyconnect/internal/easyconnect"
@@ -56,9 +55,6 @@ func prepareTUNHosts(p systemtun.Plan, self netip.Addr, sources ...map[string][]
 
 func startTUNHosts(ctx context.Context, _ vpnClient, t *easyconnect.Tunnel, name string, p systemtun.Plan, hosts map[string][]netip.Addr) (func() error, <-chan error, error) {
 	noop := func() error { return nil }
-	if runtime.GOOS != "darwin" {
-		return noop, nil, nil
-	}
 	if len(hosts) == 0 {
 		return noop, nil, nil
 	}
@@ -73,7 +69,7 @@ func startTUNHosts(ctx context.Context, _ vpnClient, t *easyconnect.Tunnel, name
 		}
 	}
 	return startMappingDNS(ctx, hosts, upstream, t.Policy, func(address netip.AddrPort, domains []string) (func() error, error) {
-		return systemtun.ConfigureMappingDNS(name, address, domains)
+		return systemtun.ConfigureMappingDNS(name, address, domains, p)
 	})
 }
 
@@ -83,7 +79,7 @@ func startMappingDNS(ctx context.Context, hosts map[string][]netip.Addr, upstrea
 		domains = append(domains, host)
 	}
 	sort.Strings(domains)
-	server, err := mappingdns.Start(ctx, hosts, upstream, policy)
+	server, err := mappingdns.StartTUN(ctx, hosts, upstream, policy)
 	if err != nil {
 		return nil, nil, err
 	}

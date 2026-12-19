@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -320,9 +319,6 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		c.TargetInsecure = targetInsecure
 	default:
 		return c, errors.New("unknown debug command")
-	}
-	if c.Mode == "connect" && len(c.Hosts) > 0 && runtime.GOOS != "darwin" {
-		return c, errors.New("network.hosts in TUN mode currently requires macOS; use SOCKS or debug check on this platform")
 	}
 	if c.Mode != "probe" && (c.Username == "" || c.Password == "") {
 		return c, errors.New("vpn.username and vpn.password required")

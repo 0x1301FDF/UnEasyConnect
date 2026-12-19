@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,11 @@ func AddRoute(name string, ip netip.Addr) error {
 	return command("netsh", "interface", "ipv4", "add", "route", "prefix="+ip.String()+"/32", "interface="+name, "store=active")
 }
 func configureDNS(name string, p Plan) (func() error, error) {
+	if len(p.Mappings) > 0 {
+		if err := nrpt("recover", "", "", nil); err != nil {
+			return nil, err
+		}
+	}
 	if len(p.Domains) > 0 && len(p.DNS) > 0 {
 		// The interface name is generated locally; domains were validated by Normalize.
 		marker := "UnEasyConnect-" + name
@@ -67,7 +73,11 @@ func configureDNS(name string, p Plan) (func() error, error) {
 			servers = append(servers, "'"+ip.String()+"'")
 		}
 		for _, domain := range p.Domains {
-			script := "Add-DnsClientNrptRule -Namespace '" + domain + "','." + domain + "' -NameServers " + strings.Join(servers, ",") + " -DisplayName '" + marker + "' -ErrorAction Stop"
+			namespace := "'." + domain + "'"
+			if !slices.Contains(p.Mappings, domain) {
+				namespace = "'" + domain + "'," + namespace
+			}
+			script := "Add-DnsClientNrptRule -Namespace " + namespace + " -NameServers " + strings.Join(servers, ",") + " -DisplayName '" + marker + "' -ErrorAction Stop"
 			if err := command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
 				cleanup()
 				return nil, err

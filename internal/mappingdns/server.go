@@ -17,17 +17,17 @@ import (
 )
 
 type Server struct {
-	udp      *net.UDPConn
-	tcp      net.Listener
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	once     sync.Once
-	errors   chan error
-	slots    chan struct{}
-	hosts    map[string][]netip.Addr
-	resolver *vpn.HostResolver
-	upstream []netip.Addr
+	udp       *net.UDPConn
+	tcp       net.Listener
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	once      sync.Once
+	errors    chan error
+	slots     chan struct{}
+	mu        sync.RWMutex
+	resolvers map[string]*vpn.HostResolver
+	upstream  []netip.Addr
 }
 
 func Start(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.Addr, policy *easyconnect.ResourcePolicy) (*Server, error) {
@@ -35,22 +35,26 @@ func Start(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.
 	if err != nil {
 		return nil, err
 	}
-	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	resolvers := make(map[string]*vpn.HostResolver, len(hosts))
+	for name := range hosts {
+		host, _ := easyconnect.NormalizeHost(name)
+		resolvers[host] = resolver
+	}
+	return listen(ctx, netip.MustParseAddrPort("127.0.0.1:0"), resolvers, upstream)
+}
+
+func listen(ctx context.Context, address netip.AddrPort, resolvers map[string]*vpn.HostResolver, upstream []netip.Addr) (*Server, error) {
+	tcp, err := net.Listen("tcp4", address.String())
 	if err != nil {
 		return nil, err
 	}
-	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tcp.Addr().(*net.TCPAddr).Port})
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: address.Addr().AsSlice(), Port: tcp.Addr().(*net.TCPAddr).Port})
 	if err != nil {
 		tcp.Close()
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	copied := make(map[string][]netip.Addr, len(hosts))
-	for name, ips := range hosts {
-		host, _ := easyconnect.NormalizeHost(name)
-		copied[host] = append([]netip.Addr(nil), ips...)
-	}
-	s := &Server{udp: udp, tcp: tcp, ctx: ctx, cancel: cancel, errors: make(chan error, 2), slots: make(chan struct{}, 64), hosts: copied, resolver: resolver, upstream: append([]netip.Addr(nil), upstream...)}
+	s := &Server{udp: udp, tcp: tcp, ctx: ctx, cancel: cancel, errors: make(chan error, 2), slots: make(chan struct{}, 64), resolvers: resolvers, upstream: append([]netip.Addr(nil), upstream...)}
 	s.wg.Add(2)
 	go s.serveUDP()
 	go s.serveTCP()
@@ -138,6 +142,11 @@ func (s *Server) serveTCP() {
 		}()
 	}
 }
+func (s *Server) resolverFor(host string) *vpn.HostResolver {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.resolvers[host]
+}
 func (s *Server) reply(query []byte, network string) []byte {
 	var request dnsmessage.Message
 	if request.Unpack(query) != nil || request.Header.Response || request.Header.OpCode != 0 || len(request.Questions) != 1 {
@@ -148,11 +157,11 @@ func (s *Server) reply(query []byte, network string) []byte {
 	response := dnsmessage.Message{Header: dnsmessage.Header{ID: request.Header.ID, Response: true, RecursionDesired: request.Header.RecursionDesired, RecursionAvailable: true}, Questions: request.Questions}
 	if err != nil || q.Class != dnsmessage.ClassINET {
 		response.Header.RCode = dnsmessage.RCodeRefused
-	} else if _, found := s.hosts[host]; found {
+	} else if resolver := s.resolverFor(host); resolver != nil {
 		// IPv4-only mappings answer AAAA and other types with NODATA, never a
 		// public lookup that might send applications to a different destination.
 		if q.Type == dnsmessage.TypeA {
-			ip, err := s.resolver.Lookup(s.ctx, host)
+			ip, err := resolver.Lookup(s.ctx, host)
 			if err != nil {
 				response.Header.RCode = dnsmessage.RCodeServerFailure
 			} else {

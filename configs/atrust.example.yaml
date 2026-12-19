@@ -19,7 +19,7 @@ connection:  # 可选
 
 network:
   mode: tun  # tun / socks
-  # hosts: {"app.internal.example": "10.20.0.8"}  # 可选；macOS TUN / SOCKS / debug check；手工映射优先
+  # hosts: {"app.internal.example": "10.20.0.8"}  # 可选；TUN / SOCKS / debug check；手工映射优先
   # socks_listen: "127.0.0.1:1081"  # socks 模式填写
 
   tun_routes:  # 可选

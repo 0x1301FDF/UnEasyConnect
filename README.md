@@ -64,10 +64,10 @@ sudo ./uneasyconnect -config office.yaml -config lab.yaml
 | 系统 | TUN 模式要求 |
 |---|---|
 | macOS | 管理员权限 |
-| Linux | root 权限和 `ip` 命令。自动配置系统 DNS 还需 `resolvectl` |
-| Windows | 管理员权限和 Wintun DLL |
+| Linux | root 权限和 `ip` 命令。自动配置系统 DNS 或使用域名映射还需 systemd-resolved 和 `resolvectl` |
+| Windows 10 及以上 | 管理员权限和 Wintun DLL。域名映射需要本地 NRPT 规则生效 |
 
-Windows 强制终止程序可能遗留带 `UnEasyConnect-` 标记的 NRPT 规则，建议先断开连接再退出。
+Windows 强制终止程序可能遗留带 `UnEasyConnect-` 标记的 NRPT 规则，建议先断开连接再退出。下次建立带域名映射的 TUN 连接时，会清理已退出进程遗留的 `UnEasyConnect-Hosts-` 映射规则。
 
 ### 多个 VPN 的路由和端口
 

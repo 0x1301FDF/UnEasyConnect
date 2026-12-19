@@ -67,7 +67,8 @@ func AddRoute(name string, ip netip.Addr) error {
 }
 func configureDNS(name string, p Plan) (func() error, error) {
 	noop := func() error { return nil }
-	if len(p.DNS) == 0 {
+	// One resolver per link handles both exact mappings and VPN DNS.
+	if len(p.Mappings) != 0 || len(p.DNS) == 0 {
 		return noop, nil
 	}
 	if _, err := exec.LookPath("resolvectl"); err != nil {
@@ -95,4 +96,11 @@ func configureDNS(name string, p Plan) (func() error, error) {
 		return nil, err
 	}
 	return cleanup, nil
+}
+
+func ConfigureMappingDNS(name string, address netip.AddrPort, domains []string, p Plan) (func() error, error) {
+	if _, err := exec.LookPath("resolvectl"); err != nil {
+		return nil, errors.New("Linux TUN host mappings require systemd-resolved and resolvectl with DNS port support")
+	}
+	return installResolved(name, address, domains, p, command)
 }

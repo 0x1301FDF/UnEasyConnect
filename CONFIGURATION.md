@@ -192,7 +192,7 @@ network:
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `network.hosts` | `{}` | 域名到单个单播 IPv4 地址的映射。支持所有平台的 SOCKS5 模式及 macOS TUN。Linux 和 Windows 的 TUN 模式不能填写非空映射。 |
+| `network.hosts` | `{}` | 域名到单个单播 IPv4 地址的映射。支持 macOS、Linux 和 Windows 10 及以上版本的 SOCKS5 和 TUN 模式。 |
 
 ```yaml
 network:
@@ -205,4 +205,7 @@ network:
 
 - 域名精确匹配，不支持通配符。忽略大小写和末尾的点，规范化后不能重复。目标地址不能是回环、链路本地、组播或未指定地址。
 - 先查手动映射，再查 EasyConnect 网关下发的映射，最后使用已配置的 DNS。禁用 VPN DNS 后映射仍然生效。
-- macOS TUN 下，目标地址必须在本次 VPN 路由范围内，不能是排除地址、旁路地址或 VPN 自身地址。
+- TUN 下，目标地址必须在本次 VPN 路由范围内，不能是排除地址、旁路地址或 VPN 自身地址。
+- Linux TUN 需要系统使用 systemd-resolved，且 `resolvectl` 支持指定 DNS 端口。映射与原有 VPN DNS 共用该网卡的本地解析服务，未命中时只转发给 VPN 路由范围内的 DNS 服务器。
+- Windows TUN 通过 NRPT 为每个映射域名创建精确规则。同一进程的多个连接共用 `127.0.0.53:53`，需要 TCP 和 UDP 端口都可用。端口冲突或组策略阻止规则生效时，连接会报错。
+- 上述 TUN 要求也适用于网关下发的映射。使用自带 DNS 解析器的应用可能绕过系统分域规则。

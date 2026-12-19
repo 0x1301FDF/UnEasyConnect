@@ -148,7 +148,7 @@ func AddRoute(name string, ip netip.Addr) error {
 
 // ConfigureMappingDNS installs a separate supplemental resolver, leaving the
 // ordinary VPN DNS resolver intact. Its temporary key dies with scutil stdin.
-func ConfigureMappingDNS(name string, address netip.AddrPort, domains []string) (func() error, error) {
+func ConfigureMappingDNS(name string, address netip.AddrPort, domains []string, _ Plan) (func() error, error) {
 	if !address.Addr().IsLoopback() || address.Port() == 0 || len(domains) == 0 {
 		return nil, errors.New("invalid local mapping DNS configuration")
 	}

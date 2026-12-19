@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"runtime"
 	"strings"
 	"time"
 
@@ -97,17 +96,13 @@ type tunRuntime struct {
 }
 
 func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, hosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
-	claim := p
-	if runtime.GOOS == "darwin" {
-		resources, _ := c.Resources()
-		prepared, domains, e := prepareTUNHosts(p, t.IP, resources.Hosts, hosts)
-		if e != nil {
-			return &stopReconnectError{e}
-		}
-		hosts = prepared
-		claim.Mappings = domains
+	resources, _ := c.Resources()
+	hosts, domains, e := prepareTUNHosts(p, t.IP, resources.Hosts, hosts)
+	if e != nil {
+		return &stopReconnectError{e}
 	}
-	if e := owner.reserve(t.IP, claim); e != nil {
+	p.Mappings = domains
+	if e := owner.reserve(t.IP, p); e != nil {
 		return &stopReconnectError{e}
 	}
 	ticker := time.NewTicker(60 * time.Second)

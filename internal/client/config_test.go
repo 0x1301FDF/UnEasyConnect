@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,8 +164,8 @@ func TestStaticHostsConfig(t *testing.T) {
 	if err != nil || c.Hosts["app.internal"][0].String() != "10.0.0.8" {
 		t.Fatalf("%+v %v", c.Hosts, err)
 	}
-	if _, err := loadConfig(path); (err == nil) != (runtime.GOOS == "darwin") {
-		t.Fatal("unexpected platform support for TUN hosts")
+	if tun, err := loadConfig(path); err != nil || tun.Hosts["app.internal"][0].String() != "10.0.0.8" {
+		t.Fatalf("TUN mapping: %v", err)
 	}
 	for _, mapping := range []string{"'*.internal': 10.0.0.8", "app: ::1", "app: 127.0.0.1", "app: 0.0.0.0", "app: 224.0.0.1", "app: 169.254.0.1", "'10.0.0.1': 10.0.0.8", "app: 10.0.0.1\n    APP.: 10.0.0.2"} {
 		_, err := loadCommandConfig(writeConfig(t, minimalConfig+"  hosts:\n    "+mapping+"\n"), "check", "https://app.internal", false)

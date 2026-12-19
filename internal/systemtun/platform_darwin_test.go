@@ -53,7 +53,7 @@ func TestSystemMappingDNSIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	cleanup, err := ConfigureMappingDNS(name, server.Address(), []string{domain})
+	cleanup, err := ConfigureMappingDNS(name, server.Address(), []string{domain}, Plan{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestSystemMappingDNSHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	cleanup, err := ConfigureMappingDNS(name, server.Address(), []string{domain})
+	cleanup, err := ConfigureMappingDNS(name, server.Address(), []string{domain}, Plan{})
 	if err != nil {
 		t.Fatal(err)
 	}
