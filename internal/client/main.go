@@ -119,7 +119,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	server, proxy, mode := &cfg.Server, &cfg.Proxy, &cfg.Mode
 	directValue := cfg.Outbound == "direct"
 	direct := &directValue
-	insecure, ca := &cfg.Insecure, &cfg.CA
+	insecure := cfg.Insecure
 	duration, _ := time.ParseDuration(cfg.Timeout)
 	timeout := &duration
 	if *mode == "connect" {
@@ -138,9 +138,10 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		proxyDialer.Underlay = cfg.session.dialer(*timeout)
 		d = proxyDialer
 	}
-	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: *insecure}
-	if *ca != "" {
-		b, err := os.ReadFile(*ca)
+	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: insecure}
+	var caPEM []byte
+	if !insecure && cfg.CA != "" {
+		caPEM, err = os.ReadFile(cfg.CA)
 		if err != nil {
 			return err
 		}
@@ -148,7 +149,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		if err != nil {
 			pool = x509.NewCertPool()
 		}
-		if !pool.AppendCertsFromPEM(b) {
+		if !pool.AppendCertsFromPEM(caPEM) {
 			return errors.New("CA file contains no valid PEM certificate")
 		}
 		opts.RootCAs = pool
@@ -168,7 +169,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		opts.Certificate = &cert
 	}
-	if *insecure {
+	if insecure {
 		fmt.Fprintln(os.Stderr, "Gateway TLS certificate verification disabled (connection.tls.verify: false).")
 	}
 	if cfg.Protocol == "topsec" && *mode == "probe" {
@@ -193,10 +194,6 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 			if err == nil {
 				err = tc.SetDeviceID(id)
 			}
-		}
-		var caPEM []byte
-		if err == nil && *ca != "" {
-			caPEM, err = os.ReadFile(*ca)
 		}
 		if err != nil {
 			if tc != nil {

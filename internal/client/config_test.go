@@ -3,10 +3,13 @@ package client
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -87,6 +90,30 @@ func TestConfigListsAndTLS(t *testing.T) {
 		t.Fatal("nested fields not mapped correctly")
 	}
 }
+func TestGatewayCAOnlyLoadedWhenVerifying(t *testing.T) {
+	for _, protocol := range []string{"easyconnect", "atrust", "topsec"} {
+		t.Run(protocol, func(t *testing.T) {
+			var reached atomic.Bool
+			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached.Store(true)
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer gateway.Close()
+			path := filepath.Join(t.TempDir(), "profile.yaml")
+			cfg := Config{Protocol: protocol, Server: gateway.URL, Mode: "login", Outbound: "direct",
+				Username: "demo", Password: "test", Timeout: "2s", CA: path + ".missing"}
+			run := func() error { return runConfigured(context.Background(), &cfg, path, io.Discard, false, nil) }
+			if err := run(); !os.IsNotExist(err) || reached.Load() {
+				t.Fatalf("expected missing CA to stop login, got %v", err)
+			}
+			cfg.Insecure = true
+			if err := run(); !reached.Load() {
+				t.Fatalf("login did not reach test gateway with verification disabled: %v", err)
+			}
+		})
+	}
+}
+
 func TestDebugConfiguration(t *testing.T) {
 	p := writeConfig(t, minimalConfig)
 	for command, mode := range map[string]string{"probe": "probe", "login": "login", "routes": "plan", "check": "check"} {

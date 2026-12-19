@@ -31,7 +31,7 @@ func (c *controller) changed() {
 	c.notice.Set("有未保存的修改")
 }
 
-func (c *controller) field(label string, value *string, hint string, secret bool) core.Node {
+func (c *controller) field(label string, value *string, hint string, secret bool) ui.FormField {
 	return ui.FormField{Title: label, Input: base.Input{TestID: label, DefaultValue: *value, Placeholder: hint, Masked: secret, Disabled: c.locked, NoAutoCorrect: true,
 		OnChange: func(s string) { *value = s; c.changed() }}}
 }
@@ -82,7 +82,24 @@ func (c *controller) gateway() ui.FormSection {
 		}
 		extra = c.field("设备 ID", &v.Topsec.DeviceID, "留空自动生成", false)
 	}
-	form.Children = append(form.Children, extra, c.field("CA 证书路径", &c.file.Connection.TLS.CA, "可选，PEM 文件", false))
+	tls := &c.file.Connection.TLS
+	ignoreErrors := func() bool {
+		c.refresh.Get()
+		return tls.Verify != nil && !*tls.Verify
+	}
+	ca := c.field("CA 证书路径", &tls.CA, "可选，PEM 文件", false)
+	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() }
+	form.Children = append(form.Children, extra, ca,
+		ui.FormRow{Title: "忽略网关证书错误", Detail: "开启后无法验证网关身份，建议优先配置 CA 证书。", Control: ui.Switch{
+			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: c.locked,
+			Checked: ignoreErrors,
+			OnChange: func(ignore bool) {
+				verify := !ignore
+				tls.Verify = &verify
+				c.changed()
+				c.redraw()
+			},
+		}})
 	if v.EasyConnect != nil {
 		cert := &v.EasyConnect.Certificate
 		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "可选，PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))

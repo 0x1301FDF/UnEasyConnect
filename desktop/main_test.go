@@ -39,6 +39,30 @@ func TestTraySettings(t *testing.T) {
 	if nsgotest.Target() != "" {
 		window.Screenshot("gateway")
 	}
+	if verify := saved.Connection.TLS.Verify; verify != nil && !*verify {
+		t.Fatal("new profiles must verify gateway certificates")
+	}
+	window.Type("id:CA 证书路径", "office.pem")
+	for _, wantVerify := range []bool{false, true} {
+		window.Press("id:忽略网关证书错误")
+		if window.Enabled("id:CA 证书路径") != wantVerify {
+			t.Fatalf("expected CA field enabled = %t", wantVerify)
+		}
+		if !window.Enabled("id:客户端证书") || !window.Enabled("id:证书私钥") {
+			t.Fatal("gateway verification must not disable client authentication")
+		}
+		window.Press("保存配置")
+		saved, err = client.OpenProfile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Connection.TLS.CA != "office.pem" {
+			t.Fatal("gateway verification toggle lost CA path")
+		}
+		if verify := saved.Connection.TLS.Verify; verify == nil || *verify != wantVerify {
+			t.Fatalf("expected gateway certificate verification = %t", wantVerify)
+		}
+	}
 	window.Press("id:更多操作")
 	app.ChoosePopup("重命名…")
 	window.Clear("id:配置名称")
