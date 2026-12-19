@@ -86,10 +86,10 @@ jobs:
         run: |
           cat > notes.md <<'NOTES'
           - 桌面托盘版请选择 `uneasyconnect-desktop_` 开头的压缩包。
-          - 命令行版请选择 `uneasyconnect_` 开头的压缩包。
+          - 命令行版（CLI）请选择 `uneasyconnect-cli_` 开头的压缩包。
           - 压缩包只包含应用程序。[配置模板](https://github.com/NemoAlex/UnEasyConnect/tree/main/configs) · [项目许可](https://github.com/NemoAlex/UnEasyConnect/blob/main/LICENSE) · [NSGo 许可与声明](https://github.com/nsgo-dev/nsgo/tree/v0.6.0)
           - macOS 对应 `darwin`，Apple 芯片选 `arm64`，Intel 芯片选 `amd64`。
-          - macOS 桌面版和命令行版均已使用 Developer ID 签名并通过 Apple 公证。Windows 桌面版和命令行版均已使用 Certum 证书签名。可使用 `SHA256SUMS` 核对下载文件。
+          - 可使用 `SHA256SUMS` 核对下载文件。
           NOTES
           args=(--verify-tag --title "$VERSION" --notes-file notes.md)
           if [[ "$VERSION" == *-* ]]; then

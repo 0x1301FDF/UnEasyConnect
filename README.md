@@ -7,7 +7,7 @@ UnEasyConnect 是一款支持 EasyConnect、aTrust 和天融信 TopSAP 的 VPN �
 | 版本 | 压缩包名称开头 | 使用方式 |
 |---|---|---|
 | [桌面版](#桌面版) | `uneasyconnect-desktop_` | 在窗口中填写配置，通过菜单栏或系统托盘管理连接 |
-| [命令行版](#命令行版) | `uneasyconnect_` | 编辑 YAML 配置文件，在终端中启动和断开连接 |
+| [命令行版](#命令行版) | `uneasyconnect-cli_`（旧版为 `uneasyconnect_`） | 编辑 YAML 配置文件，在终端中启动和断开连接 |
 
 macOS 对应 `darwin`，Linux 对应 `linux`，Windows 对应 `windows`。Apple 芯片和其他 ARM64 设备选 `arm64`，Intel 或 AMD 的 x86-64 设备选 `amd64`。
 

@@ -11,9 +11,13 @@
   const options = dialog.querySelector("#download-options");
   let loading = false;
 
-  function packageName(tag, os, cpu, desktop) {
+  function packageName(tag, os, cpu, desktop, files = assets) {
     const ext = os === "windows" ? "zip" : "tar.gz";
-    return `uneasyconnect${desktop ? "-desktop" : ""}_${tag}_${os}_${cpu}.${ext}`;
+    const suffix = `_${tag}_${os}_${cpu}.${ext}`;
+    if (desktop) return "uneasyconnect-desktop" + suffix;
+    const cli = "uneasyconnect-cli" + suffix;
+    // Older releases omitted the CLI marker.
+    return files.has(cli) ? cli : "uneasyconnect" + suffix;
   }
 
   function render() {
@@ -47,7 +51,7 @@
         if (!files.has("SHA256SUMS")) continue;
         const complete = ["darwin", "windows", "linux"].every((os) =>
           ["amd64", "arm64"].every((cpu) =>
-            [false, true].every((isDesktop) => files.has(packageName(tag, os, cpu, isDesktop)))
+            [false, true].every((isDesktop) => files.has(packageName(tag, os, cpu, isDesktop, files)))
           )
         );
         if (!complete) continue;
