@@ -29,7 +29,7 @@ jobs:
             go.sum
             desktop/go.sum
       - run: python3 tools/release.py --validate-only "$VERSION"
-      - run: python3 tools/test_windows_sign.py
+      - run: python3 -m unittest discover -s tools
       - run: go test -race ./... && go vet ./...
       - run: go test ./... && go vet ./...
         working-directory: desktop
@@ -67,7 +67,7 @@ jobs:
     needs: test
     runs-on: macos-latest
     environment: macos-release
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       APPLE_TEAM_ID: X445P3GV45
     steps:
@@ -78,6 +78,10 @@ jobs:
         with:
           go-version-file: desktop/go.mod
           cache: false
+      - name: Install pinned DMG tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-env"
+          "$RUNNER_TEMP/dmg-env/bin/python" -m pip install --only-binary=:all: --require-hashes -r tools/dmg-requirements.txt
       - name: Import Developer ID and validate notarization credentials
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -87,7 +91,7 @@ jobs:
         run: bash tools/macos-keychain.sh
       - name: Sign, notarize and verify both Mac architectures
         run: |
-          python3 tools/release.py "$VERSION" \
+          "$RUNNER_TEMP/dmg-env/bin/python" tools/release.py "$VERSION" \
             --sign-macos "Developer ID Application: Nemo Alex ($APPLE_TEAM_ID)" \
             --notary-profile UnEasyConnect \
             --notary-keychain "$RUNNER_TEMP/release.keychain-db"

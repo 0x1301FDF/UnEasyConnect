@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build portable CLI and desktop archives from an explicit file list."""
+"""Build CLI archives and desktop release packages."""
 import argparse
 import hashlib
 import json
@@ -25,10 +25,7 @@ def sign_macos(app, identity):
                     app], check=True)
 
 
-def notarize(packages, profile, keychain):
-    # Submit one zip containing only the signed products, in distinct architecture folders.
-    upload = packages.parent / "notarization.zip"
-    subprocess.run(["ditto", "-c", "-k", "--norsrc", packages, upload], check=True)
+def notarize(upload, profile, keychain):
     auth = ["--keychain-profile", profile]
     if keychain:
         auth.extend(["--keychain", keychain])
@@ -44,7 +41,7 @@ def notarize(packages, profile, keychain):
         raise RuntimeError(f"Notarization failed: {report.get('issues')}")
     if report["sha256"] != hashlib.sha256(upload.read_bytes()).hexdigest():
         raise RuntimeError("Notarization report does not match uploaded archive")
-    return {entry["cdhash"].lower() for entry in report["ticketContents"]}
+    return report
 
 
 def verify_notarized(app, tickets):
@@ -105,15 +102,64 @@ def build(staging, version, system, arch, desktop):
     return package, (package / "UnEasyConnect.app" if desktop and system == "darwin" else binary)
 
 
-def archive_product(staging, package, app, tickets):
+def build_dmg(archive, app, tickets, args):
+    # Only the macOS runner needs dmgbuild. It combines the 1x and 2x
+    # backgrounds into a Retina TIFF and writes the Finder layout headlessly.
+    import dmgbuild
+
+    if tickets is not None:
+        subprocess.run(["xcrun", "stapler", "staple", app], check=True)
+    # Hiding the .app extension adds FinderInfo and breaks strict signature checks.
+    dmgbuild.build_dmg(str(archive), "UnEasyConnect", settings={
+        "files": [str(app)],
+        "symlinks": {"Applications": "/Applications"},
+        "background": str(ROOT / "tools/dmg-background.png"),
+        "window_rect": ((160, 140), (560, 300)),
+        "icon_locations": {app.name: (132, 132), "Applications": (428, 132)},
+        "icon_size": 112,
+        "text_size": 13,
+        "format": "UDZO",
+    })
+    if args.sign_macos:
+        subprocess.run(["codesign", "--sign", args.sign_macos, "--timestamp", archive], check=True)
+    if tickets is not None:
+        notarize(archive, args.notary_profile, args.notary_keychain)
+        subprocess.run(["xcrun", "stapler", "staple", archive], check=True)
+        subprocess.run(["xcrun", "stapler", "validate", archive], check=True)
+        subprocess.run(["spctl", "--assess", "--type", "open", "--context",
+                        "context:primary-signature", "--verbose=2", archive], check=True)
+    if args.sign_macos:
+        subprocess.run(["codesign", "--verify", "--strict", archive], check=True)
+    verify_dmg(archive, app.name, tickets)
+
+
+def verify_dmg(archive, app_name, tickets):
+    subprocess.run(["hdiutil", "verify", archive], check=True)
+    with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
+        mount = Path(folder)
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                        "-mountpoint", mount, archive], check=True)
+        try:
+            if not (mount / app_name).is_dir() or os.readlink(mount / "Applications") != "/Applications":
+                raise RuntimeError("Missing application or Applications link in DMG")
+            if not all((mount / name).is_file() for name in (".DS_Store", ".background.tiff")):
+                raise RuntimeError("Missing Finder layout or Retina background in DMG")
+            if tickets is not None:
+                verify_notarized(mount / app_name, tickets)
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True)
+
+
+def archive_product(staging, package, app, tickets, args):
     # Archive the app itself, never its staging directory or build sidecars.
-    if app.suffix == ".exe":
+    if app.suffix == ".app":
+        archive = staging / f"{package.name}.dmg"
+        build_dmg(archive, app, tickets, args)
+    elif app.suffix == ".exe":
         archive = staging / f"{package.name}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
             output.write(app, app.name)
     else:
-        if tickets is not None and app.suffix == ".app":
-            subprocess.run(["xcrun", "stapler", "staple", app], check=True)
         archive = staging / f"{package.name}.tar.gz"
         with tarfile.open(archive, "w:gz") as output:
             output.add(app, arcname=app.name)
@@ -164,8 +210,11 @@ def main():
                 sign_macos(app, args.sign_macos)
         tickets = None
         if args.notary_profile:
-            tickets = notarize(packages, args.notary_profile, args.notary_keychain)
-        artifacts = [archive_product(staging, package, app, tickets) for package, app in products]
+            upload = staging / "notarization.zip"
+            subprocess.run(["ditto", "-c", "-k", "--norsrc", packages, upload], check=True)
+            report = notarize(upload, args.notary_profile, args.notary_keychain)
+            tickets = {entry["cdhash"].lower() for entry in report["ticketContents"]}
+        artifacts = [archive_product(staging, package, app, tickets, args) for package, app in products]
         checksums = staging / "SHA256SUMS"
         checksums.write_text("".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n" for file in sorted(artifacts)), encoding="utf-8")
         for file in artifacts + [checksums]:
