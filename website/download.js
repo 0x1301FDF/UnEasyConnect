@@ -15,7 +15,7 @@
     const ext = os === "windows" ? "zip" : "tar.gz";
     const suffix = `_${tag}_${os}_${cpu}.${ext}`;
     if (desktop) return "uneasyconnect-desktop" + suffix;
-    const cli = "uneasyconnect_cli" + suffix;
+    const cli = "uneasyconnect-cli" + suffix;
     // Older releases omitted the CLI marker.
     return files.has(cli) ? cli : "uneasyconnect" + suffix;
   }
