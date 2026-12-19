@@ -2,9 +2,9 @@
 
 UnEasyConnect 是一款支持 EasyConnect、aTrust 和天融信 TopSAP 的 VPN 客户端，适用于 macOS、Linux 和 Windows。无需安装官方客户端。
 
-从 [GitHub Releases](https://github.com/NemoAlex/UnEasyConnect/releases) 下载对应系统和处理器架构的压缩包，解压后即可使用。两个版本任选其一。
+从 [GitHub Releases](https://github.com/NemoAlex/UnEasyConnect/releases) 下载对应系统和处理器架构的发布包。两个版本任选其一。
 
-| 版本 | 压缩包名称开头 | 使用方式 |
+| 版本 | 文件名开头 | 使用方式 |
 |---|---|---|
 | [桌面版](#桌面版) | `uneasyconnect-desktop_` | 在窗口中填写配置，通过菜单栏或系统托盘管理连接 |
 | [命令行版](#命令行版) | `uneasyconnect-cli_`（旧版为 `uneasyconnect_`） | 编辑 YAML 配置文件，在终端中启动和断开连接 |
@@ -17,6 +17,8 @@ macOS 对应 `darwin`，Linux 对应 `linux`，Windows 对应 `windows`。Apple 
 - **本地 SOCKS5** 在本机提供代理，无需管理员权限。可以在浏览器中单独设置，也可以作为 Surge、Clash 等客户端的上游代理。
 
 ## 桌面版
+
+**macOS** 打开 `.dmg`，将 UnEasyConnect 拖到「应用程序」文件夹，再从该文件夹启动。Windows、Linux 和旧版 macOS 压缩包解压后即可运行。
 
 打开 `UnEasyConnect`，点击「新建配置」，填写网关地址、用户名和密码，选择接入方式后保存。也可以直接导入已有的 YAML 配置。
 

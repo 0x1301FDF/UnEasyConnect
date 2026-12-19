@@ -857,6 +857,11 @@ html:has(#download[open]) {
   font: 12px/1.5 ui-monospace, monospace;
   overflow-wrap: anywhere;
 }
+#dmg-install {
+  margin-top: 10px;
+  text-align: center;
+  line-height: 1.4;
+}
 .download-links {
   justify-content: space-between;
   margin-top: 16px;

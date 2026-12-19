@@ -14,7 +14,11 @@
   function packageName(tag, os, cpu, desktop, files = assets) {
     const ext = os === "windows" ? "zip" : "tar.gz";
     const suffix = `_${tag}_${os}_${cpu}.${ext}`;
-    if (desktop) return "uneasyconnect-desktop" + suffix;
+    if (desktop) {
+      const dmg = `uneasyconnect-desktop_${tag}_darwin_${cpu}.dmg`;
+      if (os === "darwin" && files.has(dmg)) return dmg;
+      return "uneasyconnect-desktop" + suffix;
+    }
     const cli = "uneasyconnect-cli" + suffix;
     // Older releases omitted the CLI marker.
     return files.has(cli) ? cli : "uneasyconnect" + suffix;
@@ -33,6 +37,7 @@
     link.href = base + name;
     link.textContent =
       "下载" + (desktop ? "桌面版" : "命令行版") + (size ? ` · ${(size / 1048576).toFixed(1)} MB` : "");
+    dialog.querySelector("#dmg-install").hidden = !name.endsWith(".dmg");
     dialog.querySelector("#checksums").href = base + "SHA256SUMS";
   }
 
