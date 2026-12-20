@@ -119,12 +119,15 @@ func (w sessionWriter) Write(b []byte) (int, error) {
 
 func (c *controller) log(path, line string) {
 	entry := time.Now().Format("15:04:05") + "  [" + c.name(path) + "] " + line
-	prepend := func(old string) string {
-		lines := strings.Split(entry+"\n"+old, "\n")
-		return strings.Join(lines[:min(100, len(lines))], "\n")
+	appendEntry := func(old string) string {
+		if old != "" {
+			old += "\n"
+		}
+		lines := strings.Split(old+entry, "\n")
+		return strings.Join(lines[max(0, len(lines)-100):], "\n")
 	}
-	c.history[path] = prepend(c.history[path])
-	c.logs.Set(prepend(c.logs.GetUntracked()))
+	c.history[path] = appendEntry(c.history[path])
+	c.logs.Set(appendEntry(c.logs.GetUntracked()))
 }
 
 func (c *controller) openLogs() { c.showLogs("") }
@@ -133,8 +136,9 @@ func (c *controller) showLogs(path string) {
 	if path != "" {
 		title += " · " + c.name(path)
 	}
-	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(*core.Scope) core.Node {
-		return core.Scroll{Class: "flex-1 bg-background p-5", Children: []core.Node{core.Text{Class: "text-sm", ContentFunc: func() string {
+	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(cx *core.Scope) core.Node {
+		scroll := &core.Ref{}
+		content := core.NewMemo(cx, func() string {
 			log := c.logs.Get()
 			if path != "" {
 				log = c.history[path]
@@ -143,7 +147,16 @@ func (c *controller) showLogs(path string) {
 				return "暂无会话记录"
 			}
 			return log
-		}}}}
+		})
+		cx.Effect(func() {
+			content.Get()
+			// Scroll after the updated text has been laid out.
+			cx.RequestAnimationFrame(func(time.Time) { scroll.ScrollToEnd(false) })
+		})
+		return core.Scroll{
+			Ref: scroll, TestID: "session-logs", Class: "flex-1 bg-background p-5",
+			Children: []core.Node{core.Text{Class: "text-sm", ContentFunc: content.Get, Selectable: core.SelectableOn}},
+		}
 	})
 }
 

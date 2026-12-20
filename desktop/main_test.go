@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,4 +253,58 @@ func TestIndependentConnections(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return first.Err() != nil })
 	app.Post(func() { c.finished(a, nil) })
 	app.WaitUntil(time.Second, func() bool { return !c.active() })
+}
+
+func TestSessionLogsFollowLatest(t *testing.T) {
+	dir := t.TempDir()
+	var c *controller
+	opts := []nsgotest.Option{nsgotest.Storage(map[string]string{})}
+	if nsgotest.Target() == "" {
+		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	}
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		c = start(cx, dir)
+		for i := 0; i < 50; i++ {
+			c.log("office.yaml", fmt.Sprintf("line %d", i))
+		}
+		c.openLogs()
+		c.showLogs("office.yaml")
+	}, opts...)
+	all := app.Surface("title:会话日志")
+	office := app.Surface("title:会话日志 · office")
+	checkBottom := func() {
+		t.Helper()
+		app.Advance(50 * time.Millisecond)
+		for _, window := range []*nsgotest.Surface{all, office} {
+			view := window.Find("id:session-logs")
+			if len(view.Children) != 1 || view.Children[0].Props.Selectable != core.SelectableOn {
+				t.Fatal("session log text must be selectable for copying")
+			}
+			if end := view.Content.Height - view.Frame.Size.Height; end <= 0 || view.Offset.Y != end {
+				t.Fatalf("scroll offset %v, want %v", view.Offset.Y, end)
+			}
+		}
+	}
+	checkBottom()
+	app.Post(func() {
+		for i := 50; i < 100; i++ {
+			c.log("office.yaml", fmt.Sprintf("line %d", i))
+		}
+	})
+	checkBottom()
+	office.ScrollTo("id:session-logs", core.Point{})
+	app.Post(func() { c.log("office.yaml", "line 100") })
+	checkBottom()
+	for _, log := range []string{c.logs.GetUntracked(), c.history["office.yaml"]} {
+		lines := strings.Split(log, "\n")
+		if len(lines) != 100 || !strings.HasSuffix(lines[0], "line 1") || !strings.HasSuffix(lines[99], "line 100") {
+			t.Fatalf("unexpected log order: %q", log)
+		}
+	}
+	office.ScrollTo("id:session-logs", core.Point{})
+	app.Post(func() { c.log("other.yaml", "other session") })
+	app.Advance(50 * time.Millisecond)
+	if office.Find("id:session-logs").Offset.Y != 0 {
+		t.Fatal("another session moved the office log")
+	}
 }
