@@ -130,3 +130,45 @@ func TestChallengeCancellationIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCLIRegistersHIDWithoutPrompt(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submissions atomic.Int32
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY></Auth>", key.N)
+		case "/por/login_psw.csp":
+			fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
+		case "/por/hardid.csp":
+			fmt.Fprint(w, "<Auth><Result>2</Result><TwfID>s2</TwfID></Auth>")
+		case "/por/login_hid.csp":
+			fmt.Fprint(w, "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>")
+		case "/por/submithid.csp":
+			submissions.Add(1)
+			fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	}))
+	defer gateway.Close()
+	path := writeConfig(t, fmt.Sprintf(`vpn:
+  protocol: easyconnect
+  server: %s
+  username: demo
+  password: secret
+  easyconnect:
+    hid: {id: "%s", mac: "02:00:00:00:00:01", hostname: demo}
+connection: {tls: {verify: false}}
+network: {mode: socks, socks_listen: "127.0.0.1:0"}
+`, gateway.URL, strings.Repeat("A", 32)))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = Run(ctx, []string{"-config", path}, io.Discard)
+	if submissions.Load() != 1 || err == nil || !strings.Contains(err.Error(), "等待管理员审批") {
+		t.Fatalf("submissions=%d err=%v", submissions.Load(), err)
+	}
+}

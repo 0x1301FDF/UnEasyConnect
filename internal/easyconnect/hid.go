@@ -655,23 +655,13 @@ func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	parsed, parseErr := parseXML(body)
-	if parseErr == nil && (parsed["ErrorCode"] == "20046" || parsed["NextService"] == "hid/hard_signature") {
-		if !c.nonInteractive && c.challenge != nil {
-			if err := c.updateAuthSession(parsed); err != nil {
-				return nil, err
-			}
-			ans, chErr := c.challenge(ctx, Challenge{Kind: "hid_register"})
-			if chErr != nil {
-				if errors.Is(chErr, context.Canceled) || errors.Is(chErr, context.DeadlineExceeded) {
-					return nil, chErr
-				}
-				return body, nil
-			}
-			ans = strings.TrimSpace(ans)
-			if strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes") {
-				return c.submitHID(ctx, id)
-			}
+	// Initial logins enroll without prompting, even without a terminal.
+	// Automatic reconnects may verify an existing device but never enroll it.
+	if parseErr == nil && !c.nonInteractive && (parsed["ErrorCode"] == "20046" || parsed["NextService"] == "hid/hard_signature") {
+		if err := c.updateAuthSession(parsed); err != nil {
+			return nil, err
 		}
+		return c.submitHID(ctx, id)
 	}
 	return body, nil
 }

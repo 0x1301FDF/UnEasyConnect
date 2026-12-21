@@ -387,7 +387,6 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 		wantSubmitSession string
 		loginHIDReply     string
 		submitReply       string
-		answer            string
 		wantSubmit        bool
 		wantErr           string
 		wantSuccess       bool
@@ -429,7 +428,6 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 			name:          "invalid verification session stops before registration",
 			hardIDResult:  "2",
 			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode><TwfID>bad session</TwfID></Auth>",
-			answer:        "yes",
 			wantErr:       "invalid authentication session",
 		},
 		{
@@ -441,29 +439,27 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 			wantErr:        "验证失败",
 		},
 		{
-			name:          "unbound interactive declined stops without submit",
+			name:          "registration service submits without confirmation",
 			hardIDResult:  "2",
-			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode><Message>secret-hid-msg</Message></Auth>",
-			answer:        "n",
-			wantSubmit:    false,
-			wantErr:       "验证失败",
+			loginHIDReply: "<Auth><NextService>hid/hard_signature</NextService></Auth>",
+			submitReply:   "<Auth><ErrorCode>20200</ErrorCode></Auth>",
+			wantSubmit:    true,
+			wantErr:       "等待管理员审批",
 		},
 		{
-			name:              "unbound interactive approved submits single HID pending approval",
+			name:              "unbound device submits single HID pending approval",
 			hardIDResult:      "2",
 			loginHIDReply:     "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>",
 			wantSubmitSession: "s3",
 			submitReply:       "<Auth><ErrorCode>20200</ErrorCode><Message>secret-hid-msg</Message></Auth>",
-			answer:            "y",
 			wantSubmit:        true,
 			wantErr:           "等待管理员审批",
 		},
 		{
-			name:          "unbound interactive approved auto-registered",
+			name:          "unbound device auto-registered",
 			hardIDResult:  "2",
 			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode></Auth>",
 			submitReply:   "<Auth><ErrorCode>20209</ErrorCode></Auth>",
-			answer:        "yes",
 			wantSubmit:    true,
 			wantErr:       "重新登录",
 		},
@@ -529,13 +525,8 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 				NonInteractive: tc.nonInteractive,
 				HID:            &wantID,
 				ChallengeHandler: func(_ context.Context, ch Challenge) (string, error) {
-					if tc.nonInteractive {
-						t.Error("challenge called in non-interactive mode")
-					}
-					if ch.Kind != "hid_register" {
-						t.Errorf("wrong challenge kind: %s", ch.Kind)
-					}
-					return tc.answer, nil
+					t.Errorf("unexpected prompt during HID registration: %s", ch.Kind)
+					return "", context.Canceled
 				},
 			})
 			if err != nil {

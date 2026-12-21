@@ -16,7 +16,7 @@ type ChallengeUI interface {
 func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (string, error) {
 	if cfg.session != nil && cfg.session.manager.ChallengeUI != nil {
 		answer, err := cfg.session.manager.ChallengeUI.PromptChallenge(ctx, cfg.profilePath, ch)
-		if err != nil && ch.Kind != "hid_register" {
+		if err != nil {
 			return "", &stopReconnectError{err}
 		}
 		return answer, err
@@ -26,7 +26,7 @@ func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (str
 
 func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (answer string, err error) {
 	defer func() {
-		if err != nil && ch.Kind != "hid_register" {
+		if err != nil {
 			err = &stopReconnectError{err}
 		}
 	}()
@@ -41,10 +41,6 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		return "", err
 	}
 	defer prompt.close()
-	if ch.Kind == "hid_register" {
-		fmt.Fprint(os.Stderr, "EasyConnect hardware ID verification failed. Submit this device for approval? [y/N]: ")
-		return prompt.readLine(ctx)
-	}
 	if ch.Kind == "captcha" {
 		f, err := os.CreateTemp("", "uneasyconnect-captcha-*")
 		if err != nil {
@@ -114,45 +110,5 @@ func (p *terminalPrompt) read(ctx context.Context, fd int) (string, error) {
 			return "", errors.New("cannot read terminal input")
 		}
 		return string(r.value), ctx.Err()
-	}
-}
-
-func (p *terminalPrompt) readLine(ctx context.Context) (string, error) {
-	type result struct {
-		value string
-		err   error
-	}
-	done := make(chan result, 1)
-	pending := make(chan struct{})
-	go func() {
-		defer close(pending)
-		var buf [1]byte
-		var out []byte
-		for len(out) < 64 {
-			n, e := os.Stdin.Read(buf[:])
-			if n > 0 {
-				if buf[0] == '\n' {
-					break
-				}
-				if buf[0] != '\r' {
-					out = append(out, buf[0])
-				}
-			}
-			if e != nil {
-				done <- result{string(out), e}
-				return
-			}
-		}
-		done <- result{string(out), nil}
-	}()
-	select {
-	case <-ctx.Done():
-		p.pending = pending
-		return "", ctx.Err()
-	case r := <-done:
-		if r.err != nil && len(r.value) == 0 {
-			return "", errors.New("cannot read terminal input")
-		}
-		return r.value, ctx.Err()
 	}
 }

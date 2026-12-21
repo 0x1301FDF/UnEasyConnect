@@ -18,12 +18,6 @@ import (
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	if ch.Kind == "hid_register" {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		return "yes", nil
-	}
 	label := map[string]string{"captcha": "图形验证码", "sms": "短信验证码", "totp": "动态口令"}[ch.Kind]
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
