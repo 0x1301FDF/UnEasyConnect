@@ -117,8 +117,29 @@ func TestDesktopPasswordChange(t *testing.T) {
 			if strings.Contains(c.history[path], "New+123!") || strings.Contains(c.history[path], "Old+123!") {
 				t.Fatal("logged credentials")
 			}
-			if scenario == "conflict" && !strings.Contains(c.history[path], "请手动更新") {
-				t.Fatal("missing conflict warning")
+			if scenario == "reject" && !strings.HasSuffix(c.history[path], "连接结束 · 连接失败 ==========") {
+				t.Fatal("missing final marker after authentication failure")
+			}
+			switch scenario {
+			case "conflict", "reject":
+				if c.openWindows != 1 {
+					t.Fatalf("expected a single error dialog, got %d windows", c.openWindows)
+				}
+				alert := app.Surface("title:连接提示 · office")
+				if scenario == "conflict" {
+					alert.Find("text:请手动更新配置中的密码")
+					alert.Press("显示详细日志")
+					app.Surface("title:会话日志 · office").Find("text:连接期间配置文件已被修改")
+					app.WaitUntil(time.Second, func() bool { return c.errorWindows[path] == nil && c.openWindows == 1 })
+				} else {
+					alert.Find("text:连接失败")
+					alert.Press("关闭")
+					app.WaitUntil(time.Second, func() bool { return c.openWindows == 0 })
+				}
+			case "cancel", "close", "disconnect":
+				if c.openWindows != 0 {
+					t.Fatal("unexpected window after cancellation")
+				}
 			}
 		})
 	}

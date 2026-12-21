@@ -31,6 +31,7 @@ func main() { nsgo.Run(App, nsgo.HideDock(), nsgo.InstanceKey("io.github.nemoale
 
 type controller struct {
 	openWindows                     int
+	errorWindows                    map[string]*core.Window
 	seconds                         string
 	proxy                           proxyForm
 	app                             *core.Scope
@@ -59,16 +60,17 @@ func App(app *core.Scope) {
 func start(app *core.Scope, dir string) *controller {
 	desktop.SetShutdownMode(app, desktop.ShutdownOnExplicit)
 	c := &controller{
-		app:      app,
-		sessions: make(map[string]*connection),
-		history:  make(map[string]string),
-		changes:  core.NewSignal(app, 0),
-		refresh:  core.NewSignal(app, 0),
-		status:   core.NewSignal(app, "未连接"),
-		notice:   core.NewSignal(app, ""),
-		logs:     core.NewSignal(app, ""),
-		tab:      core.NewSignal(app, "VPN 网关"),
-		dialog:   core.NewSignal(app, ""),
+		app:          app,
+		errorWindows: make(map[string]*core.Window),
+		sessions:     make(map[string]*connection),
+		history:      make(map[string]string),
+		changes:      core.NewSignal(app, 0),
+		refresh:      core.NewSignal(app, 0),
+		status:       core.NewSignal(app, "未连接"),
+		notice:       core.NewSignal(app, ""),
+		logs:         core.NewSignal(app, ""),
+		tab:          core.NewSignal(app, "VPN 网关"),
+		dialog:       core.NewSignal(app, ""),
 	}
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c

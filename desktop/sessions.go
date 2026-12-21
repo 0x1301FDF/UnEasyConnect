@@ -58,6 +58,7 @@ func (c *controller) connect(path string) {
 	if c.quitting || c.sessions[path] != nil || path == "" || (path == c.path && c.dirty) {
 		return
 	}
+	c.closeSessionError(path)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}
 	c.sessions[path] = s
@@ -120,8 +121,8 @@ func (c *controller) finished(path string, err error) {
 		if removing {
 			c.notice.Set("删除失败：" + err.Error())
 			c.open()
-		} else if !c.quitting && !registration {
-			c.showLogs(path)
+		} else if !registration {
+			c.showSessionError(path, reason, primaryError(err))
 		}
 		return
 	}

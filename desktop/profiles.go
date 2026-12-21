@@ -154,6 +154,7 @@ func (c *controller) remove(path string) bool {
 	if err := os.Remove(path + ".topsec-device-id"); err != nil && !os.IsNotExist(err) {
 		c.log(path, err.Error())
 	}
+	c.closeSessionError(path)
 	delete(c.history, path)
 	c.app.Storage().RemoveItem("name:" + path)
 	c.paths = slices.DeleteFunc(c.paths, func(p string) bool { return p == path })

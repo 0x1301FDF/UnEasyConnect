@@ -94,10 +94,9 @@ func (c *controller) PasswordSaved(path string, file client.ProfileFile, err err
 			c.updateStatus()
 		}
 		if err != nil {
-			c.log(path, "密码已修改，但未能保存到本地。请手动更新配置中的密码。"+err.Error())
-			if !c.quitting {
-				c.showLogs(path)
-			}
+			const message = "密码已修改，但未能保存到本地。请手动更新配置中的密码。"
+			c.log(path, message+err.Error())
+			c.showSessionError(path, "新密码未保存", message)
 			return
 		}
 		c.log(path, "密码已修改并保存，正在重新登录")
