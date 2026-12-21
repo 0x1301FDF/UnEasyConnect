@@ -122,7 +122,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	insecure := cfg.Insecure
 	duration, _ := time.ParseDuration(cfg.Timeout)
 	timeout := &duration
-	if *mode == "connect" {
+	if *mode == "connect" && (cfg.session == nil || cfg.session.openTUN == nil) {
 		if err := systemtun.CheckSupport(); err != nil {
 			return err
 		}

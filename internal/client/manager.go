@@ -24,12 +24,15 @@ type Manager struct {
 	// PasswordUI handles interactive changes for desktop sessions. Set before use.
 	PasswordUI  PasswordUI
 	ChallengeUI ChallengeUI
-	mu          sync.Mutex
-	sessions    map[string]*session
+	// AcquireTUN lets desktop sessions request temporary network privileges.
+	AcquireTUN func(context.Context) (systemtun.Backend, func(), error)
+	mu         sync.Mutex
+	sessions   map[string]*session
 }
 
 type session struct {
 	manager   *Manager
+	openTUN   systemtun.Backend
 	file      os.FileInfo
 	label     string
 	endpoints map[netip.Addr]bool
@@ -81,6 +84,17 @@ func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, obser
 	}
 	cfg.session = s
 	cfg.passwordUI = m.PasswordUI
+	if cfg.Mode == "connect" && m.AcquireTUN != nil {
+		open, release, err := m.AcquireTUN(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		defer release()
+		s.openTUN = open
+	}
 	if cfg.Mode == "socks" {
 		addr, err := netip.ParseAddrPort(cfg.Listen)
 		if err != nil {

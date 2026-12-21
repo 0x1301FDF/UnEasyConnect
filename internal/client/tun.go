@@ -107,17 +107,27 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 	}
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
+	open := systemtun.Backend(systemtun.OpenLocal)
+	if owner != nil && owner.openTUN != nil {
+		open = owner.openTUN
+	}
+	var link systemtun.Link
 	return runTUNRuntime(ctx, c, t, p, hosts, out, ready, tunRuntime{
 		open: func(ip netip.Addr, transport systemtun.PacketTunnel, plan systemtun.Plan) (tunRuntimeSession, error) {
-			session, err := systemtun.Open(ip, transport, plan)
+			session, err := open(ip, transport, plan)
 			if err != nil {
 				return tunRuntimeSession{}, err
 			}
-			return tunRuntimeSession{session.Name, session.Close, session.Errors()}, nil
+			link = session
+			return tunRuntimeSession{session.InterfaceName(), session.Close, session.Errors()}, nil
 		},
-		hosts:    startTUNHosts,
-		addRoute: func(name string, ip netip.Addr) error { return owner.addRoute(name, ip, systemtun.AddRoute) },
-		ticks:    ticker.C,
+		hosts: func(ctx context.Context, _ vpnClient, t *easyconnect.Tunnel, _ string, p systemtun.Plan, h map[string][]netip.Addr) (func() error, <-chan error, error) {
+			return startTUNHosts(ctx, t, p, h, link.MapDNS)
+		},
+		addRoute: func(name string, ip netip.Addr) error {
+			return owner.addRoute(name, ip, func(_ string, dst netip.Addr) error { return link.AddRoute(dst) })
+		},
+		ticks: ticker.C,
 	})
 }
 

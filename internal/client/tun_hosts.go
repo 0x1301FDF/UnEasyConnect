@@ -53,7 +53,7 @@ func prepareTUNHosts(p systemtun.Plan, self netip.Addr, sources ...map[string][]
 	return hosts, domains, nil
 }
 
-func startTUNHosts(ctx context.Context, _ vpnClient, t *easyconnect.Tunnel, name string, p systemtun.Plan, hosts map[string][]netip.Addr) (func() error, <-chan error, error) {
+func startTUNHosts(ctx context.Context, t *easyconnect.Tunnel, p systemtun.Plan, hosts map[string][]netip.Addr, install func(netip.AddrPort) (func() error, error)) (func() error, <-chan error, error) {
 	noop := func() error { return nil }
 	if len(hosts) == 0 {
 		return noop, nil, nil
@@ -68,8 +68,8 @@ func startTUNHosts(ctx context.Context, _ vpnClient, t *easyconnect.Tunnel, name
 			}
 		}
 	}
-	return startMappingDNS(ctx, hosts, upstream, t.Policy, func(address netip.AddrPort, domains []string) (func() error, error) {
-		return systemtun.ConfigureMappingDNS(name, address, domains, p)
+	return startMappingDNS(ctx, hosts, upstream, t.Policy, func(address netip.AddrPort, _ []string) (func() error, error) {
+		return install(address)
 	})
 }
 

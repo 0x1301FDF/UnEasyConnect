@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -239,5 +240,24 @@ func TestReconnectGatewayChange(t *testing.T) {
 	}
 	if err := a.protect(oldGateway); err == nil {
 		t.Fatal("replacement route did not guard outbound traffic")
+	}
+}
+
+func TestTUNAuthorizationScope(t *testing.T) {
+	attempts := 0
+	denied := errors.New("denied")
+	m := Manager{AcquireTUN: func(context.Context) (systemtun.Backend, func(), error) {
+		attempts++
+		return nil, nil, denied
+	}}
+	path := writeConfig(t, minimalConfig)
+	if err := m.Connect(t.Context(), path, io.Discard, nil); err != denied || attempts != 1 || len(m.sessions) != 0 {
+		t.Fatal("TUN should stop before login and release reservations", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	socks := writeConfig(t, strings.Replace(minimalConfig, "mode: tun", "mode: socks\n  socks_listen: 127.0.0.1:0", 1))
+	if err := m.Connect(ctx, socks, io.Discard, nil); err != nil || attempts != 1 {
+		t.Fatal("SOCKS must not request elevation", err)
 	}
 }
