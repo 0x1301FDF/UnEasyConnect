@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_ID = "io.github.nemoalex.uneasyconnect"
 TARGETS = [(system, arch) for system in ("darwin", "linux", "windows") for arch in ("amd64", "arm64")]
 
 
@@ -76,7 +77,7 @@ def build(staging, version, system, arch, desktop):
             "CFBundleExecutable": "UnEasyConnect",
             "CFBundleIconFile": "AppIcon.icns",
             "CFBundleName": "UnEasyConnect",
-            "CFBundleIdentifier": "io.github.nemoalex.uneasyconnect",
+            "CFBundleIdentifier": APP_ID,
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": number,
             "CFBundleVersion": number,
@@ -94,7 +95,11 @@ def build(staging, version, system, arch, desktop):
         ], cwd=ROOT / "desktop", check=True)
         binary = output / f"UnEasyConnect-{version[1:]}-{target}" / "UnEasyConnect.exe"
     else:
-        cmd = ["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(binary)]
+        flags = "-s -w"
+        if desktop:
+            # NSGo skips single-instance handoff without the compiled app ID.
+            flags += f" -X github.com/nsgo-dev/nsgo/core.appID={APP_ID}"
+        cmd = ["go", "build", "-trimpath", "-ldflags", flags, "-o", str(binary)]
         cmd += ["-tags", "nsgo_release", "."] if desktop else ["./cmd/uneasyconnect"]
         env = dict(os.environ, CGO_ENABLED="0", GOOS=system, GOARCH=arch)
         subprocess.run(cmd, cwd=ROOT / "desktop" if desktop else ROOT, env=env, check=True)

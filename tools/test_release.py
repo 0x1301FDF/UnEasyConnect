@@ -9,6 +9,18 @@ from unittest.mock import Mock, patch
 import release
 
 
+class DesktopBuildTest(unittest.TestCase):
+    def test_go_build_embeds_single_instance_id(self):
+        config = (release.ROOT / "desktop/nsgo.yaml").read_text()
+        app_id = next(line.split(":", 1)[1].strip() for line in config.splitlines() if line.startswith("id:"))
+        for system in ("darwin", "linux"):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as folder, \
+                 patch.object(release.subprocess, "run") as run:
+                release.build(Path(folder), "v1.2.3", system, "arm64", True)
+                cmd = run.call_args.args[0]
+                self.assertIn(f"-X github.com/nsgo-dev/nsgo/core.appID={app_id}", cmd[cmd.index("-ldflags") + 1])
+
+
 class MacReleaseTest(unittest.TestCase):
     def test_desktop_signs_and_notarizes_image_after_stapling_app(self):
         app = Path("products/UnEasyConnect.app")
