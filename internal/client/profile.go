@@ -30,6 +30,10 @@ func OpenProfile(path string) (ProfileFile, error) {
 	if err = yaml.Unmarshal(data, &file.Profile); err != nil {
 		return file, err
 	}
+	// A validated profile with an empty HID block uses automatic detection.
+	if ec := file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
+		ec.HID = nil
+	}
 	file.Path = path
 	file.revision = sha256.Sum256(data)
 	return file, nil

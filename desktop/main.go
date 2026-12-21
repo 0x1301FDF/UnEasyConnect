@@ -205,6 +205,11 @@ func (c *controller) save() bool {
 		return false
 	}
 	if c.dirty || c.file.Path != c.path {
+		if ec := c.file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
+			c.tab.Set("VPN 网关")
+			c.notice.Set("请填写硬件特征码或关闭手动指定")
+			return false
+		}
 		if err := c.applyHosts(); err != nil {
 			c.notice.Set(err.Error())
 			return false

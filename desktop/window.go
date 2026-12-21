@@ -101,8 +101,26 @@ func (c *controller) gateway() ui.FormSection {
 			},
 		}})
 	if v.EasyConnect != nil {
-		cert := &v.EasyConnect.Certificate
+		ec := v.EasyConnect
+		cert := &ec.Certificate
 		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "可选，PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))
+		form.Children = append(form.Children, ui.FormRow{Title: "手动指定硬件特征码", Detail: "默认自动采集本机设备信息。", Control: ui.Switch{
+			Label: "手动指定硬件特征码", TestID: "手动指定硬件特征码", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return ec.HID != nil },
+			OnChange: func(on bool) {
+				if on {
+					ec.HID = &client.EasyConnectHIDOptions{}
+				} else {
+					ec.HID = nil
+				}
+				c.changed()
+				c.redraw()
+			},
+		}})
+		if hid := ec.HID; hid != nil {
+			form.Children = append(form.Children, c.field("硬件特征码", &hid.ID, "1 至 5 组 32 位十六进制字符，连续填写", false),
+				c.field("MAC 地址", &hid.MAC, "可选，如 02:00:00:00:00:01", false),
+				c.field("主机名", &hid.HostName, "可选，填写原文", false))
+		}
 	}
 	return form
 }
