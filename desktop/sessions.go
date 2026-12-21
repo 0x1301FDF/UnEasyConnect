@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"uneasyconnect/desktop/internal/elevate"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -90,6 +91,11 @@ func (c *controller) connect(path string) {
 
 func (c *controller) finished(path string, err error) {
 	s := c.sessions[path]
+	if errors.Is(err, elevate.ErrCanceled) {
+		c.log(path, err.Error())
+		s.state = "正在断开"
+		err = nil
+	}
 	delete(c.sessions, path)
 	removing := c.pendingDelete == path
 	if removing {

@@ -204,7 +204,7 @@ func (c *controller) editor() ui.FormSection {
 			form.Children = append(form.Children, c.field("本地监听地址", &n.SocksListen, "127.0.0.1:1081", false))
 			form.Footer = "端口填 0 可自动分配，例如 127.0.0.1:0。"
 		} else {
-			form.Footer = "配置系统网卡与路由需要管理员权限。"
+			form.Footer = "连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。"
 		}
 		return form
 	case "分流规则", "域名解析":

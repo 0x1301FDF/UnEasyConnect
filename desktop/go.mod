@@ -3,7 +3,10 @@ module uneasyconnect/desktop
 go 1.27.5
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/xtaci/smux v1.5.63
+	golang.org/x/sys v0.51.0
 	uneasyconnect v0.0.0
 )
 
@@ -21,14 +24,16 @@ require (
 	github.com/klauspost/compress v1.17.4 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
+	github.com/pion/transport/v5 v5.1.6 // indirect
 	github.com/pquerna/otp v1.5.0 // indirect
+	github.com/puzpuzpuz/xsync/v4 v4.5.1 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
+	github.com/xtaci/xlib-go v1.0.0 // indirect
 	go4.org/intern v0.0.0-20211027215823-ae77deb06f29 // indirect
 	go4.org/unsafe/assume-no-moving-gc v0.0.0-20230525183740-e7c30c78aeb2 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

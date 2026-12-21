@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"uneasyconnect/desktop/internal/elevate"
 	"uneasyconnect/internal/client"
 )
 
@@ -27,7 +28,12 @@ var trayBusy []byte
 //go:embed assets/TrayConnected.png
 var trayConnected []byte
 
-func main() { nsgo.Run(App, nsgo.HideDock(), nsgo.InstanceKey("io.github.nemoalex.uneasyconnect")) }
+func main() {
+	if elevate.RunHelper(os.Args[1:]) {
+		return
+	}
+	nsgo.Run(App, nsgo.HideDock(), nsgo.InstanceKey("io.github.nemoalex.uneasyconnect"))
+}
 
 type controller struct {
 	openWindows                     int
@@ -72,6 +78,8 @@ func start(app *core.Scope, dir string) *controller {
 		tab:          core.NewSignal(app, "VPN 网关"),
 		dialog:       core.NewSignal(app, ""),
 	}
+	var pool elevate.Pool
+	c.manager.AcquireTUN = pool.Acquire
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
 	c.initProfiles(dir)

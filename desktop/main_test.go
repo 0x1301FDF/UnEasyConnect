@@ -76,7 +76,7 @@ func TestTraySettings(t *testing.T) {
 	window.Press("本机接入")
 	window.Find("text:本地监听地址")
 	window.Press("系统 TUN")
-	window.Find("text:配置系统网卡与路由需要管理员权限。")
+	window.Find("text:连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。")
 	window.Press("分流规则")
 	window.Find("text:路由模式")
 	window.Press("出站方式")

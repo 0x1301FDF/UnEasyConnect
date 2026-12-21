@@ -24,6 +24,8 @@ macOS 对应 `darwin`，Linux 对应 `linux`，Windows 对应 `windows`。Apple 
 
 在配置窗口点击「连接」。有系统托盘时，关闭配置窗口不会断开 VPN。可从 macOS 菜单栏或系统托盘连接、断开 VPN，选择「管理配置…」修改设置，或打开「会话日志…」查看和复制日志。
 
+选择「系统 TUN」时，请按系统提示授权。多个 TUN 连接和自动重连共用临时辅助进程，最后一个 TUN 连接结束后它会自动退出，不安装后台服务。下次连接时系统可能再次要求授权。SOCKS5 模式无需授权。
+
 ## 命令行版
 
 按网关类型下载模板，另存为 `vpn.local.yaml`，放在解压后的可执行文件旁。
@@ -63,9 +65,9 @@ sudo ./uneasyconnect -config office.yaml -config lab.yaml
 
 | 系统 | TUN 模式要求 |
 |---|---|
-| macOS | 管理员权限 |
-| Linux | root 权限和 `ip` 命令。自动配置系统 DNS 或使用域名映射还需 systemd-resolved 和 `resolvectl` |
-| Windows 10 及以上 | 管理员权限和 Wintun DLL。域名映射需要本地 NRPT 规则生效 |
+| macOS | 桌面版通过系统授权框请求管理员权限 |
+| Linux | 桌面版需要 `pkexec` 和桌面 polkit 认证代理。两个版本都需要 `ip` 命令。自动配置系统 DNS 或使用域名映射还需 systemd-resolved 和 `resolvectl` |
+| Windows 10 及以上 | 桌面版通过 UAC 授权。请将与系统架构匹配的官方签名版 `wintun.dll` 放在程序旁。域名映射需要本地 NRPT 规则生效 |
 
 Windows 强制终止程序可能遗留带 `UnEasyConnect-` 标记的 NRPT 规则，建议先断开连接再退出。下次建立带域名映射的 TUN 连接时，会清理已退出进程遗留的 `UnEasyConnect-Hosts-` 映射规则。
 
