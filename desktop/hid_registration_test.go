@@ -1,0 +1,81 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func TestDesktopCaptchaAndHID(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses in-process gateway")
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submissions atomic.Int32
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY><RndImg>1</RndImg></Auth>", key.N)
+		case "/por/rand_code.csp":
+			w.Write(appIcon)
+		case "/por/login_psw.csp":
+			if r.FormValue("svpn_rand_code") != "ABCD" {
+				t.Error("missing captcha")
+			}
+			fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
+		case "/por/hardid.csp":
+			fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><Result>0</Result><TwfID>s2</TwfID></Auth>")
+		case "/por/login_hid.csp":
+			fmt.Fprint(w, "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>")
+		case "/por/submithid.csp":
+			submissions.Add(1)
+			fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	}))
+	defer gateway.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.yaml")
+	var c *controller
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	w := app.Surface("title:UnEasyConnect")
+	w.Press("id:添加配置")
+	w.Type("id:配置名称", "demo")
+	w.Press("确定")
+	w.Type("id:网关地址", gateway.URL)
+	w.Press("id:忽略网关证书错误")
+	w.Type("id:用户名", "demo")
+	w.Type("id:密码", "secret")
+	w.Press("id:手动指定硬件特征码")
+	w.Type("id:硬件特征码", strings.Repeat("a", 32))
+	w.Type("id:MAC 地址", "02:00:00:00:00:01")
+	w.Type("id:主机名", "laptop")
+	w.Press("保存配置")
+	w.Press("连接")
+	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] != nil && c.sessions[path].state == "等待验证" })
+	prompt := app.Surface("title:图形验证码 · demo")
+	prompt.Type("id:图形验证码", "ABCD")
+	prompt.Press("验证")
+	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] == nil })
+	if submissions.Load() != 1 || c.openWindows != 1 || !strings.Contains(c.history[path], "等待管理员审批") || strings.Contains(c.history[path], "ABCD") {
+		t.Fatal(c.history[path])
+	}
+	w.Press("连接")
+	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] != nil && c.sessions[path].state == "等待验证" })
+	w.Press("断开连接")
+	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] == nil && c.openWindows == 1 })
+}

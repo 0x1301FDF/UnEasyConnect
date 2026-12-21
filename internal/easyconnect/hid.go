@@ -640,7 +640,7 @@ func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 	// Result=1 indicates gateway auto-collect / enrollment mode (submithid.csp).
 	if cfg["Result"] == "1" {
 		if c.nonInteractive {
-			return nil, errors.New("网关要求登记此设备，请在交互式终端重新登录")
+			return nil, errors.New("网关要求登记此设备，请手动重新连接")
 		}
 		return c.submitHID(ctx, id)
 	}

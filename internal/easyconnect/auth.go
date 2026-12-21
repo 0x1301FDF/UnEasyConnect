@@ -12,6 +12,11 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
+// HIDRegistrationStatus ends login without requiring an immediate user action.
+type HIDRegistrationStatus string
+
+func (s HIDRegistrationStatus) Error() string { return string(s) }
+
 // A completed password or MFA step can still lead to terminal device errors.
 // Use local messages only: gateway text may contain device or session data.
 func deviceAuthError(fields map[string]string) error {
@@ -23,13 +28,13 @@ func deviceAuthError(fields map[string]string) error {
 	case "20056":
 		return errors.New("网关不支持当前客户端的硬件特征码认证（HID）")
 	case "20200":
-		return errors.New("EasyConnect 设备硬件特征码已提交，请等待管理员审批")
+		return HIDRegistrationStatus("EasyConnect 设备硬件特征码已提交，请等待管理员审批")
 	case "20201":
 		return errors.New("EasyConnect 设备硬件特征码提交失败，请联系管理员")
 	case "20202":
-		return errors.New("EasyConnect 设备登记申请正在等待审批，请勿重复提交")
+		return HIDRegistrationStatus("EasyConnect 设备登记申请正在等待审批，请勿重复提交")
 	case "20203":
-		return errors.New("EasyConnect 已有该设备的审批记录，请联系管理员确认绑定状态")
+		return HIDRegistrationStatus("EasyConnect 已有该设备的审批记录，请联系管理员确认绑定状态")
 	case "20204":
 		return errors.New("EasyConnect 设备登记申请超时，请重试")
 	case "20205":
@@ -41,7 +46,7 @@ func deviceAuthError(fields map[string]string) error {
 	case "20208":
 		return errors.New("EasyConnect 系统绑定设备数量已达上限，请联系管理员")
 	case "20209":
-		return errors.New("EasyConnect 设备硬件特征码已自动登记成功，请重新登录")
+		return HIDRegistrationStatus("EasyConnect 设备硬件特征码已自动登记成功，请重新登录")
 	case "20210":
 		return errors.New("EasyConnect 硬件特征码参数无效")
 	case "20233":
@@ -50,7 +55,7 @@ func deviceAuthError(fields map[string]string) error {
 	service := fields["NextService"]
 	switch service {
 	case "hid/hard_signature":
-		return errors.New("网关要求登记此设备，请确认设备绑定状态或在交互式终端提交申请")
+		return errors.New("网关要求登记此设备，请确认设备绑定状态或重新连接")
 	case "hid/contact_admin":
 		return errors.New("请联系管理员确认 EasyConnect 设备审批状态")
 	case "hid/code_failed":

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"uneasyconnect/internal/easyconnect"
 )
 
 // The app thread owns the map and all connection display state.
@@ -95,7 +97,7 @@ func (c *controller) finished(path string, err error) {
 		if removing {
 			c.notice.Set("删除失败：" + err.Error())
 			c.open()
-		} else if !c.quitting {
+		} else if _, registration := errors.AsType[easyconnect.HIDRegistrationStatus](err); !c.quitting && !registration {
 			c.showLogs(path)
 		}
 		return
