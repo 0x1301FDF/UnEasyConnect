@@ -30,6 +30,7 @@ var trayConnected []byte
 func main() { nsgo.Run(App, nsgo.HideDock(), nsgo.InstanceKey("io.github.nemoalex.uneasyconnect")) }
 
 type controller struct {
+	openWindows                     int
 	seconds                         string
 	proxy                           proxyForm
 	app                             *core.Scope
@@ -170,8 +171,28 @@ func start(app *core.Scope, dir string) *controller {
 	return c
 }
 
+func (c *controller) openWindow(opts desktop.WindowOptions, content func(*core.Scope) core.Node) {
+	desktop.OpenWindow(c.app, opts, func(cx *core.Scope) core.Node {
+		if cx.Env().OS() == core.OSMacOS {
+			cx.OnKeyWith("mod+w", core.KeyOptions{When: core.KeyAlways}, cx.CloseWindow)
+			// Keyed windows mount once, even when the tray raises them again.
+			c.openWindows++
+			if c.openWindows == 1 {
+				desktop.SetDockVisible(c.app, true)
+			}
+			cx.Cleanup(func() {
+				c.openWindows--
+				if c.openWindows == 0 {
+					desktop.SetDockVisible(c.app, false)
+				}
+			})
+		}
+		return content(cx)
+	})
+}
+
 func (c *controller) open() {
-	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "settings", Title: "UnEasyConnect", Width: 1020, Height: 680, Constraints: desktop.WindowConstraints{MinWidth: 940, MinHeight: 550}}, c.window)
+	c.openWindow(desktop.WindowOptions{Key: "settings", Title: "UnEasyConnect", Width: 1020, Height: 680, Constraints: desktop.WindowConstraints{MinWidth: 940, MinHeight: 550}}, c.window)
 }
 
 func (c *controller) redraw() { c.refresh.Set(c.refresh.GetUntracked() + 1) }

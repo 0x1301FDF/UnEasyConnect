@@ -136,7 +136,7 @@ func (c *controller) showLogs(path string) {
 	if path != "" {
 		title += " · " + c.name(path)
 	}
-	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(cx *core.Scope) core.Node {
+	c.openWindow(desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(cx *core.Scope) core.Node {
 		scroll := &core.Ref{}
 		content := core.NewMemo(cx, func() string {
 			log := c.logs.Get()
@@ -181,7 +181,7 @@ func (c *controller) sessionHeader(cx *core.Scope) core.Node {
 
 // Independent controls for Linux desktops without a tray host.
 func (c *controller) openSession() {
-	desktop.OpenWindow(c.app, desktop.WindowOptions{Key: "session", Title: "VPN 连接", Width: 360, Height: 420}, func(*core.Scope) core.Node {
+	c.openWindow(desktop.WindowOptions{Key: "session", Title: "VPN 连接", Width: 360, Height: 420}, func(*core.Scope) core.Node {
 		return box("flex-1 gap-4 bg-background p-5", core.Text{ContentFunc: c.status.Get, Class: "font-semibold"},
 			core.Dynamic(func(*core.Scope) core.Node {
 				c.refresh.Get()
