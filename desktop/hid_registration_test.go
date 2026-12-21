@@ -74,8 +74,18 @@ func TestDesktopCaptchaAndHID(t *testing.T) {
 	if submissions.Load() != 1 || c.openWindows != 1 || !strings.Contains(c.history[path], "等待管理员审批") || strings.Contains(c.history[path], "ABCD") {
 		t.Fatal(c.history[path])
 	}
+	for _, log := range []string{c.history[path], c.logs.GetUntracked()} {
+		if !strings.Contains(log, "[demo] ========== 开始连接 ==========") || !strings.HasSuffix(log, "连接结束 · 设备登记 ==========") {
+			t.Fatal(log)
+		}
+	}
 	w.Press("连接")
 	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] != nil && c.sessions[path].state == "等待验证" })
 	w.Press("断开连接")
 	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] == nil && c.openWindows == 1 })
+	for _, log := range []string{c.history[path], c.logs.GetUntracked()} {
+		if strings.Count(log, "开始连接") != 2 || strings.Count(log, "连接结束") != 2 || !strings.HasSuffix(log, "连接结束 · 已取消连接 ==========") {
+			t.Fatal(log)
+		}
+	}
 }

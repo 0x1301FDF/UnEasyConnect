@@ -220,8 +220,8 @@ func TestIndependentConnections(t *testing.T) {
 		c = start(cx, dir)
 		done := make(chan struct{})
 		close(done)
-		c.sessions[a] = &connection{state: "已连接", listen: "127.0.0.1:51234", cancel: cancel1, done: done}
-		c.sessions[b] = &connection{state: "已连接", listen: "127.0.0.1:51235", cancel: cancel2, done: done}
+		c.sessions[a] = &connection{state: "已连接", wasReady: true, listen: "127.0.0.1:51234", cancel: cancel1, done: done}
+		c.sessions[b] = &connection{state: "已连接", wasReady: true, listen: "127.0.0.1:51235", cancel: cancel2, done: done}
 		c.updateStatus()
 		c.log(a, "first session")
 		c.log(b, "second session")
@@ -253,6 +253,9 @@ func TestIndependentConnections(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return first.Err() != nil })
 	app.Post(func() { c.finished(a, nil) })
 	app.WaitUntil(time.Second, func() bool { return !c.active() })
+	if !strings.HasSuffix(c.history[a], "连接结束 · 主动断开 ==========") || !strings.HasSuffix(c.history[b], "连接结束 · 断开时出错 ==========") {
+		t.Fatal(c.logs.GetUntracked())
+	}
 }
 
 func TestSessionLogsFollowLatest(t *testing.T) {

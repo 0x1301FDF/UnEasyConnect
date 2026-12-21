@@ -15,6 +15,7 @@ import (
 // The app thread owns the map and all connection display state.
 type connection struct {
 	state, listen string
+	wasReady      bool
 	cancel        context.CancelFunc
 	done          chan struct{}
 }
@@ -61,7 +62,7 @@ func (c *controller) connect(path string) {
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}
 	c.sessions[path] = s
 	c.updateStatus()
-	c.log(path, "正在连接")
+	c.log(path, "========== 开始连接 ==========")
 	go func() {
 		defer close(s.done)
 		defer cancel()
@@ -72,6 +73,7 @@ func (c *controller) connect(path string) {
 				}
 				s.state, s.listen = "重连中", ""
 				if ready {
+					s.wasReady = true
 					s.state, s.listen = "已连接", listen
 				}
 				c.updateStatus()
@@ -86,23 +88,43 @@ func (c *controller) connect(path string) {
 }
 
 func (c *controller) finished(path string, err error) {
+	s := c.sessions[path]
 	delete(c.sessions, path)
 	removing := c.pendingDelete == path
 	if removing {
 		c.pendingDelete = ""
 	}
 	c.updateStatus()
+	// One pair of markers spans all automatic retries of this session.
+	_, registration := errors.AsType[easyconnect.HIDRegistrationStatus](err)
 	if err != nil {
 		c.log(path, err.Error())
+	}
+	reason := "已断开"
+	switch {
+	case registration:
+		reason = "设备登记"
+	case err != nil && s.state == "正在断开":
+		reason = "断开时出错"
+	case err != nil && s.wasReady:
+		reason = "异常断开"
+	case err != nil:
+		reason = "连接失败"
+	case s.state == "正在断开" && !s.wasReady:
+		reason = "已取消连接"
+	case s.state == "正在断开":
+		reason = "主动断开"
+	}
+	c.log(path, "========== 连接结束 · "+reason+" ==========")
+	if err != nil {
 		if removing {
 			c.notice.Set("删除失败：" + err.Error())
 			c.open()
-		} else if _, registration := errors.AsType[easyconnect.HIDRegistrationStatus](err); !c.quitting && !registration {
+		} else if !c.quitting && !registration {
 			c.showLogs(path)
 		}
 		return
 	}
-	c.log(path, "已断开")
 	if removing {
 		c.remove(path)
 	}
