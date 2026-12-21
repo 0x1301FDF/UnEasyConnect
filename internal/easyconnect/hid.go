@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -593,6 +594,30 @@ func (c *Client) resolveHID() (DeviceIdentity, error) {
 	return norm, nil
 }
 
+func hidStepSucceeded(fields map[string]string) bool {
+	if fields["ErrorCode"] == "" {
+		return fields["Result"] == "1"
+	}
+	if fields["ErrorCode"] != "1" {
+		return false
+	}
+	switch fields["Result"] {
+	case "1":
+		return true
+	case "2":
+		return hasNextAuth(fields)
+	case "", "0":
+		if hasNextAuth(fields) {
+			return true
+		}
+		// Password changes and expiry reminders are handled by Login.
+		code, err := strconv.Atoi(fields["pwpErrorCode"])
+		return err == nil && code > 0
+	default:
+		return false
+	}
+}
+
 func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 	id, err := c.resolveHID()
 	if err != nil {
@@ -602,11 +627,14 @@ func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := deviceAuthError(cfg); err != nil {
+		return nil, err
+	}
 	if ec := cfg["ErrorCode"]; ec != "" && ec != "1" {
-		if err := deviceAuthError(cfg); err != nil {
-			return nil, err
-		}
 		return nil, errors.New("EasyConnect 硬件特征码配置查询失败")
+	}
+	if err := c.updateAuthSession(cfg); err != nil {
+		return nil, err
 	}
 
 	// Result=1 indicates gateway auto-collect / enrollment mode (submithid.csp).
@@ -629,6 +657,9 @@ func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 	parsed, parseErr := parseXML(body)
 	if parseErr == nil && (parsed["ErrorCode"] == "20046" || parsed["NextService"] == "hid/hard_signature") {
 		if !c.nonInteractive && c.challenge != nil {
+			if err := c.updateAuthSession(parsed); err != nil {
+				return nil, err
+			}
 			ans, chErr := c.challenge(ctx, Challenge{Kind: "hid_register"})
 			if chErr != nil {
 				if errors.Is(chErr, context.Canceled) || errors.Is(chErr, context.DeadlineExceeded) {

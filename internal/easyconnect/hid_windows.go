@@ -190,7 +190,7 @@ func winReadIdeAsScsi() string {
 			var buf [28 + 32 + 512]byte
 			binary.LittleEndian.PutUint32(buf[0:4], 28)
 			copy(buf[4:12], "SCSIDISK")
-			binary.LittleEndian.PutUint32(buf[12:16], 10000)
+			binary.LittleEndian.PutUint32(buf[12:16], 10) // SRB_IO_CONTROL.Timeout is in seconds.
 			binary.LittleEndian.PutUint32(buf[16:20], ioctlScsiMiniportIdentify)
 			binary.LittleEndian.PutUint32(buf[24:28], 512)
 

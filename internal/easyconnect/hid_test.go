@@ -380,16 +380,58 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 	wantID := syntheticHID()
 
 	for _, tc := range []struct {
-		name           string
-		nonInteractive bool
-		hardIDResult   string
-		loginHIDReply  string
-		submitReply    string
-		answer         string
-		wantSubmit     bool
-		wantErr        string
-		wantSuccess    bool
+		name              string
+		nonInteractive    bool
+		hardIDResult      string
+		hardIDReply       string
+		wantSubmitSession string
+		loginHIDReply     string
+		submitReply       string
+		answer            string
+		wantSubmit        bool
+		wantErr           string
+		wantSuccess       bool
 	}{
+		{
+			name:          "missing result and next step",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>1</ErrorCode></Auth>",
+			wantErr:       "未通过",
+		},
+		{
+			name:          "failed result without password action",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>1</ErrorCode><Result>0</Result></Auth>",
+			wantErr:       "未通过",
+		},
+		{
+			name:          "incomplete next step",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextAuth>-1</NextAuth></Auth>",
+			wantErr:       "未通过",
+		},
+		{
+			name:        "configuration requires admin without error code",
+			hardIDReply: "<Auth><NextService>hid/contact_admin</NextService></Auth>",
+			wantErr:     "联系管理员",
+		},
+		{
+			name:        "configuration failure overrides automatic registration",
+			hardIDReply: "<Auth><ErrorCode>1</ErrorCode><Result>1</Result><NextService>hid/code_failed</NextService></Auth>",
+			wantErr:     "验证失败",
+		},
+		{
+			name:        "invalid configuration session stops before verification",
+			hardIDReply: "<Auth><Result>2</Result><TwfID>bad session</TwfID></Auth>",
+			wantErr:     "invalid authentication session",
+		},
+		{
+			name:          "invalid verification session stops before registration",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode><TwfID>bad session</TwfID></Auth>",
+			answer:        "yes",
+			wantErr:       "invalid authentication session",
+		},
 		{
 			name:           "unbound non-interactive stops without submit",
 			nonInteractive: true,
@@ -407,13 +449,14 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 			wantErr:       "验证失败",
 		},
 		{
-			name:          "unbound interactive approved submits single HID pending approval",
-			hardIDResult:  "2",
-			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode></Auth>",
-			submitReply:   "<Auth><ErrorCode>20200</ErrorCode><Message>secret-hid-msg</Message></Auth>",
-			answer:        "y",
-			wantSubmit:    true,
-			wantErr:       "等待管理员审批",
+			name:              "unbound interactive approved submits single HID pending approval",
+			hardIDResult:      "2",
+			loginHIDReply:     "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>",
+			wantSubmitSession: "s3",
+			submitReply:       "<Auth><ErrorCode>20200</ErrorCode><Message>secret-hid-msg</Message></Auth>",
+			answer:            "y",
+			wantSubmit:        true,
+			wantErr:           "等待管理员审批",
 		},
 		{
 			name:          "unbound interactive approved auto-registered",
@@ -448,11 +491,28 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 				case "/por/login_psw.csp":
 					fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
 				case "/por/hardid.csp":
-					fmt.Fprintf(w, "<Auth><ErrorCode>1</ErrorCode><Result>%s</Result></Auth>", tc.hardIDResult)
+					if tc.hardIDReply != "" {
+						fmt.Fprint(w, tc.hardIDReply)
+						return
+					}
+					fmt.Fprintf(w, "<Auth><ErrorCode>1</ErrorCode><Result>%s</Result><TwfID>s2</TwfID></Auth>", tc.hardIDResult)
 				case "/por/login_hid.csp":
+					if tc.loginHIDReply == "" {
+						t.Error("unexpected HID verification")
+					}
+					if r.Header.Get("Cookie") != "TWFID=s2" {
+						t.Error("verification did not use configuration session")
+					}
 					fmt.Fprint(w, tc.loginHIDReply)
 				case "/por/submithid.csp":
 					submitted = true
+					want := tc.wantSubmitSession
+					if want == "" {
+						want = "s2"
+					}
+					if r.Header.Get("Cookie") != "TWFID="+want {
+						t.Error("registration did not use latest session")
+					}
 					r.ParseForm()
 					if r.Form.Get("hid") != wantID.HID || r.Form.Get("hostname") != wantID.HostName || r.Form.Get("macaddress") != wantID.MAC {
 						t.Errorf("submithid must send single 32-char HID, got %v", r.Form)

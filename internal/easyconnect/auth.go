@@ -144,11 +144,8 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 			if err := deviceAuthError(parsed); err != nil {
 				return nil, err
 			}
-			if sid := parsed["TwfID"]; sid != "" {
-				if !validSession(sid) {
-					return nil, errors.New("invalid authentication session")
-				}
-				c.session = sid
+			if err := c.updateAuthSession(parsed); err != nil {
+				return nil, err
 			}
 		}
 		text := string(body)
@@ -157,7 +154,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 		case next == "2" || service == "auth/sms":
 			success = strings.Contains(text, "Auth sms suc") || strings.Contains(text, "欢迎访问")
 		case next == "4" || service == "auth/hid":
-			success = parseErr == nil && (parsed["ErrorCode"] == "1" || (parsed["ErrorCode"] == "" && parsed["Result"] == "1"))
+			success = parseErr == nil && hidStepSucceeded(parsed)
 		case next == "7" || service == "auth/token":
 			success = strings.Contains(text, "Totp auth succ")
 		case next == "0":

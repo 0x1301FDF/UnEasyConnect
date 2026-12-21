@@ -218,6 +218,17 @@ func validSession(s string) bool {
 	return true
 }
 
+// Authentication responses may rotate the session between requests.
+func (c *Client) updateAuthSession(fields map[string]string) error {
+	if sid := fields["TwfID"]; sid != "" {
+		if !validSession(sid) {
+			return errors.New("invalid authentication session")
+		}
+		c.session = sid
+	}
+	return nil
+}
+
 // Login is intentionally single-attempt: MFA and incorrect credentials must
 // never cause unattended retries that could lock an account.
 func (c *Client) Login(ctx context.Context, username, password string) (err error) {
@@ -281,11 +292,8 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	if err := deviceAuthError(reply); err != nil {
 		return err
 	}
-	if nextSession := reply["TwfID"]; nextSession != "" {
-		if !validSession(nextSession) {
-			return errors.New("invalid authentication session")
-		}
-		c.session = nextSession
+	if err := c.updateAuthSession(reply); err != nil {
+		return err
 	}
 	if hasNextAuth(reply) {
 		finalReply, err := c.additionalAuth(ctx, reply)
@@ -302,12 +310,6 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	}
 	if reply["Result"] != "1" {
 		return errors.New("VPN rejected username/password authentication")
-	}
-	if s := reply["TwfID"]; s != "" {
-		if !validSession(s) {
-			return errors.New("invalid authenticated session")
-		}
-		c.session = s
 	}
 	return nil
 }
