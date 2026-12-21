@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,14 +19,34 @@ import (
 //go:embed assets/Icon.png
 var appIcon []byte
 
-//go:embed assets/TrayIdle.png
-var trayIdle []byte
+//go:embed assets/Tray*.png assets/Tray*.svg
+var trayAssets embed.FS
 
-//go:embed assets/TrayBusy.png
-var trayBusy []byte
+type trayFrame struct {
+	png []byte
+	svg *core.SVG
+}
 
-//go:embed assets/TrayConnected.png
-var trayConnected []byte
+func trayImages(os core.OS) (idle, left, right, connected trayFrame) {
+	read := func(file string) []byte {
+		data, err := trayAssets.ReadFile("assets/Tray" + file)
+		if err != nil {
+			panic(err)
+		}
+		return data
+	}
+	frame := func(name string) trayFrame {
+		if os == core.OSMacOS {
+			return trayFrame{png: read(name + ".png")}
+		}
+		f := trayFrame{png: read("Color" + name + ".png")}
+		if os == core.OSWindows {
+			f.svg = core.MustParseSVG(read(name + ".svg"))
+		}
+		return f
+	}
+	return frame("Idle"), frame("Busy"), frame("BusyRight"), frame("Connected")
+}
 
 func main() {
 	if elevate.RunHelper(os.Args[1:]) {
@@ -111,23 +131,11 @@ func start(app *core.Scope, dir string) *controller {
 			}
 		}
 	})
+	template := app.Env().OS() == core.OSMacOS
+	idle, left, right, connected := trayImages(app.Env().OS())
 	trayOptions := desktop.TrayOptions{
 		Tooltip: "UnEasyConnect", Width: 24,
-		View: func(cx *core.Scope) core.Node {
-			return core.Dynamic(func(cx *core.Scope) core.Node {
-				icon := box("relative size-5", core.Image{
-					Source: core.ImageSource{Data: appIcon}, Class: "size-5",
-				})
-				if c.active() {
-					color := "bg-amber-400"
-					if strings.HasPrefix(c.status.Get(), "已连接") {
-						color = "bg-emerald-500"
-					}
-					icon.Children = append(icon.Children, box("absolute right-0 bottom-0 size-2 rounded-full border border-white "+color))
-				}
-				return box("flex-1 items-center justify-center", icon)
-			})
-		},
+		Icon: idle.png, Template: template,
 		Menu: func() []desktop.MenuItem {
 			items := []desktop.MenuItem{{Label: "UnEasyConnect · " + c.status.Get(), Disabled: true}}
 			for _, p := range c.paths {
@@ -148,24 +156,48 @@ func start(app *core.Scope, dir string) *controller {
 			}...)
 		},
 	}
-	if runtime.GOOS == "darwin" {
-		// A custom view bypasses the system's template-image tinting.
-		trayOptions.View = nil
-		trayOptions.Icon = trayIdle
-		trayOptions.Template = true
+	// On Windows the tray surface tracks the taskbar theme independently
+	// of the app theme and rasterizes SVG at the shell's actual icon size.
+	var glyph *core.Signal[*core.SVG]
+	if idle.svg != nil {
+		glyph = core.NewSignal(app, idle.svg)
+		trayOptions.Width = 22
+		trayOptions.View = func(cx *core.Scope) core.Node {
+			return core.Icon{SVGFunc: glyph.Get, StyleFunc: func() core.Style {
+				ink := core.RGB(0x202020)
+				if cx.Dark() {
+					ink = core.RGB(0xffffff)
+				}
+				return core.Style{Width: core.Pct(100), Height: core.Pct(100), Color: ink}
+			}}
+		}
 	}
 	tray := desktop.NewTray(app, trayOptions)
-	if runtime.GOOS == "darwin" {
-		app.Effect(func() {
-			icon := trayIdle
-			if strings.HasPrefix(c.status.Get(), "已连接") {
-				icon = trayConnected
-			} else if c.active() {
-				icon = trayBusy
-			}
-			tray.SetIcon(icon, true)
-		})
+	show := func(frame trayFrame) {
+		if glyph != nil {
+			glyph.Set(frame.svg)
+		}
+		// Keep the PNG fallback in sync if native view rendering is unavailable.
+		tray.SetIcon(frame.png, template)
 	}
+	app.Effect(func() {
+		switch status := c.status.Get(); {
+		case status == "未连接":
+			show(idle)
+		case strings.HasPrefix(status, "已连接"):
+			show(connected)
+		default:
+			// NSGo cancels timers owned by this effect on status change or quit.
+			current, next := left, right
+			var blink func()
+			blink = func() {
+				show(current)
+				current, next = next, current
+				app.AfterFunc(480*time.Millisecond, blink)
+			}
+			blink()
+		}
+	})
 	if runtime.GOOS == "linux" {
 		// Some desktops have no StatusNotifier host. Keep the settings window reachable.
 		app.Effect(func() {
