@@ -22,9 +22,10 @@ import (
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
 	// PasswordUI handles interactive changes for desktop sessions. Set before use.
-	PasswordUI PasswordUI
-	mu         sync.Mutex
-	sessions   map[string]*session
+	PasswordUI  PasswordUI
+	ChallengeUI ChallengeUI
+	mu          sync.Mutex
+	sessions    map[string]*session
 }
 
 type session struct {

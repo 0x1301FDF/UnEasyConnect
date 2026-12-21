@@ -224,7 +224,7 @@ func TestNonInteractiveDoesNotSendSMS(t *testing.T) {
 	}
 	defer c.Close()
 	_, err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"})
-	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+	if err == nil || !strings.Contains(err.Error(), "SMS authentication required") {
 		t.Fatalf("should stop before contacting SMS endpoint: %v", err)
 	}
 }

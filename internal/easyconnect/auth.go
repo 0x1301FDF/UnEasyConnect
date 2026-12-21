@@ -92,7 +92,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 		switch {
 		case next == "2" || service == "auth/sms":
 			if c.nonInteractive {
-				return nil, errors.New("SMS authentication required; restart in an interactive terminal")
+				return nil, errors.New("SMS authentication required; reconnect manually")
 			}
 			body, err = c.requestRaw(ctx, "POST", "/por/login_sms.csp?apiversion=1", nil)
 			if err != nil {

@@ -254,7 +254,7 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	captcha := ""
 	if auth["RndImg"] == "1" {
 		if c.nonInteractive {
-			return errors.New("captcha authentication required; restart in an interactive terminal")
+			return errors.New("captcha authentication required; reconnect manually")
 		}
 		image, e := c.requestRaw(ctx, "GET", "/por/rand_code.csp?apiversion=1", nil)
 		if e != nil {

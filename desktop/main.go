@@ -71,6 +71,7 @@ func start(app *core.Scope, dir string) *controller {
 		dialog:   core.NewSignal(app, ""),
 	}
 	c.manager.PasswordUI = c
+	c.manager.ChallengeUI = c
 	c.initProfiles(dir)
 	desktop.OnReopen(app, c.open)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {

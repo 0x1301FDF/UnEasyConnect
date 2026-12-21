@@ -52,7 +52,7 @@ func (c *topsecCLI) loginOnce(ctx context.Context, user, password string) error 
 	if err != nil {
 		return err
 	}
-	answer, err := authenticationChallenge(ctx, easyconnect.Challenge{Kind: "captcha", Image: captcha.Image})
+	answer, err := c.cfg.challenge(ctx, easyconnect.Challenge{Kind: "captcha", Image: captcha.Image})
 	if err != nil {
 		return err
 	}

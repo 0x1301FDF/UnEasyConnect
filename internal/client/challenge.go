@@ -9,6 +9,21 @@ import (
 	"uneasyconnect/internal/easyconnect"
 )
 
+type ChallengeUI interface {
+	PromptChallenge(context.Context, string, easyconnect.Challenge) (string, error)
+}
+
+func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (string, error) {
+	if cfg.session != nil && cfg.session.manager.ChallengeUI != nil {
+		answer, err := cfg.session.manager.ChallengeUI.PromptChallenge(ctx, cfg.profilePath, ch)
+		if err != nil && ch.Kind != "hid_register" {
+			return "", &stopReconnectError{err}
+		}
+		return answer, err
+	}
+	return authenticationChallenge(ctx, ch)
+}
+
 func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (answer string, err error) {
 	defer func() {
 		if err != nil && ch.Kind != "hid_register" {

@@ -154,11 +154,11 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		opts.RootCAs = pool
 	}
-	opts.ChallengeHandler = authenticationChallenge
+	opts.ChallengeHandler = cfg.challenge
 	if reconnecting {
 		opts.NonInteractive = true
 		opts.ChallengeHandler = func(context.Context, easyconnect.Challenge) (string, error) {
-			return "", errors.New("automatic reconnect requires additional authentication; restart in an interactive terminal")
+			return "", errors.New("automatic reconnect requires additional authentication; reconnect manually")
 		}
 	}
 	opts.TOTPSecret = cfg.TOTPSecret
