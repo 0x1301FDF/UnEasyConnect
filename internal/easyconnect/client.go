@@ -45,6 +45,7 @@ type Options struct {
 	ChallengeHandler ChallengeHandler
 	TOTPSecret       string
 	Certificate      *tls.Certificate
+	HID              *DeviceIdentity
 	Server           string
 	Dialer           Dialer
 	Timeout          time.Duration
@@ -56,6 +57,9 @@ type Client struct {
 	challenge       ChallengeHandler
 	totpSecret      string
 	certificate     *tls.Certificate
+	hid             *DeviceIdentity
+	cachedHID       *DeviceIdentity
+	collectHID      func() (DeviceIdentity, error)
 	passwordSession string
 	passwordCode    int
 	resources       []byte
@@ -87,13 +91,19 @@ func New(o Options) (*Client, error) {
 	}
 	cfg := &tls.Config{ServerName: u.Hostname(), RootCAs: o.RootCAs, InsecureSkipVerify: o.Insecure, MinVersion: tls.VersionTLS12}
 	tr := &http.Transport{DialContext: o.Dialer.DialContext, TLSClientConfig: cfg, TLSHandshakeTimeout: o.Timeout, ResponseHeaderTimeout: o.Timeout}
-	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, certificate: o.Certificate, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
+	var hidCopy *DeviceIdentity
+	if o.HID != nil {
+		cp := *o.HID
+		hidCopy = &cp
+	}
+	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, certificate: o.Certificate, hid: hidCopy, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
 }
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()
 	c.session = ""
 	c.passwordSession = ""
 	c.passwordCode = 0
+	c.cachedHID = nil
 }
 
 func (c *Client) requestRaw(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
@@ -268,15 +278,41 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	if err != nil {
 		return err
 	}
+	if err := deviceAuthError(reply); err != nil {
+		return err
+	}
 	if nextSession := reply["TwfID"]; nextSession != "" {
 		if !validSession(nextSession) {
 			return errors.New("invalid authentication session")
 		}
 		c.session = nextSession
 	}
-	if reply["NextAuth"] != "" && reply["NextAuth"] != "-1" || strings.HasPrefix(reply["NextService"], "auth/") {
-		return c.additionalAuth(ctx, reply)
+	if hasNextAuth(reply) {
+		finalReply, err := c.additionalAuth(ctx, reply)
+		if err != nil {
+			return err
+		}
+		if err := c.checkPasswordChange(finalReply); err != nil {
+			return err
+		}
+		return nil
 	}
+	if err := c.checkPasswordChange(reply); err != nil {
+		return err
+	}
+	if reply["Result"] != "1" {
+		return errors.New("VPN rejected username/password authentication")
+	}
+	if s := reply["TwfID"]; s != "" {
+		if !validSession(s) {
+			return errors.New("invalid authenticated session")
+		}
+		c.session = s
+	}
+	return nil
+}
+
+func (c *Client) checkPasswordChange(reply map[string]string) error {
 	if code, parseErr := strconv.Atoi(reply["pwpErrorCode"]); parseErr == nil && code > 0 && code != 4 && reply["ErrorCode"] == "1" {
 		session := reply["TwfID"]
 		if session == "" {
@@ -288,15 +324,6 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 		c.passwordSession = session
 		c.passwordCode = code
 		return &PasswordChangeRequired{Code: code}
-	}
-	if reply["Result"] != "1" {
-		return errors.New("VPN rejected username/password authentication")
-	}
-	if s := reply["TwfID"]; s != "" {
-		if !validSession(s) {
-			return errors.New("invalid authenticated session")
-		}
-		c.session = s
 	}
 	return nil
 }

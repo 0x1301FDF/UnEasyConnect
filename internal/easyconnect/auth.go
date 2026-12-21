@@ -4,12 +4,67 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"github.com/pquerna/otp/totp"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/pquerna/otp/totp"
 )
+
+// A completed password or MFA step can still lead to terminal device errors.
+// Use local messages only: gateway text may contain device or session data.
+func deviceAuthError(fields map[string]string) error {
+	switch fields["ErrorCode"] {
+	case "20013":
+		return errors.New("EasyConnect 硬件特征码验证失败，请联系管理员确认设备绑定状态")
+	case "20046":
+		return errors.New("EasyConnect 硬件特征码验证失败，设备可能尚未登记或待审批，请联系管理员确认设备绑定状态")
+	case "20056":
+		return errors.New("网关不支持当前客户端的硬件特征码认证（HID）")
+	case "20200":
+		return errors.New("EasyConnect 设备硬件特征码已提交，请等待管理员审批")
+	case "20201":
+		return errors.New("EasyConnect 设备硬件特征码提交失败，请联系管理员")
+	case "20202":
+		return errors.New("EasyConnect 设备登记申请正在等待审批，请勿重复提交")
+	case "20203":
+		return errors.New("EasyConnect 已有该设备的审批记录，请联系管理员确认绑定状态")
+	case "20204":
+		return errors.New("EasyConnect 设备登记申请超时，请重试")
+	case "20205":
+		return errors.New("EasyConnect 绑定设备数量已达上限，请联系管理员")
+	case "20206":
+		return errors.New("EasyConnect 网关繁忙，无法提交硬件特征码，请稍后重试")
+	case "20207":
+		return errors.New("EasyConnect 用户组绑定设备数量已达上限，请联系管理员")
+	case "20208":
+		return errors.New("EasyConnect 系统绑定设备数量已达上限，请联系管理员")
+	case "20209":
+		return errors.New("EasyConnect 设备硬件特征码已自动登记成功，请重新登录")
+	case "20210":
+		return errors.New("EasyConnect 硬件特征码参数无效")
+	case "20233":
+		return errors.New("网关要求硬件特征码认证（HID），请联系管理员确认设备状态")
+	}
+	service := fields["NextService"]
+	switch service {
+	case "hid/hard_signature":
+		return errors.New("网关要求登记此设备，请确认设备绑定状态或在交互式终端提交申请")
+	case "hid/contact_admin":
+		return errors.New("请联系管理员确认 EasyConnect 设备审批状态")
+	case "hid/code_failed":
+		return errors.New("EasyConnect 设备验证失败，请联系管理员")
+	}
+	if strings.HasPrefix(service, "hid/") {
+		return errors.New("EasyConnect 设备认证尚未完成，请联系管理员")
+	}
+	return nil
+}
+
+func hasNextAuth(fields map[string]string) bool {
+	return (fields["NextAuth"] != "" && fields["NextAuth"] != "-1") || strings.HasPrefix(fields["NextService"], "auth/")
+}
 
 func (c *Client) answer(ctx context.Context, ch Challenge) (string, error) {
 	if c.challenge == nil {
@@ -28,7 +83,8 @@ func (c *Client) answer(ctx context.Context, ch Challenge) (string, error) {
 	}
 	return code, nil
 }
-func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) error {
+
+func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (map[string]string, error) {
 	for step := 0; step < 4; step++ {
 		next, service := fields["NextAuth"], fields["NextService"]
 		var body []byte
@@ -36,20 +92,22 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) e
 		switch {
 		case next == "2" || service == "auth/sms":
 			if c.nonInteractive {
-				return errors.New("SMS authentication required; restart in an interactive terminal")
+				return nil, errors.New("SMS authentication required; restart in an interactive terminal")
 			}
 			body, err = c.requestRaw(ctx, "POST", "/por/login_sms.csp?apiversion=1", nil)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if !strings.Contains(string(body), "验证码已发送到您的手机") && !strings.Contains(string(body), "请输入验证码：") && !strings.Contains(string(body), "<USER_PHONE>") {
-				return errors.New("unexpected SMS challenge response")
+				return nil, errors.New("unexpected SMS challenge response")
 			}
 			code, e := c.answer(ctx, Challenge{Kind: "sms"})
 			if e != nil {
-				return e
+				return nil, e
 			}
 			body, err = c.requestRaw(ctx, "POST", "/por/login_sms1.csp?apiversion=1", url.Values{"svpn_inputsms": {code}})
+		case next == "4" || service == "auth/hid":
+			body, err = c.authenticateHID(ctx)
 		case next == "7" || service == "auth/token":
 			var code string
 			if c.totpSecret != "" {
@@ -58,12 +116,12 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) e
 				code, err = c.answer(ctx, Challenge{Kind: "totp"})
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			body, err = c.requestRaw(ctx, "POST", "/por/login_token.csp", url.Values{"svpn_inputtoken": {code}})
 		case next == "0":
 			if c.certificate == nil {
-				return errors.New("gateway requires client certificate; configure client_cert and client_key")
+				return nil, errors.New("gateway requires client certificate; configure client_cert and client_key")
 			}
 			tr := c.http.Transport.(*http.Transport).Clone()
 			tr.TLSClientConfig = c.tls.Clone()
@@ -76,16 +134,19 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) e
 			tr.CloseIdleConnections()
 			c.http.Transport = old
 		default:
-			return errors.New("unsupported additional EasyConnect authentication")
+			return nil, errors.New("unsupported additional EasyConnect authentication")
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		parsed, parseErr := parseXML(body)
 		if parseErr == nil {
+			if err := deviceAuthError(parsed); err != nil {
+				return nil, err
+			}
 			if sid := parsed["TwfID"]; sid != "" {
 				if !validSession(sid) {
-					return errors.New("invalid authentication session")
+					return nil, errors.New("invalid authentication session")
 				}
 				c.session = sid
 			}
@@ -95,19 +156,24 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) e
 		switch {
 		case next == "2" || service == "auth/sms":
 			success = strings.Contains(text, "Auth sms suc") || strings.Contains(text, "欢迎访问")
+		case next == "4" || service == "auth/hid":
+			success = parseErr == nil && (parsed["ErrorCode"] == "1" || (parsed["ErrorCode"] == "" && parsed["Result"] == "1"))
 		case next == "7" || service == "auth/token":
 			success = strings.Contains(text, "Totp auth succ")
 		case next == "0":
 			success = parsed["Result"] == "1" || strings.Contains(text, "Auth cert suc") || strings.Contains(text, "Login successfully")
 		}
 		if !success {
-			return errors.New("additional authentication rejected")
+			if next == "4" || service == "auth/hid" {
+				return nil, errors.New("EasyConnect 硬件特征码认证未通过")
+			}
+			return nil, errors.New("additional authentication rejected")
 		}
 		fields = parsed
-		if fields["NextAuth"] != "" && fields["NextAuth"] != "-1" || strings.HasPrefix(fields["NextService"], "auth/") {
+		if hasNextAuth(fields) {
 			continue
 		}
-		return nil
+		return fields, nil
 	}
-	return errors.New("too many authentication steps")
+	return nil, errors.New("too many authentication steps")
 }

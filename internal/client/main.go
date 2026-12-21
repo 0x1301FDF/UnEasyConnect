@@ -162,6 +162,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 	}
 	opts.TOTPSecret = cfg.TOTPSecret
+	opts.HID = cfg.EasyConnectHID
 	if cfg.ClientCert != "" {
 		cert, e := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
 		if e != nil {

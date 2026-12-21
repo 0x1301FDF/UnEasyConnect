@@ -8,6 +8,10 @@ vpn:
     client_certificate:  # 可选；cert 和 key 须同时填写
       cert: ""  # 证书认证时填写，PEM 路径
       key: ""  # 证书认证时填写，私钥路径
+    # hid:  # 可选；留空时自动采集本机硬件特征码（macOS / Linux / Windows）
+    #   id: ""  # 1 至 5 段拼接的 32 位十六进制硬件特征码
+    #   mac: ""  # 可选，xx-xx-xx-xx-xx-xx
+    #   hostname: ""  # 可选，主机名（传输时自动 Base64 编码）
 
 connection:
   reconnect: true  # 可选，默认 true；自动重新认证并重建会话，仅正常 tun/socks 模式生效

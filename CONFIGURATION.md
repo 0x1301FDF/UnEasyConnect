@@ -48,6 +48,11 @@ network:
 | `vpn.easyconnect.totp_secret` | 空 | 用于自动生成动态口令的 Base32 密钥。不要填入当前的六位验证码。 |
 | `vpn.easyconnect.client_certificate.cert` | 空 | 客户端证书的 PEM 文件路径。 |
 | `vpn.easyconnect.client_certificate.key` | 空 | 与客户端证书匹配的 PEM 私钥文件路径。 |
+| `vpn.easyconnect.hid.id` | 自动采集 | 可选，手动指定 1–5 段拼接的 32 位十六进制硬件特征码（32/64/96/128/160 位）。 |
+| `vpn.easyconnect.hid.mac` | 自动采集 | 可选，与 `hid.id` 同时填写，指定上报的 MAC 地址（支持冒号或短横线分隔）。 |
+| `vpn.easyconnect.hid.hostname` | 自动采集 | 可选，与 `hid.id` 同时填写，指定上报的主机名原文（请求时自动 Base64 编码）。 |
+
+网关要求硬件特征码认证（HID）时，客户端在 macOS、Linux 和 Windows 上默认自动采集本机硬件信息并完成验证，无需额外配置。若运行在无硬件信息的容器环境中，或需复用已绑定的特征码，可通过 `vpn.easyconnect.hid` 覆盖。仅当填写了 `hid.id` 时才允许填写 `hid.mac` 或 `hid.hostname`。
 
 证书和私钥必须同时填写或同时留空。相对路径以 YAML 文件所在目录为准。客户端证书用于向网关证明身份，验证网关证书所用的 CA 则填在 `connection.tls.ca`。
 

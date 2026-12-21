@@ -58,7 +58,7 @@ func TestAdditionalAuth(t *testing.T) {
 			if kind == "totp" {
 				next = "7"
 			}
-			if e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": next}); e != nil {
+			if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": next}); e != nil {
 				t.Fatal(e)
 			}
 			if calls != 1 || c.session != "authenticated" {
@@ -69,9 +69,81 @@ func TestAdditionalAuth(t *testing.T) {
 }
 func TestUnknownAuthentication(t *testing.T) {
 	c := &Client{}
-	e := c.additionalAuth(context.Background(), map[string]string{"NextAuth": "99"})
+	_, e := c.additionalAuth(context.Background(), map[string]string{"NextAuth": "99"})
 	if e == nil || !strings.Contains(e.Error(), "unsupported") {
 		t.Fatal(e)
+	}
+}
+
+func TestLoginStopsForDeviceAuthentication(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fields, want string
+		afterToken         bool
+	}{
+		{"registration", "<NextService>hid/hard_signature</NextService>", "登记", false},
+		{"submitted", "<ErrorCode>20200</ErrorCode>", "等待管理员审批", false},
+		{"submit failed", "<ErrorCode>20201</ErrorCode>", "提交失败", false},
+		{"pending", "<ErrorCode>20202</ErrorCode>", "等待审批", false},
+		{"existing", "<ErrorCode>20203</ErrorCode>", "已有该设备", false},
+		{"timeout", "<ErrorCode>20204</ErrorCode>", "超时", false},
+		{"limit", "<ErrorCode>20205</ErrorCode>", "上限", false},
+		{"busy", "<ErrorCode>20206</ErrorCode>", "繁忙", false},
+		{"group limit", "<ErrorCode>20207</ErrorCode>", "上限", false},
+		{"sys limit", "<ErrorCode>20208</ErrorCode>", "上限", false},
+		{"auto registered", "<ErrorCode>20209</ErrorCode>", "重新登录", false},
+		{"bad params", "<ErrorCode>20210</ErrorCode>", "参数无效", false},
+		{"blocked", "<ErrorCode>20056</ErrorCode>", "硬件特征码", false},
+		{"missing", "<ErrorCode>20233</ErrorCode>", "硬件特征码", false},
+		{"incorrect", "<ErrorCode>20013</ErrorCode>", "验证失败", false},
+		{"failure before next step", "<ErrorCode>20046</ErrorCode><NextAuth>4</NextAuth>", "验证失败", true},
+		{"token then registration", "<NextService>hid/hard_signature</NextService>", "登记", true},
+		{"token then admin", "<NextService>hid/contact_admin</NextService>", "联系管理员", true},
+		{"token then rejected", "<NextService>hid/code_failed</NextService>", "验证失败", true},
+		{"token then pending", "<ErrorCode>20202</ErrorCode>", "等待审批", true},
+		{"unknown device step", "<NextService>hid/private-value</NextService>", "设备认证", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/por/login_auth.csp":
+					fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY></Auth>", key.N)
+					return
+				case "/por/login_psw.csp":
+					if tc.afterToken {
+						fmt.Fprint(w, "<Auth><NextAuth>7</NextAuth></Auth>")
+						return
+					}
+				case "/por/login_token.csp":
+					if !tc.afterToken {
+						t.Error("unexpected token request")
+					}
+				default:
+					t.Error("unexpected request", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				// A successful individual step must not override a pending device check.
+				fmt.Fprintf(w, "<Auth><Result>1</Result><Message>Totp auth succ private-value</Message><TwfID>private-session</TwfID>%s</Auth>", tc.fields)
+			}))
+			defer gateway.Close()
+			c, err := New(Options{Server: gateway.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true,
+				ChallengeHandler: func(context.Context, Challenge) (string, error) { return "123456", nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			err = c.Login(context.Background(), "user", "password")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-") {
+				t.Fatalf("expected a redacted device status containing %q, got %v", tc.want, err)
+			}
+			if c.session != "" || c.passwordSession != "" {
+				t.Fatal("retained session after incomplete device authentication")
+			}
+		})
 	}
 }
 
@@ -92,7 +164,7 @@ func TestCertificateAuthentication(t *testing.T) {
 	}
 	defer c.Close()
 	c.session = "initial"
-	if e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "0"}); e != nil {
+	if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "0"}); e != nil {
 		t.Fatal(e)
 	}
 	if c.session != "authenticated" {
@@ -151,7 +223,7 @@ func TestNonInteractiveDoesNotSendSMS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"})
+	_, err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"})
 	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
 		t.Fatalf("should stop before contacting SMS endpoint: %v", err)
 	}

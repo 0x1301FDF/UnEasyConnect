@@ -27,28 +27,29 @@ type Config struct {
 	SSH            SSHOptions
 	Reconnect      bool
 	Hosts          map[string][]netip.Addr
-	TopsecDeviceID string `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
-	TOTPSecret     string `json:"totp_secret" yaml:"totp_secret"`
-	ClientCert     string `json:"client_cert" yaml:"client_cert"`
-	ClientKey      string `json:"client_key" yaml:"client_key"`
-	Protocol       string `json:"protocol" yaml:"protocol"`
-	ATrustDomain   string `json:"atrust_domain" yaml:"atrust_domain"`
-	Server         string `json:"server" yaml:"server"`
-	Mode           string `json:"mode" yaml:"mode"`
-	Outbound       string `json:"outbound" yaml:"outbound"`
-	Proxy          string `json:"proxy" yaml:"proxy"`
-	Username       string `json:"username" yaml:"username"`
-	Password       string `json:"password" yaml:"password"`
-	Insecure       bool   `json:"insecure" yaml:"insecure"`
-	CA             string `json:"ca" yaml:"ca"`
-	Listen         string `json:"listen" yaml:"listen"`
-	Routes         string `json:"routes" yaml:"routes"`
-	DNS            string `json:"dns" yaml:"dns"`
-	DNSDomains     string `json:"dns_domains" yaml:"dns_domains"`
-	Exclude        string `json:"exclude" yaml:"exclude"`
-	Target         string `json:"target" yaml:"target"`
-	TargetInsecure bool   `json:"target_insecure" yaml:"target_insecure"`
-	Timeout        string `json:"timeout" yaml:"timeout"`
+	TopsecDeviceID string                      `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
+	EasyConnectHID *easyconnect.DeviceIdentity `json:"-" yaml:"-"`
+	TOTPSecret     string                      `json:"totp_secret" yaml:"totp_secret"`
+	ClientCert     string                      `json:"client_cert" yaml:"client_cert"`
+	ClientKey      string                      `json:"client_key" yaml:"client_key"`
+	Protocol       string                      `json:"protocol" yaml:"protocol"`
+	ATrustDomain   string                      `json:"atrust_domain" yaml:"atrust_domain"`
+	Server         string                      `json:"server" yaml:"server"`
+	Mode           string                      `json:"mode" yaml:"mode"`
+	Outbound       string                      `json:"outbound" yaml:"outbound"`
+	Proxy          string                      `json:"proxy" yaml:"proxy"`
+	Username       string                      `json:"username" yaml:"username"`
+	Password       string                      `json:"password" yaml:"password"`
+	Insecure       bool                        `json:"insecure" yaml:"insecure"`
+	CA             string                      `json:"ca" yaml:"ca"`
+	Listen         string                      `json:"listen" yaml:"listen"`
+	Routes         string                      `json:"routes" yaml:"routes"`
+	DNS            string                      `json:"dns" yaml:"dns"`
+	DNSDomains     string                      `json:"dns_domains" yaml:"dns_domains"`
+	Exclude        string                      `json:"exclude" yaml:"exclude"`
+	Target         string                      `json:"target" yaml:"target"`
+	TargetInsecure bool                        `json:"target_insecure" yaml:"target_insecure"`
+	Timeout        string                      `json:"timeout" yaml:"timeout"`
 }
 
 // Profile is the only accepted external schema. Config is the normalized
@@ -152,6 +153,13 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		c.TOTPSecret = raw.VPN.EasyConnect.TOTPSecret
 		c.ClientCert = raw.VPN.EasyConnect.Certificate.Cert
 		c.ClientKey = raw.VPN.EasyConnect.Certificate.Key
+		if raw.VPN.EasyConnect.HID != nil {
+			hid, err := easyconnect.ParseManualHID(raw.VPN.EasyConnect.HID.ID, raw.VPN.EasyConnect.HID.MAC, raw.VPN.EasyConnect.HID.HostName)
+			if err != nil {
+				return c, err
+			}
+			c.EasyConnectHID = hid
+		}
 	}
 	u, e := url.Parse(c.Server)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
@@ -403,10 +411,17 @@ type ATrustOptions struct {
 	AuthDomain string `yaml:"auth_domain"`
 }
 
+type EasyConnectHIDOptions struct {
+	ID       string `yaml:"id,omitempty"`
+	MAC      string `yaml:"mac,omitempty"`
+	HostName string `yaml:"hostname,omitempty"`
+}
+
 type EasyConnectOptions struct {
 	TOTPSecret  string `yaml:"totp_secret"`
 	Certificate struct {
 		Cert string `yaml:"cert"`
 		Key  string `yaml:"key"`
 	} `yaml:"client_certificate"`
+	HID *EasyConnectHIDOptions `yaml:"hid,omitempty"`
 }

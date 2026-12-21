@@ -21,9 +21,9 @@ func TestReauthenticationUsesFreshHTTPSState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, next := range []string{"success", "rejected", "sms", "captcha"} {
+	for _, next := range []string{"success", "rejected", "sms", "captcha", "hid", "hid_rejected"} {
 		t.Run(next, func(t *testing.T) {
-			var preauth, posts, sms atomic.Int32
+			var preauth, posts, sms, submitHID atomic.Int32
 			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/por/login_auth.csp":
@@ -50,7 +50,22 @@ func TestReauthenticationUsesFreshHTTPSState(t *testing.T) {
 						fmt.Fprint(w, "<Auth><NextAuth>2</NextAuth></Auth>")
 						return
 					}
+					if n == 2 && (next == "hid" || next == "hid_rejected") {
+						fmt.Fprint(w, "<Auth><Result>2</Result><NextAuth>4</NextAuth><NextService>auth/hid</NextService></Auth>")
+						return
+					}
 					fmt.Fprint(w, "<Auth><Result>1</Result><NextAuth>-1</NextAuth></Auth>")
+				case "/por/hardid.csp":
+					fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><Result>2</Result></Auth>")
+				case "/por/login_hid.csp":
+					if next == "hid_rejected" {
+						fmt.Fprint(w, "<Auth><ErrorCode>20046</ErrorCode></Auth>")
+						return
+					}
+					fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><Result>1</Result><TwfID>session-hid-ok</TwfID></Auth>")
+				case "/por/submithid.csp":
+					submitHID.Add(1)
+					t.Error("automatic recovery submitted HID enrollment")
 				case "/por/login_sms.csp":
 					sms.Add(1)
 					t.Error("automatic recovery sent SMS")
@@ -59,7 +74,16 @@ func TestReauthenticationUsesFreshHTTPSState(t *testing.T) {
 				}
 			}))
 			defer gateway.Close()
-			cfg := &Config{Protocol: "easyconnect", Mode: "login", Outbound: "direct", Server: gateway.URL, Username: "test", Password: "secret", Timeout: "1s", Insecure: true}
+			cfg := &Config{
+				Protocol: "easyconnect", Mode: "login", Outbound: "direct", Server: gateway.URL,
+				Username: "test", Password: "secret", Timeout: "1s", Insecure: true,
+				EasyConnectHID: &easyconnect.DeviceIdentity{
+					HID:      strings.Repeat("A", 32),
+					AllHID:   strings.Repeat("A", 96),
+					MAC:      "12-34-56-78-9a-bc",
+					HostName: "dGVzdA==",
+				},
+			}
 			attempts := 0
 			err = superviseSessions(context.Background(), true, io.Discard, func(ctx context.Context, reconnecting bool, ready func()) error {
 				attempts++
@@ -72,8 +96,12 @@ func TestReauthenticationUsesFreshHTTPSState(t *testing.T) {
 				}
 				return err
 			}, func(context.Context, time.Duration) error { return nil }, time.Now)
-			if attempts != 2 || preauth.Load() != 2 || sms.Load() != 0 || (err == nil) != (next == "success") {
-				t.Fatalf("attempts=%d preauth=%d sms=%d err=%v", attempts, preauth.Load(), sms.Load(), err)
+			wantOK := next == "success" || next == "hid"
+			if attempts != 2 || preauth.Load() != 2 || sms.Load() != 0 || submitHID.Load() != 0 || (err == nil) != wantOK {
+				t.Fatalf("attempts=%d preauth=%d sms=%d submitHID=%d err=%v", attempts, preauth.Load(), sms.Load(), submitHID.Load(), err)
+			}
+			if next == "hid_rejected" && !strings.Contains(err.Error(), "硬件特征码") {
+				t.Fatalf("missing device authentication guidance: %v", err)
 			}
 		})
 	}

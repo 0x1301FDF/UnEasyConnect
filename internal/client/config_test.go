@@ -182,3 +182,30 @@ func TestSocksHostsWithoutDNSServer(t *testing.T) {
 		t.Fatalf("hosts=%v dns=%s err=%v", c.Hosts, c.DNS, err)
 	}
 }
+
+func TestEasyConnectHIDConfig(t *testing.T) {
+	id96 := strings.Repeat("a1", 48)
+	valid := strings.Replace(minimalConfig, "network:", "  easyconnect:\n    hid:\n      id: '"+id96+"'\n      mac: 'AA:BB:CC:DD:EE:FF'\n      hostname: 'workstation'\nnetwork:", 1)
+	c, err := loadConfig(writeConfig(t, valid))
+	if err != nil || c.EasyConnectHID == nil || c.EasyConnectHID.AllHID != strings.ToUpper(id96) || c.EasyConnectHID.HID != strings.ToUpper(id96[:32]) || c.EasyConnectHID.MAC != "aa-bb-cc-dd-ee-ff" {
+		t.Fatalf("unexpected HID config: %+v err=%v", c.EasyConnectHID, err)
+	}
+	emptyBlock := strings.Replace(minimalConfig, "network:", "  easyconnect:\n    hid: {}\nnetwork:", 1)
+	c, err = loadConfig(writeConfig(t, emptyBlock))
+	if err != nil || c.EasyConnectHID != nil {
+		t.Fatalf("empty HID block should keep automatic mode: %+v err=%v", c.EasyConnectHID, err)
+	}
+	for name, snippet := range map[string]string{
+		"short id":        "id: 'deadbeef'",
+		"mac without id":  "mac: 'aa-bb-cc-dd-ee-ff'",
+		"host without id": "hostname: 'demo'",
+		"bad mac":         "id: '" + strings.Repeat("1", 32) + "'\n      mac: 'not-a-mac'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := strings.Replace(minimalConfig, "network:", "  easyconnect:\n    hid:\n      "+snippet+"\nnetwork:", 1)
+			if _, err := loadConfig(writeConfig(t, raw)); err == nil {
+				t.Fatalf("accepted invalid HID config %s", name)
+			}
+		})
+	}
+}
