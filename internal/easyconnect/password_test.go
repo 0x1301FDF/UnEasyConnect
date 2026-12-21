@@ -38,12 +38,12 @@ func TestPasswordChangeFlow(t *testing.T) {
 					if e != nil || cookie.Value != "pending" || r.URL.Query().Get("apitype") != "0" || r.URL.Query().Get("pwp_errorcode") != "417" || r.URL.Query().Get("apiversion") != "1" {
 						t.Error("wrong policy session")
 					}
-					fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><FLAG_CHG_PSW>1</FLAG_CHG_PSW><MINLEN>6</MINLEN><PWD_MSG>Policy</PWD_MSG><CSRF_RAND_CODE>nonce</CSRF_RAND_CODE></Auth>")
+					fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><TwfID>rotated</TwfID><FLAG_CHG_PSW>1</FLAG_CHG_PSW><MINLEN>6</MINLEN><PWD_MSG>Policy</PWD_MSG><CSRF_RAND_CODE>nonce</CSRF_RAND_CODE></Auth>")
 				case "/por/changepwd.csp":
 					posts++
 					r.ParseForm()
 					cookie, e := r.Cookie("TWFID")
-					if e != nil || cookie.Value != "pending" || r.Method != "POST" || r.URL.Query().Get("cknote") != "0" || r.URL.Query().Get("apiversion") != "1" || r.PostForm.Get("newpsw") != "A&b+123!" || r.PostForm.Get("apitype") != "0" || r.PostForm.Get("pripsw") != "Old&+123!" || r.PostForm.Get("svpn_req_randcode") != "nonce" {
+					if e != nil || cookie.Value != "rotated" || r.Method != "POST" || r.URL.Query().Get("cknote") != "0" || r.URL.Query().Get("apiversion") != "1" || r.PostForm.Get("newpsw") != "A&b+123!" || r.PostForm.Get("apitype") != "0" || r.PostForm.Get("pripsw") != "Old&+123!" || r.PostForm.Get("svpn_req_randcode") != "nonce" {
 						t.Error("wrong change request")
 					}
 					fmt.Fprint(w, "<Auth>"+tc.response+"</Auth>")

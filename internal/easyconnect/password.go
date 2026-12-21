@@ -32,11 +32,26 @@ func (c *Client) PasswordPolicy(ctx context.Context) (PasswordPolicy, error) {
 	if err != nil {
 		return PasswordPolicy{}, err
 	}
-	if fields["ErrorCode"] != "1" || fields["FLAG_CHG_PSW"] != "1" {
-		return PasswordPolicy{}, errors.New("gateway did not permit password change")
+	if fields["ErrorCode"] != "1" {
+		code, parseErr := strconv.Atoi(fields["ErrorCode"])
+		if parseErr != nil {
+			return PasswordPolicy{}, errors.New("网关未返回有效的改密策略状态，未提交新密码")
+		}
+		return PasswordPolicy{}, fmt.Errorf("查询改密策略失败：ErrorCode=%d (%s)", code, passwordChangeReason(code))
 	}
+	switch fields["FLAG_CHG_PSW"] {
+	case "1":
+	case "0":
+		return PasswordPolicy{}, errors.New("网关未开放自助改密，请联系管理员 (gateway did not permit password change)")
+	default:
+		return PasswordPolicy{}, errors.New("网关未明确允许修改密码，未提交新密码")
+	}
+	if err := c.updateAuthSession(fields); err != nil {
+		return PasswordPolicy{}, err
+	}
+	c.passwordSession = c.session
 	if csrf := fields["CSRF_RAND_CODE"]; csrf == "" || csrf == "-1" {
-		return PasswordPolicy{}, errors.New("gateway did not issue a usable password-change CSRF token; no password change submitted")
+		return PasswordPolicy{}, errors.New("网关未返回有效的改密 CSRF 令牌，未提交新密码")
 	}
 	min, _ := strconv.Atoi(fields["MINLEN"])
 	message := fields["PWD_MSG"]

@@ -202,7 +202,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 			}
 			return err
 		}
-		c = &topsecCLI{Client: tc, caPEM: caPEM}
+		c = &topsecCLI{Client: tc, caPEM: caPEM, cfg: cfg}
 	} else if cfg.Protocol == "atrust" {
 		c, err = atrust.New(opts, cfg.ATrustDomain)
 	} else {
@@ -245,7 +245,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		if reconnecting {
 			loginErr = ec.Login(ctx, *user, password)
 		} else {
-			loginErr = loginInteractivePassword(ctx, ec, *user, &cfg.Password)
+			loginErr = loginInteractivePassword(ctx, ec, cfg)
 		}
 	} else {
 		loginErr = c.Login(ctx, *user, password)

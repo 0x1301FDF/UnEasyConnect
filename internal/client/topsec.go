@@ -13,11 +13,12 @@ import (
 type topsecCLI struct {
 	*topsec.Client
 	caPEM []byte
+	cfg   *Config
 }
 
 func (c *topsecCLI) Login(ctx context.Context, user, password string) error {
 	return c.loginWithPasswordChange(ctx, user, password, func() (string, error) {
-		return promptTerminalPassword(ctx, easyconnect.PasswordPolicy{Message: "天融信要求修改密码。输入新密码并确认；留空可取消。"}, password)
+		return c.cfg.requestPassword(ctx, easyconnect.PasswordPolicy{Message: "天融信要求修改密码。"}, password)
 	})
 }
 
@@ -34,7 +35,7 @@ func (c *topsecCLI) loginWithPasswordChange(ctx context.Context, user, password 
 	if err := c.ChangePassword(ctx, user, password, next); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "天融信密码已修改。请更新配置中的 vpn.password；配置文件未自动修改。")
+	c.cfg.passwordChanged(next)
 	if err := c.loginOnce(ctx, user, next); err != nil {
 		return fmt.Errorf("密码已修改，但使用新密码登录失败：%w", err)
 	}

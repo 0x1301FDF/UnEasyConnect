@@ -37,7 +37,7 @@ network:
 | `vpn.protocol` | 必填 | `easyconnect`、`atrust` 或 `topsec`，分别对应 EasyConnect、aTrust 和天融信 TopSAP。 |
 | `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
 | `vpn.username` | 连接时必填 | VPN 登录账号。 |
-| `vpn.password` | 连接时必填 | VPN 登录密码。按提示完成改密后，请手动更新此字段。 |
+| `vpn.password` | 连接时必填 | VPN 登录密码。命令行版改密后请手动更新此字段。桌面版会在改密成功后更新对应的本地配置。 |
 
 以下三个协议配置段均可省略。只保留与 `vpn.protocol` 匹配的段，切换协议时请删除原协议的配置段。
 

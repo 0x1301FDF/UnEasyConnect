@@ -18,6 +18,7 @@ func TestPromptNewPassword(t *testing.T) {
 		{"match", []string{"New!123", "New!123"}, "New!123", false},
 		{"retry mismatch", []string{"New!123", "different", "Next!123", "Next!123"}, "Next!123", false},
 		{"short and old", []string{"a", "Old!123", "New!123", "New!123"}, "New!123", false},
+		{"cancel confirmation", []string{"New!123", ""}, "", true},
 		{"cancel", []string{""}, "", true},
 		{"EOF", nil, "", true},
 	} {
@@ -32,6 +33,9 @@ func TestPromptNewPassword(t *testing.T) {
 				i++
 				return s, nil
 			}, &out)
+			if !strings.Contains(out.String(), "至少需要 6 个字符") {
+				t.Fatal("missing minimum length")
+			}
 			if got != tc.want || (err != nil) != tc.fail {
 				t.Fatal("wrong prompt result")
 			}

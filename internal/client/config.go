@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"gopkg.in/yaml.v3"
 	"io"
@@ -23,6 +24,9 @@ type SSHOptions struct {
 }
 
 type Config struct {
+	passwordUI     PasswordUI
+	profilePath    string
+	revision       [32]byte
 	session        *session
 	SSH            SSHOptions
 	Reconnect      bool
@@ -104,7 +108,10 @@ func loadCommandConfig(path, diagnostic, target string, targetInsecure bool) (Co
 	if err != nil {
 		return c, err
 	}
-	return parseCommandConfig(b, path, diagnostic, target, targetInsecure)
+	c, err = parseCommandConfig(b, path, diagnostic, target, targetInsecure)
+	c.profilePath = path
+	c.revision = sha256.Sum256(b)
+	return c, err
 }
 
 func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecure bool) (Config, error) {

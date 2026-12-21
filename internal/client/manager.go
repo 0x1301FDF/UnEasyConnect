@@ -21,8 +21,10 @@ import (
 // Manager owns reservations for the full lifetime of each Connect call,
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
-	mu       sync.Mutex
-	sessions map[string]*session
+	// PasswordUI handles interactive changes for desktop sessions. Set before use.
+	PasswordUI PasswordUI
+	mu         sync.Mutex
+	sessions   map[string]*session
 }
 
 type session struct {
@@ -77,6 +79,7 @@ func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, obser
 		return err
 	}
 	cfg.session = s
+	cfg.passwordUI = m.PasswordUI
 	if cfg.Mode == "socks" {
 		addr, err := netip.ParseAddrPort(cfg.Listen)
 		if err != nil {

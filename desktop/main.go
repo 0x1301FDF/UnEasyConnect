@@ -70,6 +70,7 @@ func start(app *core.Scope, dir string) *controller {
 		tab:      core.NewSignal(app, "VPN 网关"),
 		dialog:   core.NewSignal(app, ""),
 	}
+	c.manager.PasswordUI = c
 	c.initProfiles(dir)
 	desktop.OnReopen(app, c.open)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {
@@ -171,8 +172,8 @@ func start(app *core.Scope, dir string) *controller {
 	return c
 }
 
-func (c *controller) openWindow(opts desktop.WindowOptions, content func(*core.Scope) core.Node) {
-	desktop.OpenWindow(c.app, opts, func(cx *core.Scope) core.Node {
+func (c *controller) openWindow(opts desktop.WindowOptions, content func(*core.Scope) core.Node) *core.Window {
+	return desktop.OpenWindow(c.app, opts, func(cx *core.Scope) core.Node {
 		if cx.Env().OS() == core.OSMacOS {
 			cx.OnKeyWith("mod+w", core.KeyOptions{When: core.KeyAlways}, cx.CloseWindow)
 			// Keyed windows mount once, even when the tray raises them again.
