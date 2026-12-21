@@ -1,1 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#3269fc"/><path d="M10 11v11a10 10 0 0 0 20 0V11" fill="none" stroke="white" stroke-width="4"/><circle cx="10" cy="11" r="4" fill="#ffdc61"/><circle cx="30" cy="11" r="4" fill="white"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="navy" x2=".25" y2="1">
+      <stop stop-color="#103669"/>
+      <stop offset=".58" stop-color="#09254b"/>
+      <stop offset="1" stop-color="#041733"/>
+    </linearGradient>
+    <linearGradient id="link" gradientUnits="userSpaceOnUse" x1="24" y1="26" x2="76" y2="26">
+      <stop stop-color="#87eaff"/>
+      <stop offset=".5" stop-color="#1ce0ed"/>
+      <stop offset="1" stop-color="#67efa0"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".4" y2="1">
+      <stop stop-color="#defaff"/>
+      <stop offset="1" stop-color="#acf5ff"/>
+    </linearGradient>
+    <linearGradient id="mint" x2=".4" y2="1">
+      <stop stop-color="#99ffdc"/>
+      <stop offset="1" stop-color="#67f5b3"/>
+    </linearGradient>
+    <filter id="shade" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="1.2"/>
+    </filter>
+  </defs>
+  <path fill="url(#navy)" d="M31 0H69Q86 0 93 7T100 31V69Q100 86 93 93T69 100H31Q14 100 7 93T0 69V31Q0 14 7 7T31 0Z"/>
+  <path d="M25 27V53a25 25 0 0 0 50 0V27" stroke="url(#link)" stroke-width="17" fill="none"/>
+  <g fill="#031633" opacity=".28" filter="url(#shade)">
+    <circle cx="25" cy="28.5" r="11"/>
+    <circle cx="75" cy="28.5" r="11"/>
+  </g>
+  <circle cx="25" cy="27" r="11" fill="url(#ice)"/>
+  <circle cx="75" cy="27" r="11" fill="url(#mint)"/>
+</svg>

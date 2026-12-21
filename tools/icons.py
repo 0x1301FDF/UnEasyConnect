@@ -1,9 +1,10 @@
-"""Compile the desktop vector artwork on macOS with librsvg and iconutil."""
+"""Generate desktop icons and the website logo on macOS with librsvg and iconutil."""
 from pathlib import Path
 import subprocess
 import tempfile
 
-ASSETS = Path(__file__).resolve().parents[1] / "desktop/assets"
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "desktop/assets"
 
 
 def render(svg, size, path):
@@ -28,6 +29,7 @@ def tray(left, right, template):
 
 def main():
     artwork = (ASSETS / "Icon.svg").read_text()
+    (ROOT / "website/logo.svg").write_text(artwork)
     render(artwork, 1024, ASSETS / "Icon.png")
     # Legacy ICNS includes the macOS optical margin. Windows uses the full artwork.
     mac = artwork.replace('viewBox="0 0 100 100"', 'viewBox="-12.5 -12.5 125 125"')
