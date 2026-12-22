@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,6 +68,7 @@ type controller struct {
 	dialog                          *core.Signal[string]
 	dirty                           bool
 	refresh                         *core.Signal[int]
+	overview                        *core.Signal[bool]
 	status, notice, logs, tab       *core.Signal[string]
 	manager                         client.Manager
 	sessions                        map[string]*connection
@@ -92,6 +94,7 @@ func start(app *core.Scope, dir string) *controller {
 		history:      make(map[string]string),
 		changes:      core.NewSignal(app, 0),
 		refresh:      core.NewSignal(app, 0),
+		overview:     core.NewSignal(app, true),
 		status:       core.NewSignal(app, "未连接"),
 		notice:       core.NewSignal(app, ""),
 		logs:         core.NewSignal(app, ""),
@@ -100,10 +103,32 @@ func start(app *core.Scope, dir string) *controller {
 	}
 	var pool elevate.Pool
 	c.manager.AcquireTUN = pool.Acquire
+	c.manager.OnProfile = func(path, protocol, server string) {
+		u, err := url.Parse(server)
+		if err != nil {
+			return
+		}
+		app.Post(func() {
+			if s := c.sessions[path]; s != nil {
+				s.protocol, s.gateway = protocolName(protocol), u.Host
+				c.changes.Set(c.changes.GetUntracked() + 1)
+			}
+		})
+	}
+	c.manager.OnTunnel = func(path string, info client.TunnelInfo) {
+		app.Post(func() {
+			if s := c.sessions[path]; s != nil && s.state != "正在断开" {
+				s.tunnel = info
+				if s.state == "已连接" {
+					c.changes.Set(c.changes.GetUntracked() + 1)
+				}
+			}
+		})
+	}
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
 	c.initProfiles(dir)
-	desktop.OnReopen(app, c.open)
+	desktop.OnReopen(app, c.showOverview)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {
 		if c.pendingDelete != "" && !q.Forced() {
 			q.Cancel()
@@ -136,25 +161,7 @@ func start(app *core.Scope, dir string) *controller {
 	trayOptions := desktop.TrayOptions{
 		Tooltip: "UnEasyConnect", Width: 24,
 		Icon: idle.png, Template: template,
-		Menu: func() []desktop.MenuItem {
-			items := []desktop.MenuItem{{Label: "UnEasyConnect · " + c.status.Get(), Disabled: true}}
-			for _, p := range c.paths {
-				if s := c.sessions[p]; s != nil {
-					items = append(items, desktop.MenuItem{Label: "断开 " + c.name(p) + " · " + s.state, Disabled: s.state == "正在断开", OnSelect: func() { c.stop(p) }})
-				} else {
-					items = append(items, desktop.MenuItem{Label: c.name(p), Disabled: p == c.path && c.dirty, OnSelect: func() { c.connect(p) }})
-				}
-			}
-			if c.active() {
-				items = append(items, desktop.MenuItem{Label: "全部断开", OnSelect: func() { c.stopAll() }})
-			}
-			return append(items, []desktop.MenuItem{
-				{Label: "管理配置…", OnSelect: c.open},
-				{Label: "会话日志…", OnSelect: c.openLogs},
-				{Separator: true},
-				{Label: "退出 UnEasyConnect", OnSelect: app.RequestQuit},
-			}...)
-		},
+		OnClick: c.showOverview,
 	}
 	// On Windows the tray surface tracks the taskbar theme independently
 	// of the app theme and rasterizes SVG at the shell's actual icon size.
@@ -205,7 +212,7 @@ func start(app *core.Scope, dir string) *controller {
 				desktop.SetShutdownMode(app, desktop.ShutdownOnExplicit)
 			} else {
 				desktop.SetShutdownMode(app, desktop.ShutdownOnLastWindowClose)
-				app.Untrack(c.openSession)
+				app.Untrack(c.open)
 			}
 		})
 	}

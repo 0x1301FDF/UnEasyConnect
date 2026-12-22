@@ -220,6 +220,10 @@ func (c *controller) editor() ui.FormSection {
 	return form
 }
 
+func protocolName(protocol string) string {
+	return map[string]string{"easyconnect": "EasyConnect", "atrust": "aTrust", "topsec": "TopSAP"}[protocol]
+}
+
 func (c *controller) flow() core.Node {
 	n := &c.file.Network
 	mode, rules, summary := "SOCKS5", "域名解析", "DNS 与映射"
@@ -229,7 +233,7 @@ func (c *controller) flow() core.Node {
 			summary = "手动路由"
 		}
 	}
-	protocol := map[string]string{"easyconnect": "EasyConnect", "atrust": "aTrust", "topsec": "TopSAP"}[c.file.VPN.Protocol]
+	protocol := protocolName(c.file.VPN.Protocol)
 	out := "直连"
 	if c.proxy.mode == "socks5" {
 		out = "SOCKS5"
@@ -281,10 +285,10 @@ func (c *controller) editorPane(cx *core.Scope) core.Node {
 }
 
 func (c *controller) window(cx *core.Scope) core.Node {
-	root := box("flex-1 flex-row bg-background", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
+	root := box("flex-1 flex-row bg-background border-t border-border", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
 		c.refresh.Get()
-		if c.path == "" {
-			return box("flex-1 items-center justify-center gap-4", core.Icon{SVG: lucide.Shield(), Class: "size-12 text-accent"}, text("添加 VPN 配置", "text-xl font-semibold"), box("flex-row gap-2", button("新建配置", true, nil, func() { c.dialog.Set("新建配置") }), button("导入 YAML", false, nil, func() { c.pick(cx) })), core.Text{Class: "text-sm text-danger", ContentFunc: c.notice.Get})
+		if c.overview.Get() || c.path == "" {
+			return c.overviewPane(cx)
 		}
 		return box("flex-1",
 			box(headerClass+" px-6",

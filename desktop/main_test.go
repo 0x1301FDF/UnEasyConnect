@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,8 +112,10 @@ func TestTraySettings(t *testing.T) {
 		t.Fatal("direct mode retained proxy", err)
 	}
 	window.Press("VPN 网关")
-	window.Find("text:连接")
-	for _, label := range []string{"内网资源", "未连接", "断开连接"} {
+	if !window.Enabled("连接") {
+		t.Fatal("saved profile cannot connect")
+	}
+	for _, label := range []string{"内网资源", "断开连接"} {
 		if window.Exists("text:" + label) {
 			t.Fatalf("配置窗口不应显示 %q", label)
 		}
@@ -120,13 +123,13 @@ func TestTraySettings(t *testing.T) {
 	if !window.Close() {
 		t.Fatal("window did not close")
 	}
-	app.ClickTray("index:0", core.MouseButtonRight)
-	app.ChoosePopup("会话日志…")
+	app.ClickTray("index:0", core.MouseButtonLeft)
+	app.Surface("title:UnEasyConnect").Press("全部日志")
 	logs := app.Surface("title:会话日志")
 	logs.Find("text:暂无会话记录")
 	logs.Close()
-	app.ClickTray("index:0", core.MouseButtonRight)
-	app.ChoosePopup("管理配置…")
+	app.ClickTray("index:0", core.MouseButtonLeft)
+	app.Surface("title:UnEasyConnect").Press("配置")
 	app.Surface("title:UnEasyConnect").Find("text:保存配置")
 }
 
@@ -147,6 +150,7 @@ func TestDeleteRunningProfile(t *testing.T) {
 		c.open()
 	}, opts...)
 	w := app.Surface("title:UnEasyConnect")
+	w.Press("配置")
 	for _, failure := range []error{errors.New("cleanup failed"), nil} {
 		ctx, cancel := context.WithCancel(context.Background())
 		app.Post(func() { c.sessions[path] = &connection{cancel: cancel, state: "已连接"}; c.updateStatus() })
@@ -248,8 +252,8 @@ func TestIndependentConnections(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return c.status.Get() == "已连接 1 个 VPN" && !c.locked() })
 	w.Press("id:删除配置")
 	w.Press("取消")
-	app.ClickTray("index:0", core.MouseButtonRight)
-	app.ChoosePopup("全部断开")
+	app.ClickTray("index:0", core.MouseButtonLeft)
+	w.Press("全部断开")
 	app.WaitUntil(time.Second, func() bool { return first.Err() != nil })
 	app.Post(func() { c.finished(a, nil) })
 	app.WaitUntil(time.Second, func() bool { return !c.active() })
@@ -309,5 +313,89 @@ func TestSessionLogsFollowLatest(t *testing.T) {
 	app.Advance(50 * time.Millisecond)
 	if office.Find("id:session-logs").Offset.Y != 0 {
 		t.Fatal("another session moved the office log")
+	}
+}
+
+func TestOverviewTunnel(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses simulated tunnel")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "office.yaml")
+	if err := os.WriteFile(path, []byte("vpn: {protocol: easyconnect, server: 'https://vpn.example.com', username: demo, password: demo}\nnetwork: {mode: tun}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var c *controller
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		c = start(cx, dir)
+		c.sessions[path] = &connection{state: "已连接", connectedAt: cx.Now().Add(-time.Hour), cancel: func() {}}
+		c.updateStatus()
+	}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.ClickTray("index:0", core.MouseButtonLeft)
+	w := app.Surface("title:UnEasyConnect")
+	info := client.TunnelInfo{Interface: "utun8", IP: netip.MustParseAddr("10.1.1.2"), DNS: []netip.Addr{netip.MustParseAddr("10.1.1.53")}, Routes: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}}
+	c.manager.OnProfile(path, "topsec", "https://vpn.example.com:8443/")
+	c.manager.OnTunnel(path, info)
+	w.Find("text:TopSAP")
+	w.Find("text:vpn.example.com:8443")
+	w.Find("text:01:00:00")
+	app.Advance(time.Second)
+	w.Find("text:01:00:01")
+	for _, v := range []string{"utun8", "10.1.1.2", "10.1.1.53", "系统路由 · 1 条", "10.1.0.0/16"} {
+		w.Find("text:" + v)
+	}
+	info.Routes = append(info.Routes, netip.MustParsePrefix("10.2.1.5/32"))
+	c.manager.OnTunnel(path, info)
+	w.Find("text:系统路由 · 2 条")
+	w.Find("text:10.2.1.5/32")
+	for i := 1; i <= 5; i++ {
+		info.Routes = append(info.Routes, netip.MustParsePrefix(fmt.Sprintf("10.9.0.%d/32", i)))
+	}
+	c.manager.OnTunnel(path, info)
+	if w.Exists("text:10.9.0.5/32") {
+		t.Fatal("route preview did not collapse")
+	}
+	w.Press("展开全部")
+	w.Find("text:10.9.0.5/32")
+	w.Press("收起")
+	if w.Exists("text:10.9.0.5/32") {
+		t.Fatal("route preview did not collapse again")
+	}
+	w.Press("断开连接")
+	if w.Exists("text:utun8") {
+		t.Fatal("stale tunnel")
+	}
+}
+
+func TestCompactOverviewFitsThreeTunnels(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated window geometry")
+	}
+	dir := t.TempDir()
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		c := start(cx, dir)
+		for i := 1; i <= 3; i++ {
+			path := filepath.Join(dir, fmt.Sprintf("office-%d.yaml", i))
+			c.paths = append(c.paths, path)
+			s := &connection{state: "已连接", protocol: "EasyConnect", gateway: "vpn.example.com:10443", connectedAt: cx.Now(), cancel: func() {}}
+			s.tunnel = client.TunnelInfo{Interface: fmt.Sprintf("utun%d", i), IP: netip.MustParseAddr("10.1.1.2"), DNS: []netip.Addr{netip.MustParseAddr("10.1.1.53")}}
+			for j := 1; j <= 6; j++ {
+				s.tunnel.Routes = append(s.tunnel.Routes, netip.MustParsePrefix(fmt.Sprintf("10.%d.0.%d/32", i, j)))
+			}
+			c.sessions[path] = s
+		}
+		c.redraw()
+		c.updateStatus()
+	}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	w := app.Surface("title:UnEasyConnect")
+	w.Find("text:已连接 3 个 VPN")
+	last := w.Find("text:10.3.0.6/32")
+	bottom := last.Frame.Size.Height
+	for v := last; v != nil; v = v.Parent {
+		bottom += v.Frame.Origin.Y
+	}
+	t.Logf("last route ends at %v", bottom)
+	if bottom > 680 {
+		t.Fatal("third tunnel extends below the initial window")
 	}
 }

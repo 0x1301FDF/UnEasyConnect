@@ -23,6 +23,7 @@ func TestDesktopManualHID(t *testing.T) {
 	}
 	app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir).open() }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	w := app.Surface("title:UnEasyConnect")
+	w.Press("配置")
 	w.Type("id:用户名", "1")
 	w.Press("保存配置")
 	w.Find("text:配置已保存")

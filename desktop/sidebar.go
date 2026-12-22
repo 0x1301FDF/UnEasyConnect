@@ -14,8 +14,18 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 	search := core.NewSignal(cx, "")
 	more := &core.Ref{}
 	return box("w-56 bg-inset border-r border-border",
-		box(headerClass+" px-4", text("我的配置", "text-base font-semibold")),
-		box("flex-1 pt-5 gap-2",
+		box(headerClass+" py-2", ui.Sidebar{
+			Sections: []ui.SidebarSection{{Items: []ui.SidebarItem{{ID: "overview", Text: "连接概览", Icon: lucide.LayoutDashboard}}}},
+			Selected: func() string {
+				if c.overview.Get() {
+					return "overview"
+				}
+				return ""
+			},
+			OnSelect: func(string) { c.overview.Set(true) },
+		}),
+		box("flex-1 pt-4 gap-2",
+			text("我的配置", "px-4 text-sm font-semibold text-text-muted"),
 			core.Dynamic(func(*core.Scope) core.Node {
 				c.refresh.Get()
 				if len(c.paths) < 6 {
@@ -24,32 +34,34 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 				return box("px-3", ui.Input{Label: "搜索配置", Placeholder: "搜索配置", Value: search.Get, OnChange: search.Set})
 			}),
 			ui.Sidebar{
-				Selected: func() string { c.refresh.Get(); return c.path },
-				OnSelect: func(path string) {
-					if path != c.path {
-						c.leave(cx, func() { c.load(path) })
+				Selected: func() string {
+					c.refresh.Get()
+					if c.overview.Get() {
+						return ""
 					}
+					return c.path
+				},
+				OnSelect: func(path string) {
+					c.editProfile(cx, path)
 				},
 				SectionsFunc: func() []ui.SidebarSection {
 					c.refresh.Get()
-					c.changes.Get()
 					group := ui.SidebarSection{}
 					for _, path := range c.paths {
 						name := c.name(path)
 						if len(c.paths) >= 6 && !strings.Contains(strings.ToLower(name), strings.ToLower(search.Get())) {
 							continue
 						}
-						item := ui.SidebarItem{ID: path, Text: name, Icon: lucide.Shield}
-						if s := c.sessions[path]; s != nil {
-							variant := ui.BadgeWarn
-							if s.state == "已连接" {
-								variant = ui.BadgeSuccess
-							}
-							item.Content = box("flex-1 flex-row items-center gap-2",
-								core.Icon{SVG: lucide.Shield(), Class: "size-4 text-accent"},
-								core.Text{Content: name, MaxLines: 1, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FontSize: 13}},
-								ui.Badge{Text: s.state, Variant: variant})
-						}
+						item := ui.SidebarItem{ID: path, Text: name, Content: box("flex-1 flex-row items-center gap-2",
+							core.Icon{SVG: lucide.Shield(), Class: "size-4 text-accent"},
+							core.Text{ContentFunc: func() string { c.refresh.Get(); return c.name(path) }, MaxLines: 1, Class: "flex-1 text-sm"},
+							core.Dynamic(func(*core.Scope) core.Node {
+								c.changes.Get()
+								if session := c.sessions[path]; session != nil {
+									return stateBadge(session.state)
+								}
+								return nil
+							}))}
 						group.Items = append(group.Items, item)
 					}
 					return []ui.SidebarSection{group}
@@ -57,15 +69,18 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 		box(footerClass+" px-3 gap-1",
 			ui.Button{Label: "添加配置", TestID: "添加配置", Text: "+", Variant: ui.ButtonGhost, Size: ui.SizeLarge, OnPress: func() { c.leave(cx, func() { c.dialog.Set("新建配置") }) }},
 			box("h-4 w-px bg-border"),
-			ui.Button{Label: "删除配置", TestID: "删除配置", Text: "−", Variant: ui.ButtonGhost, Size: ui.SizeLarge, Disabled: func() bool { c.refresh.Get(); c.changes.Get(); return c.path == "" || c.pendingDelete != "" }, OnPress: func() { c.dialog.Set("删除配置") }},
-			box("flex-1"),
+			ui.Button{Label: "删除配置", TestID: "删除配置", Text: "−", Variant: ui.ButtonGhost, Size: ui.SizeLarge, Disabled: func() bool {
+				c.refresh.Get()
+				c.changes.Get()
+				return c.overview.Get() || c.path == "" || c.pendingDelete != ""
+			}, OnPress: func() { c.dialog.Set("删除配置") }},
 			ui.Button{Label: "更多操作", TestID: "更多操作", Text: "…", Variant: ui.ButtonGhost, Size: ui.SizeLarge, Ref: more, OnPress: func() {
 				more.Measure(func(_, page core.Bounds, ok bool) {
 					if ok {
 						c.more(cx, page.Origin)
 					}
 				})
-			}}))
+			}}, box("flex-1"), iconAction("退出应用", lucide.Power, c.app.RequestQuit)))
 }
 
 func (c *controller) modal(cx *core.Scope) core.Node {

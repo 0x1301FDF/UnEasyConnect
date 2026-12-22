@@ -86,6 +86,9 @@ func (c *controller) selectFile(path string, f client.ProfileFile) {
 	}
 	c.seconds = timeoutSeconds(f.Connection.Timeout)
 	c.path = path
+	if f.Path == "" {
+		c.overview.Set(path == "")
+	}
 	c.dirty = f.Path == ""
 	c.notice.Set("")
 	c.tab.Set("VPN 网关")
@@ -115,7 +118,9 @@ func (c *controller) add(name string, f client.ProfileFile) {
 
 func (c *controller) importFile(path string) {
 	if slices.Contains(c.paths, path) {
-		c.load(path)
+		if c.load(path) {
+			c.overview.Set(false)
+		}
 		return
 	}
 	f, err := client.OpenProfile(path)
@@ -215,6 +220,9 @@ func (c *controller) pick(cx *core.Scope) {
 
 func (c *controller) more(cx *core.Scope, at core.Point) {
 	path := c.path
+	if c.overview.GetUntracked() {
+		path = ""
+	}
 	unsaved := c.dirty || path == ""
 	desktop.PopupMenu(cx, []desktop.MenuItem{
 		{Label: "导入 YAML…", OnSelect: func() { c.pick(cx) }},

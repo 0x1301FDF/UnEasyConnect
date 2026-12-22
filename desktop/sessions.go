@@ -10,15 +10,20 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"uneasyconnect/desktop/internal/elevate"
+	"uneasyconnect/internal/client"
 	"uneasyconnect/internal/easyconnect"
 )
 
 // The app thread owns the map and all connection display state.
 type connection struct {
-	state, listen string
-	wasReady      bool
-	cancel        context.CancelFunc
-	done          chan struct{}
+	state, listen     string
+	protocol, gateway string
+	connectedAt       time.Time
+	expanded          bool
+	tunnel            client.TunnelInfo
+	wasReady          bool
+	cancel            context.CancelFunc
+	done              chan struct{}
 }
 
 func (c *controller) active() bool { return c.status.Get() != "未连接" }
@@ -63,6 +68,7 @@ func (c *controller) connect(path string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}
 	c.sessions[path] = s
+	c.overview.Set(true)
 	c.updateStatus()
 	c.log(path, "========== 开始连接 ==========")
 	go func() {
@@ -76,7 +82,10 @@ func (c *controller) connect(path string) {
 				s.state, s.listen = "重连中", ""
 				if ready {
 					s.wasReady = true
+					s.connectedAt = c.app.Now()
 					s.state, s.listen = "已连接", listen
+				} else {
+					s.tunnel = client.TunnelInfo{}
 				}
 				c.updateStatus()
 			})
@@ -208,25 +217,4 @@ func (c *controller) sessionHeader(cx *core.Scope) core.Node {
 		row.Children = append(row.Children, button("连接", true, func() bool { c.notice.Get(); return c.dirty || c.file.Path == "" }, func() { c.connect(path) }))
 	}
 	return row
-}
-
-// Independent controls for Linux desktops without a tray host.
-func (c *controller) openSession() {
-	c.openWindow(desktop.WindowOptions{Key: "session", Title: "VPN 连接", Width: 360, Height: 420}, func(*core.Scope) core.Node {
-		return box("flex-1 gap-4 bg-background p-5", core.Text{ContentFunc: c.status.Get, Class: "font-semibold"},
-			core.Dynamic(func(*core.Scope) core.Node {
-				c.refresh.Get()
-				c.changes.Get()
-				c.notice.Get()
-				list := box("gap-2")
-				for _, path := range c.paths {
-					if s := c.sessions[path]; s != nil {
-						list.Children = append(list.Children, button("断开 "+c.name(path)+" · "+s.state, false, func() bool { return s.state == "正在断开" }, func() { c.stop(path) }))
-					} else if path != c.path || !c.dirty {
-						list.Children = append(list.Children, button("连接 "+c.name(path), true, nil, func() { c.connect(path) }))
-					}
-				}
-				return core.Scroll{Class: "flex-1", Children: []core.Node{list}}
-			}), button("全部断开", false, func() bool { return !c.active() }, func() { c.stopAll() }), button("管理配置…", false, nil, c.open), button("会话日志…", false, nil, c.openLogs), button("退出应用", false, nil, c.app.RequestQuit))
-	})
 }

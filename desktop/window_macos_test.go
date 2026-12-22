@@ -20,9 +20,9 @@ func TestMacWindowLifecycle(t *testing.T) {
 			t.Fatalf("open windows = %d, want %d", c.openWindows, want)
 		}
 	}
-	open := func(item string) {
-		app.ClickTray("index:0", core.MouseButtonRight)
-		app.ChoosePopup(item)
+	open := func() {
+		app.ClickTray("index:0", core.MouseButtonLeft)
+		app.Surface("title:UnEasyConnect").Find("text:全部日志")
 	}
 	closeWithCommandW := func(title string) {
 		t.Helper()
@@ -35,15 +35,15 @@ func TestMacWindowLifecycle(t *testing.T) {
 		// The simulator records performClose; supply the native close event.
 		window.Close()
 	}
-	open("管理配置…")
+	open()
 	check(1)
-	open("会话日志…")
+	app.Surface("title:UnEasyConnect").Press("全部日志")
 	check(2)
 	closeWithCommandW("会话日志")
 	check(1)
 	closeWithCommandW("UnEasyConnect")
 	check(0)
-	open("管理配置…")
+	open()
 	check(1)
 	app.Surface("title:UnEasyConnect").Close()
 	check(0)
