@@ -261,3 +261,31 @@ func TestTUNAuthorizationScope(t *testing.T) {
 		t.Fatal("SOCKS must not request elevation", err)
 	}
 }
+
+func TestTunnelUpdates(t *testing.T) {
+	var m Manager
+	s := testSession(t, &m, "tun")
+	var updates []TunnelInfo
+	m.OnTunnel = func(path string, info TunnelInfo) {
+		if path != s.label || info.Interface != "utun9" {
+			t.Fatal("wrong tunnel")
+		}
+		updates = append(updates, info)
+	}
+	ip := netip.MustParseAddr
+	if err := s.reserve(ip("10.1.0.2"), systemtun.Plan{Routes: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	s.reportTunnel("utun9")
+	m.mu.Unlock()
+	if err := s.addRoute("utun9", ip("10.2.0.1"), func(string, netip.Addr) error { return errors.New("failed") }); err == nil {
+		t.Fatal("expected failure")
+	}
+	if err := s.addRoute("utun9", ip("10.3.0.1"), func(string, netip.Addr) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 2 || len(updates[0].Routes) != 1 || len(updates[1].Routes) != 2 || updates[1].Routes[1].String() != "10.3.0.1/32" {
+		t.Fatal(updates)
+	}
+}

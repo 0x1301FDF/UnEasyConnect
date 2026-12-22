@@ -112,7 +112,14 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 		open = owner.openTUN
 	}
 	var link systemtun.Link
-	return runTUNRuntime(ctx, c, t, p, hosts, out, ready, tunRuntime{
+	return runTUNRuntime(ctx, c, t, p, hosts, out, func() {
+		if owner != nil {
+			owner.manager.mu.Lock()
+			owner.reportTunnel(link.InterfaceName())
+			owner.manager.mu.Unlock()
+		}
+		ready()
+	}, tunRuntime{
 		open: func(ip netip.Addr, transport systemtun.PacketTunnel, plan systemtun.Plan) (tunRuntimeSession, error) {
 			session, err := open(ip, transport, plan)
 			if err != nil {

@@ -18,6 +18,14 @@ import (
 	"uneasyconnect/internal/systemtun"
 )
 
+// TunnelInfo describes a running TUN. The slices are read-only snapshots.
+type TunnelInfo struct {
+	Interface string
+	IP        netip.Addr
+	DNS       []netip.Addr
+	Routes    []netip.Prefix
+}
+
 // Manager owns reservations for the full lifetime of each Connect call,
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
@@ -26,8 +34,13 @@ type Manager struct {
 	ChallengeUI ChallengeUI
 	// AcquireTUN lets desktop sessions request temporary network privileges.
 	AcquireTUN func(context.Context) (systemtun.Backend, func(), error)
-	mu         sync.Mutex
-	sessions   map[string]*session
+	// OnProfile reports the gateway configured for this connection.
+	OnProfile func(path, protocol, server string)
+	// OnTunnel receives the initial network and subsequent successful route additions.
+	// It must enqueue the update without blocking or calling back into Manager.
+	OnTunnel func(path string, info TunnelInfo)
+	mu       sync.Mutex
+	sessions map[string]*session
 }
 
 type session struct {
@@ -81,6 +94,9 @@ func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, obser
 	cfg, err := loadConfig(path)
 	if err != nil {
 		return err
+	}
+	if m.OnProfile != nil {
+		m.OnProfile(path, cfg.Protocol, cfg.Server)
 	}
 	cfg.session = s
 	cfg.passwordUI = m.PasswordUI
@@ -179,6 +195,14 @@ func (s *session) reserve(ip netip.Addr, p systemtun.Plan) error {
 	return nil
 }
 
+// Called with manager.mu held. A reserved plan is only ever appended to
+// or replaced, so previous snapshots remain valid across retries.
+func (s *session) reportTunnel(name string) {
+	if notify := s.manager.OnTunnel; notify != nil {
+		notify(s.label, TunnelInfo{Interface: name, IP: s.ip, DNS: slices.Clone(s.plan.DNS), Routes: slices.Clip(s.plan.Routes)})
+	}
+}
+
 func (s *session) addRoute(name string, ip netip.Addr, add func(string, netip.Addr) error) error {
 	if s == nil {
 		return add(name, ip)
@@ -200,6 +224,7 @@ func (s *session) addRoute(name string, ip netip.Addr, add func(string, netip.Ad
 		return err
 	}
 	s.plan.Routes = append(s.plan.Routes, netip.PrefixFrom(ip, 32))
+	s.reportTunnel(name)
 	return nil
 }
 
