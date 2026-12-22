@@ -387,10 +387,98 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 		wantSubmitSession string
 		loginHIDReply     string
 		submitReply       string
+		wantSession       string
 		wantSubmit        bool
 		wantErr           string
-		wantSuccess       bool
 	}{
+		{
+			name:          "registration returns an authenticated session",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>20046</ErrorCode><Result>0</Result></Auth>",
+			submitReply:   "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><pwpErrorCode>0</pwpErrorCode><TwfID>test-session-123</TwfID></Auth>",
+			wantSubmit:    true,
+			wantSession:   "test-session-123",
+		},
+		{
+			name:         "registration with incomplete L3 session",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>short</TwfID></Auth>",
+			wantSubmit:   true,
+			wantErr:      "未通过",
+		},
+		{
+			name:         "registration with password action",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>test-session-123</TwfID><pwpErrorCode>2</pwpErrorCode></Auth>",
+			wantSubmit:   true,
+			wantErr:      "未通过",
+		},
+		{
+			name:         "repeated enrollment request",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextAuth>4</NextAuth></Auth>",
+			wantSubmit:   true,
+			wantErr:      "仍要求",
+		},
+		{
+			name:          "pending approval overrides registration hint",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>20202</ErrorCode><NextService>hid/hard_signature</NextService></Auth>",
+			wantErr:       "等待审批",
+		},
+		{
+			name:         "result 9 missing session",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>9</Result></Auth>",
+			wantSubmit:   true,
+			wantErr:      "未通过",
+		},
+		{
+			name:         "result 9 with pending MFA",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>test-session-123</TwfID><NextAuth>2</NextAuth></Auth>",
+			wantSubmit:   true,
+			wantErr:      "未通过",
+		},
+		{
+			name:         "device limit",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>20205</ErrorCode><Result>9</Result><TwfID>test-session-123</TwfID></Auth>",
+			wantSubmit:   true,
+			wantErr:      "数量已达上限",
+		},
+		{
+			name:          "result 9 on verification alone is not enrollment",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>test-session-123</TwfID></Auth>",
+			wantErr:       "未通过",
+		},
+		{
+			name:         "registration result 9 with invalid session",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>bad session</TwfID></Auth>",
+			wantSubmit:   true,
+			wantErr:      "invalid authentication session",
+		},
+		{
+			name:         "registration status",
+			hardIDResult: "1",
+			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextAuth>-1</NextAuth></Auth>",
+			wantSubmit:   true,
+			wantErr:      "设备登记：ErrorCode=1, Result=2, NextAuth=-1",
+		},
+		{
+			name:          "malformed verification",
+			hardIDResult:  "2",
+			loginHIDReply: "<secret-hid-msg>",
+			wantErr:       "设备验证：无法解析网关响应",
+		},
+		{
+			name:          "redacted verification",
+			hardIDResult:  "2",
+			loginHIDReply: "<Auth><ErrorCode>secret-hid-msg</ErrorCode><Result>123456789</Result></Auth>",
+			wantErr:       "设备验证：ErrorCode=异常, Result=异常, NextAuth=缺失",
+		},
 		{
 			name:          "missing result and next step",
 			hardIDResult:  "2",
@@ -468,7 +556,7 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 			hardIDResult: "1",
 			submitReply:  "<Auth><ErrorCode>1</ErrorCode><Result>1</Result><TwfID>auto-ok</TwfID></Auth>",
 			wantSubmit:   true,
-			wantSuccess:  true,
+			wantSession:  "auto-ok",
 		},
 		{
 			name:           "hardid Result=1 blocked in non-interactive mode",
@@ -479,12 +567,16 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var submitted bool
+			var submitted, passwordSent bool
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/por/login_auth.csp":
 					fmt.Fprintf(w, "<Auth><TwfID>s0</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY></Auth>", key.N)
 				case "/por/login_psw.csp":
+					if passwordSent {
+						t.Error("duplicate login")
+					}
+					passwordSent = true
 					fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
 				case "/por/hardid.csp":
 					if tc.hardIDReply != "" {
@@ -493,6 +585,9 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 					}
 					fmt.Fprintf(w, "<Auth><ErrorCode>1</ErrorCode><Result>%s</Result><TwfID>s2</TwfID></Auth>", tc.hardIDResult)
 				case "/por/login_hid.csp":
+					if submitted {
+						t.Error("duplicate verification")
+					}
 					if tc.loginHIDReply == "" {
 						t.Error("unexpected HID verification")
 					}
@@ -501,6 +596,9 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 					}
 					fmt.Fprint(w, tc.loginHIDReply)
 				case "/por/submithid.csp":
+					if submitted {
+						t.Error("duplicate submission")
+					}
 					submitted = true
 					want := tc.wantSubmitSession
 					if want == "" {
@@ -538,8 +636,8 @@ func TestLoginHIDRegistrationAndRejection(t *testing.T) {
 			if submitted != tc.wantSubmit {
 				t.Fatalf("submitted=%v, want %v (err=%v)", submitted, tc.wantSubmit, err)
 			}
-			if tc.wantSuccess {
-				if err != nil || c.session != "auto-ok" {
+			if tc.wantSession != "" {
+				if err != nil || c.session != tc.wantSession {
 					t.Fatalf("expected auto-collect success, got err=%v session=%q", err, c.session)
 				}
 				return

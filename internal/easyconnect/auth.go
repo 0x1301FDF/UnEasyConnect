@@ -90,9 +90,11 @@ func (c *Client) answer(ctx context.Context, ch Challenge) (string, error) {
 }
 
 func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (map[string]string, error) {
+	var hidSubmitted bool
 	for step := 0; step < 4; step++ {
 		next, service := fields["NextAuth"], fields["NextService"]
 		var body []byte
+		var stage hidStage
 		var err error
 		switch {
 		case next == "2" || service == "auth/sms":
@@ -112,7 +114,11 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 			}
 			body, err = c.requestRaw(ctx, "POST", "/por/login_sms1.csp?apiversion=1", url.Values{"svpn_inputsms": {code}})
 		case next == "4" || service == "auth/hid":
-			body, err = c.authenticateHID(ctx)
+			if hidSubmitted {
+				return nil, errors.New("EasyConnect 设备登记后网关仍要求硬件特征码认证")
+			}
+			body, stage, err = c.authenticateHID(ctx, !c.nonInteractive)
+			hidSubmitted = stage == hidEnrollment
 		case next == "7" || service == "auth/token":
 			var code string
 			if c.totpSecret != "" {
@@ -159,7 +165,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 		case next == "2" || service == "auth/sms":
 			success = strings.Contains(text, "Auth sms suc") || strings.Contains(text, "欢迎访问")
 		case next == "4" || service == "auth/hid":
-			success = parseErr == nil && hidStepSucceeded(parsed)
+			success = parseErr == nil && hidStepSucceeded(stage, parsed)
 		case next == "7" || service == "auth/token":
 			success = strings.Contains(text, "Totp auth succ")
 		case next == "0":
@@ -167,7 +173,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 		}
 		if !success {
 			if next == "4" || service == "auth/hid" {
-				return nil, errors.New("EasyConnect 硬件特征码认证未通过")
+				return nil, hidDiagnostic(stage, parsed, parseErr)
 			}
 			return nil, errors.New("additional authentication rejected")
 		}

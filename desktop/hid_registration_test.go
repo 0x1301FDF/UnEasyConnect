@@ -17,6 +17,15 @@ import (
 )
 
 func TestDesktopCaptchaAndHID(t *testing.T) {
+	testDesktopHID(t, false)
+}
+
+func TestDesktopSilentHIDEnrollment(t *testing.T) {
+	testDesktopHID(t, true)
+}
+
+func testDesktopHID(t *testing.T, autoEnroll bool) {
+	t.Helper()
 	if nsgotest.Target() != "" {
 		t.Skip("uses in-process gateway")
 	}
@@ -24,15 +33,23 @@ func TestDesktopCaptchaAndHID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var submissions atomic.Int32
+	var submissions, passwords atomic.Int32
+	var opening atomic.Bool
+	release := make(chan struct{})
+	const session = "test-session-123"
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/por/login_auth.csp":
-			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY><RndImg>1</RndImg></Auth>", key.N)
+			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY>", key.N)
+			if !autoEnroll {
+				fmt.Fprint(w, "<RndImg>1</RndImg>")
+			}
+			fmt.Fprint(w, "</Auth>")
 		case "/por/rand_code.csp":
 			w.Write(appIcon)
 		case "/por/login_psw.csp":
-			if r.FormValue("svpn_rand_code") != "ABCD" {
+			passwords.Add(1)
+			if !autoEnroll && r.FormValue("svpn_rand_code") != "ABCD" {
 				t.Error("missing captcha")
 			}
 			fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
@@ -42,12 +59,29 @@ func TestDesktopCaptchaAndHID(t *testing.T) {
 			fmt.Fprint(w, "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>")
 		case "/por/submithid.csp":
 			submissions.Add(1)
-			fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+			if autoEnroll {
+				fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>"+session+"</TwfID></Auth>")
+			} else {
+				fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+			}
+		case "/por/conf.csp":
+			if r.Header.Get("Cookie") != "TWFID="+session {
+				t.Error("missing enrollment session")
+			}
+			// Hold the handshake open while inspecting the desktop windows.
+			opening.Store(true)
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		case "/por/rclist.csp":
+			fmt.Fprint(w, "<Resource><Rcs/></Resource>")
 		default:
 			t.Error("unexpected request", r.URL.Path)
 		}
 	}))
 	defer gateway.Close()
+	defer close(release)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "demo.yaml")
 	var c *controller
@@ -66,6 +100,15 @@ func TestDesktopCaptchaAndHID(t *testing.T) {
 	w.Type("id:主机名", "laptop")
 	w.Press("保存配置")
 	w.Press("连接")
+	if autoEnroll {
+		app.WaitUntil(4*time.Second, opening.Load)
+		if passwords.Load() != 1 || submissions.Load() != 1 || c.openWindows != 1 || len(c.errorWindows) != 0 || strings.Contains(c.history[path], "设备登记") {
+			t.Fatalf("passwords=%d submissions=%d windows=%d log=%s", passwords.Load(), submissions.Load(), c.openWindows, c.history[path])
+		}
+		w.Press("断开连接")
+		app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] == nil })
+		return
+	}
 	app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] != nil && c.sessions[path].state == "等待验证" })
 	prompt := app.Surface("title:图形验证码 · demo")
 	prompt.Type("id:图形验证码", "ABCD")

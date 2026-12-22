@@ -594,7 +594,14 @@ func (c *Client) resolveHID() (DeviceIdentity, error) {
 	return norm, nil
 }
 
-func hidStepSucceeded(fields map[string]string) bool {
+type hidStage string
+
+const (
+	hidVerification hidStage = "设备验证"
+	hidEnrollment   hidStage = "设备登记"
+)
+
+func hidStepSucceeded(stage hidStage, fields map[string]string) bool {
 	if fields["ErrorCode"] == "" {
 		return fields["Result"] == "1"
 	}
@@ -604,6 +611,13 @@ func hidStepSucceeded(fields map[string]string) bool {
 	switch fields["Result"] {
 	case "1":
 		return true
+	case "9":
+		// Only submithid can complete enrollment this way. The caller has
+		// validated TwfID. Require the reply's own L3 session, never a cookie
+		// inherited from a previous step. A second HID POST can return 20021.
+		return stage == hidEnrollment && len(fields["TwfID"]) == l3SessionSize &&
+			!hasNextAuth(fields) && fields["NextService"] == "" &&
+			(fields["pwpErrorCode"] == "" || fields["pwpErrorCode"] == "0")
 	case "2":
 		return hasNextAuth(fields)
 	case "", "0":
@@ -618,29 +632,49 @@ func hidStepSucceeded(fields map[string]string) bool {
 	}
 }
 
-func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
+func hidDiagnostic(stage hidStage, fields map[string]string, parseErr error) error {
+	if parseErr != nil {
+		return fmt.Errorf("EasyConnect 硬件特征码认证未通过（%s：无法解析网关响应）", stage)
+	}
+	code := func(key string) string {
+		v := fields[key]
+		if v == "" {
+			return "缺失"
+		}
+		if v == "-1" {
+			return v
+		}
+		if len(v) > 5 || strings.Trim(v, "0123456789") != "" {
+			return "异常"
+		}
+		return v
+	}
+	return fmt.Errorf("EasyConnect 硬件特征码认证未通过（%s：ErrorCode=%s, Result=%s, NextAuth=%s）", stage, code("ErrorCode"), code("Result"), code("NextAuth"))
+}
+
+func (c *Client) authenticateHID(ctx context.Context, allowEnrollment bool) ([]byte, hidStage, error) {
 	id, err := c.resolveHID()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	cfg, err := c.request(ctx, "GET", "/por/hardid.csp?manual_submit=1&apiversion=1", nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := deviceAuthError(cfg); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if ec := cfg["ErrorCode"]; ec != "" && ec != "1" {
-		return nil, errors.New("EasyConnect 硬件特征码配置查询失败")
+		return nil, "", errors.New("EasyConnect 硬件特征码配置查询失败")
 	}
 	if err := c.updateAuthSession(cfg); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	// Result=1 indicates gateway auto-collect / enrollment mode (submithid.csp).
 	if cfg["Result"] == "1" {
-		if c.nonInteractive {
-			return nil, errors.New("网关要求登记此设备，请手动重新连接")
+		if !allowEnrollment {
+			return nil, "", errors.New("网关要求登记此设备，请手动重新连接")
 		}
 		return c.submitHID(ctx, id)
 	}
@@ -652,24 +686,28 @@ func (c *Client) authenticateHID(ctx context.Context) ([]byte, error) {
 		"ignore":     {"0"},
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	parsed, parseErr := parseXML(body)
 	// Initial logins enroll without prompting, even without a terminal.
 	// Automatic reconnects may verify an existing device but never enroll it.
-	if parseErr == nil && !c.nonInteractive && (parsed["ErrorCode"] == "20046" || parsed["NextService"] == "hid/hard_signature") {
+	code, service := parsed["ErrorCode"], parsed["NextService"]
+	unbound := code == "20046" && (service == "" || service == "auth/hid" || service == "hid/hard_signature")
+	request := service == "hid/hard_signature" && (code == "" || code == "1")
+	if parseErr == nil && allowEnrollment && (unbound || request) {
 		if err := c.updateAuthSession(parsed); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		return c.submitHID(ctx, id)
 	}
-	return body, nil
+	return body, hidVerification, nil
 }
 
-func (c *Client) submitHID(ctx context.Context, id DeviceIdentity) ([]byte, error) {
-	return c.requestRaw(ctx, "POST", "/por/submithid.csp?apiversion=1", url.Values{
+func (c *Client) submitHID(ctx context.Context, id DeviceIdentity) ([]byte, hidStage, error) {
+	body, err := c.requestRaw(ctx, "POST", "/por/submithid.csp?apiversion=1", url.Values{
 		"hid":        {id.HID},
 		"hostname":   {id.HostName},
 		"macaddress": {id.MAC},
 	})
+	return body, hidEnrollment, err
 }

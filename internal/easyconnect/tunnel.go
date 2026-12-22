@@ -67,9 +67,11 @@ func arm(ctx context.Context, conn net.Conn) func() {
 	}
 }
 
+const l3SessionSize = 16
+
 func (c *Client) token(ctx context.Context) ([48]byte, error) {
 	var token [48]byte
-	if len(c.session) != 16 {
+	if len(c.session) != l3SessionSize {
 		return token, errors.New("L3 token requires a 16-byte authenticated session")
 	}
 	raw, err := c.dialer.DialContext(ctx, "tcp", c.server)
