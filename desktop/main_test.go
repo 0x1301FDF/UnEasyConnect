@@ -147,7 +147,6 @@ func TestDeleteRunningProfile(t *testing.T) {
 	}
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		c = start(cx, dir)
-		c.open()
 	}, opts...)
 	w := app.Surface("title:UnEasyConnect")
 	w.Press("配置")
@@ -229,7 +228,6 @@ func TestIndependentConnections(t *testing.T) {
 		c.updateStatus()
 		c.log(a, "first session")
 		c.log(b, "second session")
-		c.open()
 	}, opts...)
 	w := app.Surface("title:UnEasyConnect")
 	w.Find("text:127.0.0.1:51234 · 复制")

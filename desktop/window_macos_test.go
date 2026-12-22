@@ -35,6 +35,7 @@ func TestMacWindowLifecycle(t *testing.T) {
 		// The simulator records performClose; supply the native close event.
 		window.Close()
 	}
+	check(1)
 	open()
 	check(1)
 	app.Surface("title:UnEasyConnect").Press("全部日志")

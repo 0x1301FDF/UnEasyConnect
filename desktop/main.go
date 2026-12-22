@@ -216,9 +216,7 @@ func start(app *core.Scope, dir string) *controller {
 			}
 		})
 	}
-	if c.file.Path == "" || !tray.Visible() {
-		c.open()
-	}
+	c.open()
 	return c
 }
 

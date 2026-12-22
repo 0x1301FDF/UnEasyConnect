@@ -21,7 +21,7 @@ func TestDesktopManualHID(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir).open() }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	w := app.Surface("title:UnEasyConnect")
 	w.Press("配置")
 	w.Type("id:用户名", "1")

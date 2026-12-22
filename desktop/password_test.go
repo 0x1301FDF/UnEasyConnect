@@ -122,22 +122,22 @@ func TestDesktopPasswordChange(t *testing.T) {
 			}
 			switch scenario {
 			case "conflict", "reject":
-				if c.openWindows != 1 {
-					t.Fatalf("expected a single error dialog, got %d windows", c.openWindows)
+				if c.openWindows != 2 {
+					t.Fatalf("expected main window and one error dialog, got %d windows", c.openWindows)
 				}
 				alert := app.Surface("title:连接提示 · office")
 				if scenario == "conflict" {
 					alert.Find("text:请手动更新配置中的密码")
 					alert.Press("显示详细日志")
 					app.Surface("title:会话日志 · office").Find("text:连接期间配置文件已被修改")
-					app.WaitUntil(time.Second, func() bool { return c.errorWindows[path] == nil && c.openWindows == 1 })
+					app.WaitUntil(time.Second, func() bool { return c.errorWindows[path] == nil && c.openWindows == 2 })
 				} else {
 					alert.Find("text:连接失败")
 					alert.Press("关闭")
-					app.WaitUntil(time.Second, func() bool { return c.openWindows == 0 })
+					app.WaitUntil(time.Second, func() bool { return c.openWindows == 1 })
 				}
 			case "cancel", "close", "disconnect":
-				if c.openWindows != 0 {
+				if c.openWindows != 1 {
 					t.Fatal("unexpected window after cancellation")
 				}
 			}
