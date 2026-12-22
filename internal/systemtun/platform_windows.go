@@ -28,6 +28,9 @@ func CheckSupport() error { return nil } // Wintun creation reports missing driv
 var deviceSequence atomic.Uint64
 
 func createDevice(ip netip.Addr, p Plan) (d tun.Device, name string, err error) {
+	if err = ensureWintun(); err != nil {
+		return
+	}
 	d, err = tun.CreateTUN(fmt.Sprintf("UnEasyConnect-%d-%d", os.Getpid(), deviceSequence.Add(1)), 1400)
 	if err != nil {
 		return

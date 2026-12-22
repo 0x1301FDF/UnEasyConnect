@@ -3,3 +3,7 @@ id: io.github.nemoalex.uneasyconnect
 version: 0.5.0
 icon:
   png: assets/Icon.png
+licenses:
+  # The local module includes the Wintun prebuilt binaries license (section 3.d).
+  allow:
+    - uneasyconnect

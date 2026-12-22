@@ -24,7 +24,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 ## 注意事项
 
 - **Linux TUN** 需要 `ip`，桌面版还需要 `pkexec` 和 polkit 认证代理。自动配置系统 DNS 或使用域名映射需要 systemd-resolved 和 `resolvectl`。
-- **Windows TUN** 需要将与系统架构匹配的官方签名版 `wintun.dll` 放在程序目录下。
+- **Windows TUN** 首次使用时自动释放内置的 [Wintun](internal/systemtun/wintun/LICENSE.txt)，无需单独下载。
 - **网络限制** 仅支持 IPv4。VPN 断线期间不会自动阻断流量。
 
 ## 许可与致谢

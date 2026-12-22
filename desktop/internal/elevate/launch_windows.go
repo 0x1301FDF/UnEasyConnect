@@ -129,42 +129,5 @@ func prepare() error {
 	if err = os.Setenv("PSModulePath", filepath.Join(ps, "Modules")); err != nil {
 		return err
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(filepath.Dir(exe), "wintun.dll")
-	if _, err = os.Stat(path); os.IsNotExist(err) {
-		path = filepath.Join(system, "wintun.dll")
-	}
-	return loadWintun(path)
-}
-
-// Verify Authenticode and hold the file against replacement while loading
-// the driver library. Only search System32 for its dependencies.
-func loadWintun(path string) error {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	file, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return fmt.Errorf("无法打开 wintun.dll，请将官方 DLL 放在程序旁：%w", err)
-	}
-	defer windows.CloseHandle(file)
-	info := windows.WinTrustFileInfo{FilePath: name, File: file}
-	info.Size = uint32(unsafe.Sizeof(info))
-	data := windows.WinTrustData{UIChoice: windows.WTD_UI_NONE, UnionChoice: windows.WTD_CHOICE_FILE, StateAction: windows.WTD_STATEACTION_VERIFY, ProvFlags: windows.WTD_CACHE_ONLY_URL_RETRIEVAL, FileOrCatalogOrBlobOrSgnrOrCert: unsafe.Pointer(&info)}
-	data.Size = uint32(unsafe.Sizeof(data))
-	err = windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &data)
-	data.StateAction = windows.WTD_STATEACTION_CLOSE
-	windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &data)
-	if err != nil {
-		return fmt.Errorf("wintun.dll 数字签名校验失败：%w", err)
-	}
-	_, err = windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
-	if err != nil {
-		return fmt.Errorf("无法加载 wintun.dll，请检查系统架构：%w", err)
-	}
 	return nil
 }
