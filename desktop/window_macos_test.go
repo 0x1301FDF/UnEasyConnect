@@ -22,6 +22,9 @@ func TestMacWindowLifecycle(t *testing.T) {
 	}
 	open := func() {
 		app.ClickTray("index:0", core.MouseButtonLeft)
+		if len(app.PopupMenu) != 0 {
+			t.Fatal("left click opened a menu")
+		}
 		app.Surface("title:UnEasyConnect").Find("text:全部日志")
 	}
 	closeWithCommandW := func(title string) {
@@ -48,4 +51,17 @@ func TestMacWindowLifecycle(t *testing.T) {
 	check(1)
 	app.Surface("title:UnEasyConnect").Close()
 	check(0)
+	app.ClickTray("index:0", core.MouseButtonRight)
+	check(0)
+	if items := app.PopupMenu; len(items) != 2 || items[0].Label != "显示主窗口" || items[1].Label != "退出" {
+		t.Fatalf("unexpected tray menu: %+v", items)
+	}
+	app.ChoosePopup("显示主窗口")
+	check(1)
+	app.Surface("title:UnEasyConnect").Find("text:全部日志")
+	app.ClickTray("index:0", core.MouseButtonRight)
+	app.ChoosePopup("退出")
+	if app.Quits != 1 {
+		t.Fatalf("quit requests = %d", app.Quits)
+	}
 }

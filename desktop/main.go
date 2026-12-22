@@ -162,6 +162,12 @@ func start(app *core.Scope, dir string) *controller {
 		Tooltip: "UnEasyConnect", Width: 24,
 		Icon: idle.png, Template: template,
 		OnClick: c.showOverview,
+		Menu: func() []desktop.MenuItem {
+			return []desktop.MenuItem{
+				{Label: "显示主窗口", OnSelect: c.showOverview},
+				{Label: "退出", OnSelect: app.RequestQuit},
+			}
+		},
 	}
 	// On Windows the tray surface tracks the taskbar theme independently
 	// of the app theme and rasterizes SVG at the shell's actual icon size.
