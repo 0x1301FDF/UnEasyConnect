@@ -132,16 +132,29 @@ func TestChallengeCancellationIsTerminal(t *testing.T) {
 }
 
 func TestCLIRegistersHIDWithoutPrompt(t *testing.T) {
+	testCLIEnrollment(t, false)
+}
+
+func TestEnrollmentRetryStopsOuterReconnect(t *testing.T) {
+	testCLIEnrollment(t, true)
+}
+
+func testCLIEnrollment(t *testing.T, rejectSession bool) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var submissions atomic.Int32
+	var submissions, passwords atomic.Int32
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/por/login_auth.csp":
 			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY></Auth>", key.N)
 		case "/por/login_psw.csp":
+			if passwords.Add(1) == 2 {
+				fmt.Fprint(w, "<Auth><Result>1</Result><TwfID>test-session-456</TwfID></Auth>")
+				return
+			}
 			fmt.Fprint(w, "<Auth><TwfID>s1</TwfID><NextAuth>4</NextAuth></Auth>")
 		case "/por/hardid.csp":
 			fmt.Fprint(w, "<Auth><Result>2</Result><TwfID>s2</TwfID></Auth>")
@@ -149,7 +162,18 @@ func TestCLIRegistersHIDWithoutPrompt(t *testing.T) {
 			fmt.Fprint(w, "<Auth><ErrorCode>20046</ErrorCode><TwfID>s3</TwfID></Auth>")
 		case "/por/submithid.csp":
 			submissions.Add(1)
-			fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+			if rejectSession {
+				fmt.Fprint(w, "<Auth><ErrorCode>1</ErrorCode><Result>9</Result><TwfID>test-session-123</TwfID></Auth>")
+			} else {
+				fmt.Fprint(w, "<Auth><ErrorCode>20200</ErrorCode></Auth>")
+			}
+		case "/por/conf.csp", "/por/rclist.csp":
+			if r.Header.Get("Cookie") == "TWFID=test-session-123" {
+				w.WriteHeader(http.StatusUnauthorized)
+			} else {
+				// An ordinary session would be retried for 503.
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
 		default:
 			t.Error("unexpected request", r.URL.Path)
 		}
@@ -162,12 +186,18 @@ func TestCLIRegistersHIDWithoutPrompt(t *testing.T) {
   password: secret
   easyconnect:
     hid: {id: "%s", mac: "02:00:00:00:00:01", hostname: demo}
-connection: {tls: {verify: false}}
+connection: {reconnect: true, tls: {verify: false}}
 network: {mode: socks, socks_listen: "127.0.0.1:0"}
 `, gateway.URL, strings.Repeat("A", 32)))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	err = Run(ctx, []string{"-config", path}, io.Discard)
+	if rejectSession {
+		if passwords.Load() != 2 || submissions.Load() != 1 || err == nil || !strings.Contains(err.Error(), "503") || retrySession(err) {
+			t.Fatalf("passwords=%d submissions=%d err=%v", passwords.Load(), submissions.Load(), err)
+		}
+		return
+	}
 	if submissions.Load() != 1 || err == nil || !strings.Contains(err.Error(), "等待管理员审批") {
 		t.Fatalf("submissions=%d err=%v", submissions.Load(), err)
 	}

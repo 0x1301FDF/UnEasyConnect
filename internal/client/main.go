@@ -261,9 +261,19 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		return errors.New("-target required in check mode")
 	}
 	fmt.Fprintln(out, "Password authentication succeeded; establishing VPN tunnel...")
-	tunnel, err := c.OpenTunnel(ctx)
-	if err != nil {
-		return err
+	var tunnel *easyconnect.Tunnel
+	var err error
+	if ec, ok := c.(*easyconnect.Client); ok && ec.HasEnrollmentSession() {
+		tunnel, err = ec.OpenEnrolledTunnel(ctx, cfg.Username, cfg.Password)
+		if err != nil {
+			// The ordinary reconnect loop must not replay enrollment startup.
+			return &stopReconnectError{err}
+		}
+	} else {
+		tunnel, err = c.OpenTunnel(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	defer tunnel.Close()
 	fmt.Fprintln(out, "VPN virtual IP:", tunnel.IP)

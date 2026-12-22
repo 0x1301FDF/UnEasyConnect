@@ -68,6 +68,7 @@ type Client struct {
 	http            *http.Client
 	tls             *tls.Config
 	session         string
+	enrolledAt      time.Time
 	timeout         time.Duration
 	intermediatesMu sync.RWMutex
 	intermediates   *x509.CertPool // Only intermediates from verified HTTPS chains.
@@ -101,6 +102,7 @@ func New(o Options) (*Client, error) {
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()
 	c.session = ""
+	c.enrolledAt = time.Time{}
 	c.passwordSession = ""
 	c.passwordCode = 0
 	c.cachedHID = nil
@@ -231,8 +233,13 @@ func (c *Client) updateAuthSession(fields map[string]string) error {
 
 // Login is intentionally single-attempt: MFA and incorrect credentials must
 // never cause unattended retries that could lock an account.
-func (c *Client) Login(ctx context.Context, username, password string) (err error) {
+func (c *Client) Login(ctx context.Context, username, password string) error {
+	return c.login(ctx, username, password, false)
+}
+
+func (c *Client) login(ctx context.Context, username, password string, verifyOnly bool) (err error) {
 	c.session = ""
+	c.enrolledAt = time.Time{}
 	c.passwordSession = ""
 	c.passwordCode = 0
 	defer func() {
@@ -253,7 +260,7 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	c.session = auth["TwfID"]
 	captcha := ""
 	if auth["RndImg"] == "1" {
-		if c.nonInteractive {
+		if c.nonInteractive || verifyOnly {
 			return errors.New("captcha authentication required; reconnect manually")
 		}
 		image, e := c.requestRaw(ctx, "GET", "/por/rand_code.csp?apiversion=1", nil)
@@ -292,11 +299,16 @@ func (c *Client) Login(ctx context.Context, username, password string) (err erro
 	if err := deviceAuthError(reply); err != nil {
 		return err
 	}
+	// An unattended retry must not continue on contradictory success and
+	// error fields, even if the gateway also supplied a session or next step.
+	if code := reply["ErrorCode"]; verifyOnly && code != "" && code != "1" {
+		return errors.New("VPN rejected username/password authentication")
+	}
 	if err := c.updateAuthSession(reply); err != nil {
 		return err
 	}
 	if hasNextAuth(reply) {
-		finalReply, err := c.additionalAuth(ctx, reply)
+		finalReply, err := c.additionalAuth(ctx, reply, verifyOnly)
 		if err != nil {
 			return err
 		}

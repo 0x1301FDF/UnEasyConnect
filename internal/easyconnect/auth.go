@@ -89,10 +89,13 @@ func (c *Client) answer(ctx context.Context, ch Challenge) (string, error) {
 	return code, nil
 }
 
-func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (map[string]string, error) {
+func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, verifyOnly bool) (map[string]string, error) {
 	var hidSubmitted bool
 	for step := 0; step < 4; step++ {
 		next, service := fields["NextAuth"], fields["NextService"]
+		if verifyOnly && (step != 0 || (next != "" && next != "4" && next != "-1") || (service != "" && service != "auth/hid")) {
+			return nil, errors.New("EasyConnect 重新登录需要额外验证，请手动连接")
+		}
 		var body []byte
 		var stage hidStage
 		var err error
@@ -117,7 +120,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 			if hidSubmitted {
 				return nil, errors.New("EasyConnect 设备登记后网关仍要求硬件特征码认证")
 			}
-			body, stage, err = c.authenticateHID(ctx, !c.nonInteractive)
+			body, stage, err = c.authenticateHID(ctx, !verifyOnly && !c.nonInteractive)
 			hidSubmitted = stage == hidEnrollment
 		case next == "7" || service == "auth/token":
 			var code string
@@ -180,6 +183,9 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string) (
 		fields = parsed
 		if hasNextAuth(fields) {
 			continue
+		}
+		if stage == hidEnrollment && fields["Result"] == "9" {
+			c.enrolledAt = time.Now()
 		}
 		return fields, nil
 	}

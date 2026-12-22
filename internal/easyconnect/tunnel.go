@@ -2,10 +2,12 @@ package easyconnect
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -109,11 +111,15 @@ func (c *Client) token(ctx context.Context) ([48]byte, error) {
 		if n >= 4<<20 {
 			return token, errors.New("token response too large")
 		}
-		if i == 1 {
-			c.resources = body
-		}
 		if resp.StatusCode != 200 {
 			return token, fmt.Errorf("token: %w", &HTTPStatusError{Status: resp.StatusCode})
+		}
+		// Some gateways report an expired session in a 200 Auth envelope.
+		if expiredSessionReply(body) {
+			return token, errRejectedSession
+		}
+		if i == 1 {
+			c.resources = body
 		}
 	}
 	copy(token[:31], sid[:31])
@@ -239,6 +245,51 @@ func readIPv4(r io.Reader) ([]byte, error) {
 	copy(p, h)
 	_, err := io.ReadFull(r, p[20:])
 	return p, err
+}
+
+var errRejectedSession = errors.New("EasyConnect 网关会话已超时")
+
+func expiredSessionReply(body []byte) bool {
+	if !bytes.Contains(body, []byte("20014")) {
+		return false
+	}
+	var reply struct {
+		XMLName xml.Name `xml:"Auth"`
+		Codes   []string `xml:"ErrorCode"`
+	}
+	return xml.Unmarshal(body, &reply) == nil && len(reply.Codes) == 1 && reply.Codes[0] == "20014"
+}
+
+func (c *Client) HasEnrollmentSession() bool {
+	return !c.enrolledAt.IsZero()
+}
+
+// OpenEnrolledTunnel uses the first successful tunnel directly. Only an explicit
+// rejection of the enrollment session permits one new password transaction.
+func (c *Client) OpenEnrolledTunnel(ctx context.Context, username, password string) (*Tunnel, error) {
+	if !c.HasEnrollmentSession() {
+		return nil, errors.New("no pending EasyConnect enrollment")
+	}
+	defer func() { c.enrolledAt = time.Time{} }()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Until(c.enrolledAt.Add(2 * time.Second))):
+	}
+	tunnel, err := c.OpenTunnel(ctx)
+	if err == nil || ctx.Err() != nil {
+		return tunnel, err
+	}
+	var status *HTTPStatusError
+	if !errors.Is(err, errRejectedSession) && !(errors.As(err, &status) && status.Status == http.StatusUnauthorized) {
+		return nil, err
+	}
+	c.http.CloseIdleConnections()
+	c.resources = nil
+	if err := c.login(ctx, username, password, true); err != nil {
+		return nil, fmt.Errorf("EasyConnect 设备登记后重新登录失败：%w", err)
+	}
+	return c.OpenTunnel(ctx)
 }
 
 func (c *Client) OpenTunnel(ctx context.Context) (t *Tunnel, err error) {

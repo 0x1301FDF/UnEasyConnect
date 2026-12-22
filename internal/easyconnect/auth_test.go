@@ -58,7 +58,7 @@ func TestAdditionalAuth(t *testing.T) {
 			if kind == "totp" {
 				next = "7"
 			}
-			if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": next}); e != nil {
+			if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": next}, false); e != nil {
 				t.Fatal(e)
 			}
 			if calls != 1 || c.session != "authenticated" {
@@ -69,7 +69,7 @@ func TestAdditionalAuth(t *testing.T) {
 }
 func TestUnknownAuthentication(t *testing.T) {
 	c := &Client{}
-	_, e := c.additionalAuth(context.Background(), map[string]string{"NextAuth": "99"})
+	_, e := c.additionalAuth(context.Background(), map[string]string{"NextAuth": "99"}, false)
 	if e == nil || !strings.Contains(e.Error(), "unsupported") {
 		t.Fatal(e)
 	}
@@ -164,7 +164,7 @@ func TestCertificateAuthentication(t *testing.T) {
 	}
 	defer c.Close()
 	c.session = "initial"
-	if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "0"}); e != nil {
+	if _, e = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "0"}, false); e != nil {
 		t.Fatal(e)
 	}
 	if c.session != "authenticated" {
@@ -223,7 +223,7 @@ func TestNonInteractiveDoesNotSendSMS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_, err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"})
+	_, err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"}, false)
 	if err == nil || !strings.Contains(err.Error(), "SMS authentication required") {
 		t.Fatalf("should stop before contacting SMS endpoint: %v", err)
 	}
