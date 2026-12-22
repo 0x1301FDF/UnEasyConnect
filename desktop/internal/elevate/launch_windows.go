@@ -82,7 +82,7 @@ type executeInfo struct {
 	Process                           windows.Handle
 }
 
-func authorize(exe, path, pid string, launched chan<- uint32) error {
+func authorize(_ context.Context, exe, path, pid string, launched chan<- uint32) error {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err

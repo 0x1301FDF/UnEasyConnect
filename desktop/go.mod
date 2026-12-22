@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/ebitengine/purego v0.11.3
 	github.com/nsgo-dev/nsgo v0.7.0
 	github.com/xtaci/smux v1.5.63
 	golang.org/x/sys v0.51.0
@@ -16,7 +17,6 @@ require (
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/emmansun/gmsm v0.29.2 // indirect
 	github.com/gdamore/encoding v1.0.1 // indirect
 	github.com/gdamore/tcell/v3 v3.6.0 // indirect

@@ -50,7 +50,7 @@ func launch(ctx context.Context) (net.Conn, error) {
 	return launchWith(ctx, authorize)
 }
 
-func launchWith(ctx context.Context, authorize func(string, string, string, chan<- uint32) error) (net.Conn, error) {
+func launchWith(ctx context.Context, authorize func(context.Context, string, string, string, chan<- uint32) error) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func launchWith(ctx context.Context, authorize func(string, string, string, chan
 	failed := make(chan error, 1)
 	launched := make(chan uint32, 1)
 	go func() {
-		err := authorize(exe, l.Addr().String(), strconv.Itoa(os.Getpid()), launched)
+		err := authorize(ctx, exe, l.Addr().String(), strconv.Itoa(os.Getpid()), launched)
 		close(launched)
 		if err == nil {
 			err = errors.New("临时网络进程已退出")

@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestUnixPeer(t *testing.T) {
@@ -54,7 +56,7 @@ func TestTemporaryTUNIntegration(t *testing.T) {
 	}
 	for _, crash := range []bool{false, true} {
 		pool := Pool{launch: func(ctx context.Context) (net.Conn, error) {
-			return launchWith(ctx, func(_, path, pid string, _ chan<- uint32) error {
+			return launchWith(ctx, func(_ context.Context, _, path, pid string, _ chan<- uint32) error {
 				cmd := exec.Command("sudo", "-n", "--", exe, helperFlag, path, pid)
 				cmd.Stderr = os.Stderr
 				return cmd.Run()
@@ -136,8 +138,8 @@ func TestDesktopAuthorization(t *testing.T) {
 		t.Fatal("run as a standard user with UEC_DIALOG_EXPECT=cancel or approve")
 	}
 	exit := make(chan error, 1)
-	conn, err := launchWith(t.Context(), func(_, path, pid string, launched chan<- uint32) error {
-		err := authorize(exe, path, pid, launched)
+	conn, err := launchWith(t.Context(), func(ctx context.Context, _, path, pid string, launched chan<- uint32) error {
+		err := authorize(ctx, exe, path, pid, launched)
 		exit <- err
 		return err
 	})
@@ -148,7 +150,19 @@ func TestDesktopAuthorization(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	pid, uid, peerErr := credentials(conn)
 	conn.Close()
+	if peerErr != nil || pid <= 0 || uid != 0 {
+		t.Fatalf("unexpected peer: pid=%d uid=%d err=%v", pid, uid, peerErr)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for unix.Kill(pid, 0) != unix.ESRCH {
+		if time.Now().After(deadline) {
+			t.Fatalf("helper %d did not exit", pid)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("verified root helper %d exited", pid)
 	if want != "approve" {
 		t.Fatal("expected authorization to be canceled")
 	}

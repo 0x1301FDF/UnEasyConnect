@@ -1,6 +1,7 @@
 package elevate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +17,7 @@ func peerCredentials(fd int) (int, uint32, error) {
 	}
 	return int(cred.Pid), cred.Uid, nil
 }
-func authorize(exe, path, pid string, _ chan<- uint32) error {
+func authorize(_ context.Context, exe, path, pid string, _ chan<- uint32) error {
 	const tool = "/usr/bin/pkexec"
 	if _, err := os.Stat(tool); err != nil {
 		return errors.New("系统 TUN 需要 pkexec 和桌面 polkit 认证代理")

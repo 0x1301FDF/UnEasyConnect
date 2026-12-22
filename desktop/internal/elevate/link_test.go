@@ -220,12 +220,12 @@ func TestParentLoss(t *testing.T) {
 
 func TestAuthorizationFailure(t *testing.T) {
 	denied := errors.New("denied")
-	_, err := launchWith(t.Context(), func(string, string, string, chan<- uint32) error { return denied })
+	_, err := launchWith(t.Context(), func(context.Context, string, string, string, chan<- uint32) error { return denied })
 	if !errors.Is(err, denied) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	_, err = launchWith(ctx, func(string, string, string, chan<- uint32) error { cancel(); return nil })
+	_, err = launchWith(ctx, func(context.Context, string, string, string, chan<- uint32) error { cancel(); return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
