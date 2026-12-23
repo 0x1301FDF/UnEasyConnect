@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -46,8 +47,17 @@ type conntrackAuthJob struct {
 	meta      packetMeta
 }
 
+// A socket can send to two domain aliases that resolve to the same
+// destination. The node only sees the translated tuple in its data frames.
+type flowOrigin struct {
+	key   string
+	alias netip.Addr
+}
+
 type conntrack struct {
 	key          string
+	origin       flowOrigin
+	originalID   uint16
 	authID       uint64
 	connectToken string
 	appID        string
@@ -74,6 +84,7 @@ type conntrackMgr struct {
 	mu         sync.Mutex
 	nextAuthID uint64
 	byKey      map[string]*conntrack
+	byOrigin   map[flowOrigin]*conntrack
 	byID       map[uint64]*conntrack
 	lru        list.List
 	ttl        time.Duration
@@ -85,6 +96,7 @@ type conntrackMgr struct {
 func newConntrackMgr() *conntrackMgr {
 	return &conntrackMgr{
 		byKey:      make(map[string]*conntrack),
+		byOrigin:   make(map[flowOrigin]*conntrack),
 		byID:       make(map[uint64]*conntrack),
 		maxEntries: defaultConntrackMaxEntries,
 		now:        time.Now,
@@ -106,29 +118,62 @@ func (m *conntrackMgr) getByID(authID uint64) *conntrack {
 func (m *conntrackMgr) getByAuthResponseIP(ip authIP) *conntrack {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var matched *conntrack
 	for _, ct := range m.byKey {
 		meta := ct.authMeta
-		if authIPType(meta.atype) == ip.Atype && meta.srcPort == ip.SrcPort && meta.dstPort == ip.DestPort &&
+		if authIPType(meta.atype) == ip.Atype && (ip.Protocol == 0 || ip.Protocol == meta.proto) && meta.srcPort == ip.SrcPort && meta.dstPort == ip.DestPort &&
 			meta.srcIP.Equal(net.ParseIP(ip.SrcAddr)) && meta.dstIP.Equal(net.ParseIP(ip.DestAddr)) {
-			return ct
+			// Without a hash a reply can be ambiguous, e.g. two pending
+			// echo authorizations to the same server. Never guess the token.
+			if matched != nil {
+				return nil
+			}
+			matched = ct
 		}
 	}
-	return nil
+	return matched
 }
 
-func (m *conntrackMgr) getOrCreate(key, appID, nodeGroupID string) *conntrack {
+func (m *conntrackMgr) getOrCreate(meta packetMeta, appID, nodeGroupID string) *conntrack {
+	origin := flowOrigin{meta.key, meta.alias}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	m.removeExpiredLocked(now)
-	if ct := m.byKey[key]; ct != nil {
+	if ct := m.byOrigin[origin]; ct != nil {
+		if ct.appID != appID || ct.authMeta.domain != meta.domain {
+			return nil
+		}
 		ct.lastSeen = now
 		m.lru.MoveToBack(ct.lruElement)
 		return ct
 	}
 	m.nextAuthID++
+	originalID := meta.sourceID()
+	if m.byKey[meta.key] != nil {
+		// Preserve the port or echo identifier unless already in use on the
+		// wire. Both indices expire together on eviction and line changes.
+		for i := uint64(0); i < 16384; i++ {
+			id := 49152 + uint16((m.nextAuthID+i)%16384)
+			if meta.echo {
+				meta.echoID = id
+			} else {
+				meta.srcPort = id
+			}
+			meta.key = connTrackKey(meta)
+			if m.byKey[meta.key] == nil {
+				break
+			}
+		}
+		if m.byKey[meta.key] != nil {
+			return nil
+		}
+	}
 	ct := &conntrack{
-		key:         key,
+		authMeta:    meta,
+		key:         meta.key,
+		origin:      origin,
+		originalID:  originalID,
 		authID:      m.nextAuthID,
 		appID:       appID,
 		nodeGroupID: nodeGroupID,
@@ -145,7 +190,8 @@ func (m *conntrackMgr) getOrCreate(key, appID, nodeGroupID string) *conntrack {
 		m.removeOldestLocked()
 	}
 	ct.lruElement = m.lru.PushBack(ct)
-	m.byKey[key] = ct
+	m.byKey[ct.key] = ct
+	m.byOrigin[origin] = ct
 	m.byID[ct.authID] = ct
 	return ct
 }
@@ -165,7 +211,9 @@ func (m *conntrackMgr) observePacket(key string, packet []byte, incoming bool) b
 		ct.expiresAt = now.Add(defaultConntrackTTL)
 		return true
 	}
-	ct.authMeta.proto = int(ipPacket.Protocol())
+	if incoming && (ct.authMeta.alias.IsValid() || ct.originalID != ct.authMeta.sourceID()) {
+		rewriteFlow(ipPacket, ct.authMeta.alias, true, ct.originalID)
+	}
 	switch ipPacket.Protocol() {
 	case zctcpip.TCP:
 		tcpPacket := zctcpip.TCPPacket(ipPacket.Payload())
@@ -284,6 +332,7 @@ func (m *conntrackMgr) completeAuth(authID uint64, token string, err error) (*co
 	}
 	packets := ct.pending
 	ct.pending = nil
+	ct.authDeadline = time.Time{}
 	if token != "" {
 		ct.connectToken = token
 	}
@@ -296,7 +345,7 @@ func (m *conntrackMgr) completeAuth(authID uint64, token string, err error) (*co
 	return ct, packets
 }
 
-func (m *conntrackMgr) cachePacket(ct *conntrack, meta packetMeta, packet []byte) (bool, error) {
+func (m *conntrackMgr) cachePacket(ct *conntrack, packet []byte) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.byKey[ct.key] != ct {
@@ -315,7 +364,6 @@ func (m *conntrackMgr) cachePacket(ct *conntrack, meta packetMeta, packet []byte
 	if len(ct.pending) >= defaultPendingPacketLimit {
 		return false, errPendingPacketCacheFull
 	}
-	ct.authMeta = meta
 	copyOfPacket := append([]byte(nil), packet...)
 	ct.pending = append(ct.pending, copyOfPacket)
 	return true, nil
@@ -452,6 +500,9 @@ func (m *conntrackMgr) removeLocked(ct *conntrack, err error) {
 }
 
 func (m *conntrackMgr) removeIndexesLocked(ct *conntrack) {
+	if m.byOrigin[ct.origin] == ct {
+		delete(m.byOrigin, ct.origin)
+	}
 	if m.byKey[ct.key] == ct {
 		delete(m.byKey, ct.key)
 	}

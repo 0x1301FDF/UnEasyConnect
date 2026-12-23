@@ -3,6 +3,8 @@ package atrust
 import (
 	"encoding/json"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -65,12 +67,13 @@ type ClientResource struct {
 }
 
 type resourceApp struct {
-	ID              string
-	NodeGroupID     string
-	AccessModel     string
-	EnableTCPPrefL3 bool
-	AddrPretend     any `json:"addrPretend"`
-	AddressList     []resourceAddress
+	ID                 string
+	NodeGroupID        string
+	AccessModel        string
+	EnableTCPPrefL3    bool
+	AddrPretend        any `json:"addrPretend"`
+	AddressList        []resourceAddress
+	ExcludeAddressList []resourceAddress
 }
 
 type resourceAddress struct {
@@ -99,6 +102,7 @@ func (c *Client) parseResource(resource []byte) error {
 	ipSetBuilder := netaddr.IPSetBuilder{}
 	c.ipResources = make([]client.IPResource, 0)
 	c.domainResources = make(client.DomainResources)
+	c.exclusions = make(map[string][]resourceAddress)
 	c.dnsResource = make(map[string][]net.IP)
 
 	for _, app := range clientResource.Data.AppList.Data.AppInfo {
@@ -106,6 +110,9 @@ func (c *Client) parseResource(resource []byte) error {
 			if appItem.AccessModel != "L3VPN" {
 				log.DebugPrintf("Ignore unsupported aTrust access model %q for app %s", appItem.AccessModel, appItem.ID)
 				continue
+			}
+			if len(appItem.ExcludeAddressList) > 0 {
+				c.exclusions[appItem.ID] = append(c.exclusions[appItem.ID], appItem.ExcludeAddressList...)
 			}
 			for _, address := range appItem.AddressList {
 				if address.Protocol == "tcp" || address.Protocol == "udp" || address.Protocol == "all" {
@@ -343,4 +350,46 @@ func normalizePolicyDomain(domain string) string {
 		return ""
 	}
 	return domain
+}
+
+// Exclusions belong to the selected application, including when a domain
+// is carried over an IP tunnel. Do not retry a denied target on another path.
+func (c *Client) excluded(app, host string, ip netip.Addr, protocol string, port int) bool {
+	for _, rule := range c.exclusions[app] {
+		if rule.Protocol != "" && rule.Protocol != "all" && rule.Protocol != protocol {
+			continue
+		}
+		if rule.Port != "" && rule.Port != "*" && protocol != "icmp" {
+			min, max, ranged := strings.Cut(rule.Port, "-")
+			if !ranged {
+				max = min
+			}
+			lo, e1 := strconv.Atoi(min)
+			hi, e2 := strconv.Atoi(max)
+			if e1 == nil && e2 == nil && (port < lo || port > hi) {
+				continue
+			}
+		}
+		name := normalizePolicyDomain(rule.Host)
+		if rule.Host == "*" || host != "" && (name == host || strings.HasPrefix(name, ".") && strings.HasSuffix(host, name)) {
+			return true
+		}
+		if !ip.IsValid() {
+			continue
+		}
+		if name == ip.String() || slices.Contains(rule.IP, ip.String()) {
+			return true
+		}
+		if r, err := netip.ParsePrefix(name); err == nil && r.Contains(ip) {
+			return true
+		}
+		if start, end, ok := strings.Cut(name, "-"); ok {
+			a, e1 := netip.ParseAddr(start)
+			b, e2 := netip.ParseAddr(end)
+			if e1 == nil && e2 == nil && !ip.Less(a) && !b.Less(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -92,6 +93,7 @@ type l3TunnelConn struct {
 	authWake           chan struct{}
 	writeFrameHook     func([]byte) error
 	dataStream         []byte
+	fragments          fragments
 }
 
 type authIP struct {
@@ -166,6 +168,10 @@ type trustEnv struct {
 }
 
 type packetMeta struct {
+	echo    bool
+	echoID  uint16
+	domain  string
+	alias   netip.Addr
 	atype   int
 	proto   int
 	srcIP   net.IP
@@ -266,6 +272,12 @@ func (c *l3TunnelConn) readLoop() {
 				log.DebugPrintf("l3-tunnel recv data packets=%d payloadLen=%d buffered=%d", len(packets), len(fr.payload), len(remaining))
 			}
 			for _, pkt := range packets {
+				if pkt[0]>>4 == 4 {
+					pkt = c.fragments.assemble(pkt)
+					if pkt == nil {
+						continue
+					}
+				}
 				c.refreshIncomingConntrack(pkt)
 				if !c.deliverIncoming(pkt) {
 					return
@@ -289,7 +301,7 @@ func (c *l3TunnelConn) readLoop() {
 
 func (c *l3TunnelConn) refreshIncomingConntrack(packet []byte) {
 	ipPacket := zctcpip.IPv4Packet(packet)
-	if !ipPacket.Valid() {
+	if !validTransportPacket(ipPacket) {
 		return
 	}
 	meta, err := buildPacketMeta(ipPacket)
@@ -418,7 +430,16 @@ func (c *l3TunnelConn) ReadPacket() ([]byte, error) {
 }
 
 func (c *l3TunnelConn) WritePacket(meta packetMeta, appID, nodeGroupID string, pkt []byte) error {
-	ct := c.conntrackMgr.getOrCreate(meta.key, appID, nodeGroupID)
+	ct := c.conntrackMgr.getOrCreate(meta, appID, nodeGroupID)
+	if ct == nil {
+		// Never use a token belonging to another application.
+		return nil
+	}
+	if meta.sourceID() != ct.authMeta.sourceID() {
+		meta = ct.authMeta
+		pkt = bytes.Clone(pkt)
+		rewriteFlow(pkt, netip.Addr{}, false, meta.sourceID())
+	}
 	c.conntrackMgr.observePacket(meta.key, pkt, false)
 	ct.sendMu.Lock()
 	defer ct.sendMu.Unlock()
@@ -431,7 +452,7 @@ func (c *l3TunnelConn) WritePacket(meta packetMeta, appID, nodeGroupID string, p
 		return c.writeAuthenticatedPacket(ct, meta, appID, nodeGroupID, token, pkt)
 	}
 
-	_, err := c.conntrackMgr.cachePacket(ct, meta, pkt)
+	_, err := c.conntrackMgr.cachePacket(ct, pkt)
 	if errors.Is(err, errPendingPacketCacheFull) {
 		log.DebugPrintf("l3-tunnel pending packet cache full for %s; dropping packet", ct.key)
 		return nil
@@ -648,6 +669,7 @@ func buildAuthRequest(info clientInfo, signKey []byte, meta packetMeta, ct *conn
 	env := defaultEnv(info)
 
 	req := authRequestIP{
+		Domain:        meta.domain,
 		Sid:           sid,
 		AppID:         ct.appID,
 		URL:           url,
@@ -1104,5 +1126,17 @@ func firstNonEmpty(values ...string) string {
 }
 
 func connTrackKey(meta packetMeta) string {
+	if meta.echo {
+		return fmt.Sprintf("echo:%s-%s:%d", meta.srcIP, meta.dstIP, meta.echoID)
+	}
 	return fmt.Sprintf("%d:%d:%s:%d-%s:%d", meta.atype, meta.proto, meta.srcIP.String(), meta.srcPort, meta.dstIP.String(), meta.dstPort)
+}
+
+// Echo uses its identifier for demultiplexing, while the authorization
+// request must retain zero for both transport ports.
+func (m packetMeta) sourceID() uint16 {
+	if m.echo {
+		return m.echoID
+	}
+	return m.srcPort
 }

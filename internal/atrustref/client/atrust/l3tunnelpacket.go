@@ -1,10 +1,12 @@
 package atrust
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 
 	"uneasyconnect/internal/atrustref/client"
@@ -34,6 +36,9 @@ func (c *L3Conn) processIPV4(packet zctcpip.IPv4Packet) error {
 
 	resource, ok := matchL3IPResource(t.resourceIndex, packet.DestinationIP(), protocol, port)
 	if ok {
+		if t.client != nil && t.client.excluded(resource.AppID, "", netip.AddrFrom4([4]byte(packet[16:20])), protocol, port) {
+			return nil
+		}
 		return c.writePacket(packet, resource.AppID, resource.NodeGroupID)
 	}
 
@@ -51,12 +56,17 @@ func matchL3IPResource(index *ipresource.Index, destination net.IP, protocol str
 }
 
 func (c *L3Conn) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID string) error {
+	return c.writeDomainPacket(packet, appID, nodeGroupID, "", netip.Addr{})
+}
+
+func (c *L3Conn) writeDomainPacket(packet zctcpip.IPv4Packet, appID, nodeGroupID, domain string, alias netip.Addr) error {
 	t := c.l3Tunnel
 	meta, err := buildPacketMeta(packet)
 	if err != nil {
 		return err
 	}
 	meta.key = connTrackKey(meta)
+	meta.domain, meta.alias = domain, alias
 
 	// Only drop packets while recovery continues in the background. A
 	// closed handle or an explicit rejection still terminates the wait.
@@ -115,14 +125,19 @@ func isAuthTimeoutErr(err error) bool {
 
 func buildPacketMeta(packet zctcpip.IPv4Packet) (packetMeta, error) {
 	if packet.Protocol() == zctcpip.ICMP {
-		return packetMeta{
+		meta := packetMeta{
 			atype:   4,
 			proto:   int(packet.Protocol()),
 			srcIP:   packet.SourceIP(),
 			dstIP:   packet.DestinationIP(),
 			srcPort: 0,
 			dstPort: 0,
-		}, nil
+		}
+		if data := packet.Payload(); len(data) >= 8 && (data[0] == zctcpip.ICMPTypePingRequest || data[0] == zctcpip.ICMPTypePingResponse) {
+			meta.echo = true
+			meta.echoID = binary.BigEndian.Uint16(data[4:])
+		}
+		return meta, nil
 	}
 
 	var srcPort, dstPort uint16
@@ -207,4 +222,64 @@ func logPacket(direction string, packet []byte) {
 		log.DebugPrintf("l3-tunnel %s ipver %d len=%d", direction, version, len(packet))
 	}
 	log.DebugDumpHex(packet)
+}
+
+// Never interpret a fragment offset or truncated header as an authorized port.
+func validTransportPacket(p zctcpip.IPv4Packet) bool {
+	if !p.Valid() || p[0]>>4 != 4 || p.HeaderLen() < 20 || int(p.TotalLen()) != len(p) || binary.BigEndian.Uint16(p[6:])&0x3fff != 0 {
+		return false
+	}
+	data := p.Payload()
+	switch p.Protocol() {
+	case zctcpip.TCP:
+		if len(data) < 20 {
+			return false
+		}
+		size := int(data[12]>>4) * 4
+		return size >= 20 && size <= len(data)
+	case zctcpip.UDP:
+		return len(data) >= 8 && int(binary.BigEndian.Uint16(data[4:])) == len(data)
+	case zctcpip.ICMP:
+		return len(data) >= 8
+	}
+	return false
+}
+
+func rewriteFlow(p zctcpip.IPv4Packet, ip netip.Addr, incoming bool, id uint16) {
+	data := p.Payload()
+	switch {
+	case p.Protocol() == zctcpip.ICMP:
+		binary.BigEndian.PutUint16(data[4:], id)
+		zctcpip.ICMPPacket(data).ResetChecksum()
+	case incoming:
+		binary.BigEndian.PutUint16(data[2:], id)
+	default:
+		binary.BigEndian.PutUint16(data, id)
+	}
+	rewriteIP(p, ip, incoming)
+}
+
+// L3 packets must carry the actual destination on the wire. Restore the
+// virtual source from this flow's conntrack on the way back to the OS.
+func rewriteIP(p zctcpip.IPv4Packet, ip netip.Addr, incoming bool) {
+	if ip.Is4() {
+		if incoming {
+			p.SetSourceIP(ip.AsSlice())
+		} else {
+			p.SetDestinationIP(ip.AsSlice())
+		}
+		p.ResetChecksum()
+	}
+	switch p.Protocol() {
+	case zctcpip.TCP:
+		zctcpip.TCPPacket(p.Payload()).ResetChecksum(p.PseudoSum())
+	case zctcpip.UDP:
+		u := zctcpip.UDPPacket(p.Payload())
+		if u.Checksum() != 0 {
+			u.ResetChecksum(p.PseudoSum())
+			if u.Checksum() == 0 {
+				u.SetChecksum([2]byte{255, 255})
+			}
+		}
+	}
 }

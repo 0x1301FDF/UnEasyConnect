@@ -71,6 +71,7 @@ type Client struct {
 	ipResources     []client.IPResource
 	resourceIndex   *ipresource.Index
 	domainResources client.DomainResources
+	exclusions      map[string][]resourceAddress
 	ipSet           *netaddr.IPSet
 	dnsResource     map[string][]net.IP
 	dnsServer       string

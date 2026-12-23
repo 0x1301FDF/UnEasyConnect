@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,49 @@ import (
 	"uneasyconnect/internal/atrustref/internal/ipresource"
 	"uneasyconnect/internal/atrustref/internal/zctcpip"
 )
+
+func TestL3TCPAliasReplyAndExpiry(t *testing.T) {
+	m := newConntrackMgr()
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	c := &l3TunnelConn{conntrackMgr: m}
+	p := tunSYN(8443)
+	meta, err := buildPacketMeta(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.key = connTrackKey(meta)
+	direct := m.getOrCreate(meta, "direct", "g")
+	meta.alias = netip.MustParseAddr("198.18.1.5")
+	meta.domain = "app.test"
+	domain := m.getOrCreate(meta, "domain", "g")
+	if domain == nil || direct == nil || direct.key == domain.key {
+		t.Fatal("flow collision")
+	}
+	if m.getOrCreate(meta, "other", "g") != nil {
+		t.Fatal("reused another app's authorization")
+	}
+	reply := tunSYN(8443)
+	reply.SetSourceIP(meta.dstIP)
+	reply.SetDestinationIP(meta.srcIP)
+	binary.BigEndian.PutUint16(reply.Payload(), meta.dstPort)
+	reply.Payload()[13] = byte(zctcpip.TCPSyn | zctcpip.TCPAck)
+	reply.ResetChecksum()
+	rewriteFlow(reply, netip.Addr{}, true, domain.authMeta.srcPort)
+	c.refreshIncomingConntrack(reply)
+	if reply.SourceIP().String() != meta.alias.String() || binary.BigEndian.Uint16(reply.Payload()[2:]) != meta.srcPort ||
+		zctcpip.Checksum(0, reply[:20]) != [2]byte{} || zctcpip.Checksum(reply.PseudoSum(), reply.Payload()) != [2]byte{} {
+		t.Fatal("invalid restored TCP reply", reply)
+	}
+	now = now.Add(24 * time.Hour)
+	m.removeExpired()
+	if len(m.byKey) != 0 || len(m.byOrigin) != 0 || len(m.byID) != 0 {
+		t.Fatal("stale alias mapping after expiry")
+	}
+	if ct := m.getOrCreate(meta, "domain", "g"); ct == nil || ct.authMeta.srcPort != meta.srcPort {
+		t.Fatal("original source port not reusable")
+	}
+}
 
 func TestL3CloseInterruptsPendingWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
