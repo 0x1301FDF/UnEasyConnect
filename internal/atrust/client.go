@@ -317,7 +317,9 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	}
 	c.core = ref.NewClient(ref.ClientOptions{TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: snapshot.SID, DeviceID: c.device, Username: c.login.Username}})
 	start := time.Now()
-	_, err = c.core.SetupContext(ctx, ref.SetupOptions{ServerAddress: c.host, ServerPort: c.port, ClientData: data, ResourceData: resource})
+	_, err = c.core.SetupContext(ctx, ref.SetupOptions{ServerAddress: c.host, ServerPort: c.port, ClientData: data, ResourceData: resource,
+		OnL3ResourceMiss: func() { diagnostic.Printf(ctx, "atrust.l3 packet=drop reason=no_resource") },
+	})
 	diagnostic.Printf(ctx, "atrust.setup elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diagnostic.Result(err))
 	if err != nil {
 		return nil, err

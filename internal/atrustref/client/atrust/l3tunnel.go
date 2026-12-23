@@ -19,6 +19,7 @@ type L3Tunnel struct {
 	ip net.IP
 
 	resourceIndex *ipresource.Index
+	reportMiss    func()
 
 	conns             map[string]*l3TunnelConn
 	connsMu           sync.Mutex

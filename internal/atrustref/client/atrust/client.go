@@ -39,6 +39,7 @@ type ClientOptions struct {
 }
 
 type SetupOptions struct {
+	OnL3ResourceMiss         func()
 	ServerAddress            string
 	ServerPort               int
 	LoginMethod              auth.LoginMethod
@@ -377,6 +378,9 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 		return nil, fmt.Errorf("failed to create L3 tunnel: %v", err)
 	}
 	c.l3TunnelMu.Lock()
+	if options.OnL3ResourceMiss != nil {
+		l3Tunnel.reportMiss = sync.OnceFunc(options.OnL3ResourceMiss)
+	}
 	c.l3Tunnel = l3Tunnel
 	c.l3TunnelMu.Unlock()
 	if options.SaveClientData != nil {
