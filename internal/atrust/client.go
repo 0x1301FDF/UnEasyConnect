@@ -30,6 +30,7 @@ func (d *transport) TLSConfig() *tls.Config { return d.config }
 
 type Client struct {
 	opts    easyconnect.Options
+	sms     bool
 	domain  string
 	host    string
 	port    int
@@ -80,7 +81,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			if err := ctx.Err(); err != nil {
 				return authchallenge.CodeResponse{}, err
 			}
-			prompt := easyconnect.Challenge{Kind: string(ch.Kind), Required: ch.Required}
+			prompt := easyconnect.Challenge{Recipient: ch.Recipient, Kind: string(ch.Kind), Required: ch.Required}
 			for _, item := range ch.Choices {
 				prompt.Choices = append(prompt.Choices, displayLabel(item))
 			}
@@ -108,10 +109,14 @@ func displayLabel(s string) string {
 }
 
 func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (string, error) {
+	kind := "auth/psw"
+	if c.sms {
+		kind = "auth/smsCheckCode"
+	}
 	var domains, labels []string
 	seen := map[string]bool{}
 	for _, item := range infos {
-		if item.AuthType != "auth/psw" || seen[item.LoginDomain] {
+		if item.AuthType != kind || seen[item.LoginDomain] {
 			continue
 		}
 		seen[item.LoginDomain] = true
@@ -124,12 +129,12 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	}
 	switch len(domains) {
 	case 0:
-		return "", errors.New("网关未提供密码认证域")
+		return "", errors.New("网关未提供所选登录方式的认证域")
 	case 1:
 		return domains[0], nil
 	}
 	if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
-		return "", errors.New("多个密码认证域，请配置 vpn.atrust.auth_domain")
+		return "", errors.New("多个认证域，请配置 vpn.atrust.auth_domain")
 	}
 	answer, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "domain", Choices: labels, Required: 1})
 	if err != nil {
@@ -142,9 +147,14 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	return domains[index-1], nil
 }
 
+func (c *Client) UseSMSLogin() { c.sms = true }
+
 func (c *Client) Login(ctx context.Context, user, password string) error {
 	if c.session != nil {
 		return errors.New("aTrust client already used")
+	}
+	if c.sms && (c.opts.NonInteractive || c.opts.ChallengeHandler == nil) {
+		return errors.New("aTrust 手机号登录需要手动连接，请使用桌面版或交互式终端")
 	}
 	c.session = c.newSession(ctx)
 	domain := c.domain
@@ -162,7 +172,11 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if err != nil || len(b) != 16 {
 		return errors.New("invalid aTrust device ID")
 	}
-	result, err := c.session.Login(auth.PasswordLogin{Username: user, Password: password, Domain: domain}, auth.LoginOptions{
+	var method auth.LoginMethod = auth.PasswordLogin{Username: user, Password: password, Domain: domain}
+	if c.sms {
+		method = auth.SMSLogin{Phone: user, Domain: domain}
+	}
+	result, err := c.session.Login(method, auth.LoginOptions{
 		DeviceID:         c.device,
 		MACAddresses:     []string{net.HardwareAddr{2, b[0], b[1], b[2], b[3], b[4]}.String()},
 		TOTPSecret:       c.opts.TOTPSecret,

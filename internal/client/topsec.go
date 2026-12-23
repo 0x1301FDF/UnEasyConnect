@@ -22,7 +22,7 @@ func (c *topsecCLI) Login(ctx context.Context, user, password string) error {
 		// A background login must never enter the captcha or password-change UI.
 		err := c.Client.Login(ctx, user, password, c.caPEM)
 		var ae *topsec.AuthError
-		if errors.As(err, &ae) && (ae.Code == -40026 || ae.RequiresPasswordChange()) {
+		if errors.As(err, &ae) && (c.CaptchaPending() || ae.RequiresPasswordChange()) {
 			return &stopReconnectError{errors.New("TopSAP 需要验证密码、输入验证码或修改密码，请手动连接")}
 		}
 		if errors.Is(err, topsec.ErrLoginUnconfirmed) {
@@ -58,18 +58,23 @@ func (c *topsecCLI) loginWithPasswordChange(ctx context.Context, user, password 
 func (c *topsecCLI) loginOnce(ctx context.Context, user, password string) error {
 	err := c.Client.Login(ctx, user, password, c.caPEM)
 	var ae *topsec.AuthError
-	if !errors.As(err, &ae) || ae.Code != -40026 {
+	if !errors.As(err, &ae) || !c.CaptchaPending() {
 		return err
 	}
-	captcha, err := c.FetchCaptcha(ctx, c.caPEM)
-	if err != nil {
-		return err
+	for {
+		captcha, err := c.FetchCaptcha(ctx, c.caPEM)
+		if err != nil {
+			return err
+		}
+		answer, err := c.cfg.challenge(ctx, easyconnect.Challenge{Kind: "captcha", Image: captcha.Image})
+		if errors.Is(err, easyconnect.ErrRefreshCaptcha) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return c.LoginWithCaptcha(ctx, user, password, answer, c.caPEM)
 	}
-	answer, err := c.cfg.challenge(ctx, easyconnect.Challenge{Kind: "captcha", Image: captcha.Image})
-	if err != nil {
-		return err
-	}
-	return c.LoginWithCaptcha(ctx, user, password, answer, c.caPEM)
 }
 
 func (c *topsecCLI) Close() {

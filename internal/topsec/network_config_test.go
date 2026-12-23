@@ -17,3 +17,14 @@ func TestNetworkConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestAssignedDNSWithoutACL(t *testing.T) {
+	c := &Client{loginInfo: []byte(`{"net_param":{"vip_v4":"10.1.1.2","vip_mask":"255.255.255.0","dns1_v4":"10.1.1.1","tunnel_type":1}}`)}
+	if _, err := c.Resources(); err == nil {
+		t.Fatal("unsupported routes accepted")
+	}
+	ips, err := c.AssignedDNS()
+	if err != nil || len(ips) != 1 || ips[0].String() != "10.1.1.1" {
+		t.Fatal(ips, err)
+	}
+}

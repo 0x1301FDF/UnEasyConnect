@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func clickCaptcha(cx *core.Scope, data []byte, cfg image.Config, cancel func(), submit func(string)) core.Node {
+func clickCaptcha(cx *core.Scope, data []byte, cfg image.Config, cancel, refresh func(), submit func(string)) core.Node {
 	// Size the hit target to the image itself so there are no clickable margins.
 	scale := min(440/core.Points(cfg.Width), 320/core.Points(cfg.Height))
 	w, h := core.Points(cfg.Width)*scale, core.Points(cfg.Height)*scale
@@ -40,7 +40,7 @@ func clickCaptcha(cx *core.Scope, data []byte, cfg image.Config, cancel func(), 
 		text("请按图片提示依次点选，完成后点击「验证」。", "text-sm"),
 		box("items-center", board),
 		box("flex-row gap-2 justify-end",
-			button("撤销", false, empty, func() {
+			button("换一张", false, nil, refresh), button("撤销", false, empty, func() {
 				ps := points.GetUntracked()
 				if len(ps) > 0 {
 					points.Set(ps[:len(ps)-1])

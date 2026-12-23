@@ -57,3 +57,9 @@ func parseNetworkConfig(b []byte) (NetworkConfig, error) {
 	}
 	return result, nil
 }
+
+// AssignedDNS reads the authenticated network assignment independently of route ACLs.
+func (c *Client) AssignedDNS() ([]netip.Addr, error) {
+	cfg, err := parseNetworkConfig(c.loginInfo)
+	return cfg.DNS, err
+}

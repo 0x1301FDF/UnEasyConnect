@@ -12,7 +12,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 ## 命令行版
 
-选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。
+选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。aTrust 也可使用[手机号短信登录](CONFIGURATION.md#atrust)，无需填写密码。
 
 模板默认使用 TUN 模式。连接多个 VPN 时可重复指定 `-config`。
 
@@ -36,6 +36,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 账号密码 | 支持 | 支持，自动获取[密码认证域](CONFIGURATION.md#atrust)，多个时可选择 | 支持 NG 网关，需开启密码登录、关闭客户端检查 |
 | 输入图片中的字符 | 支持 | [未接入](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_username_password_randcode_auth.html) | 支持按需或始终显示验证码 |
 | 按顺序点选图片 | 协议未确认 | 支持，桌面版直接点选，命令行版输入坐标 | 协议未确认 |
+| 手机号短信直接登录 | 协议未确认 | 支持，需网关提供短信登录入口 | 协议未确认 |
 | 短信二次验证 | 支持 | 支持普通短信和自定义短信 | [未接入](https://xjzx.tjutcm.edu.cn/info/1037/1629.htm) |
 | 已绑定的 TOTP 动态口令 | 支持手动输入或自动生成 | 支持手动输入或自动生成 | 协议未确认，见下方说明 |
 | 首次绑定 TOTP | [未接入](https://nic.imust.edu.cn/info/1021/1667.htm)，请在官方入口绑定 | [未接入](https://download.sangfor.com.cn/860aa3df668a4f4ca1d5d44df5b67f7a.pdf#page=163)，请在浏览器绑定 | 协议未确认 |
@@ -45,23 +46,26 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 单独输入 RADIUS 二次口令 | 协议未确认 | 支持 | 协议未确认 |
 | 设备标识与登记 | 支持自动采集或手动填写 HID，可验证和登记 | 支持复用或指定设备 ID，可信设备超限时可选择旧设备解绑 | 支持自动生成并复用设备 ID，也可手动指定 |
 
+- **aTrust 手机号登录**时，桌面版选择「手机号短信」，命令行版设置 `vpn.atrust.login_method: sms`，用 `vpn.username` 填写手机号。每次连接需手动输入短信验证码，断线后请手动连接。
+- EasyConnect 和 aTrust 收到可识别的单个短信接收号码时，只显示尾号。两者均会在读取配置时检查 TOTP 密钥的 Base32 格式。
+- 三个协议均可手动刷新图片验证码。桌面版点击「换一张」，命令行版在输入验证码或坐标时输入 `/refresh`。
 - **aTrust** 默认按配置保存设备 ID。可信设备名额已满时，请核对设备信息后再确认解绑。取消会停止本次登录。详见[认证域与设备设置](CONFIGURATION.md#atrust)。
 - 天融信部分 [VPN 门户](https://vpn.zjxu.edu.cn/) 提供 Google 身份验证器绑定。尚未确认 TopSAP NG 客户端登录是否使用同一套 TOTP 流程。
 - EasyConnect 和 aTrust 已绑定 **TOTP** 的账号可留空 `vpn.totp_secret`，登录时输入当前口令。要自动生成，请填写绑定时获得的 Base32 密钥。
 - 命令行版需要**交互式终端**才能输入验证码或修改密码。网关确认改密成功后，桌面版和命令行版都会自动更新当前配置的 `vpn.password`。若保存失败，客户端会提示手动更新，并继续用新密码登录。
-- UnEasyConnect 目前只提供**账号密码**作为登录入口，无法仅凭证书登录、扫码登录或在客户端内重新绑定令牌。
+- UnEasyConnect 目前无法仅凭证书登录、扫码登录或在客户端内重新绑定令牌。
 
 ### 网关与隧道兼容性
 
 | 场景 | EasyConnect | aTrust | 天融信 TopSAP（实验性） |
 |---|---|---|---|
 | 自动获取 IPv4 路由 | 支持 | 支持 | 客户端仅解析 ACL 分流，最多 500 条规则，全隧道未接入 |
-| 使用网关下发的 DNS 服务器 | 支持 | 支持 | 支持，示例配置默认关闭 |
+| 使用网关下发的 DNS 服务器 | 支持 | 支持 | 支持，SOCKS5 和手动路由的 TUN 可单独获取 DNS，示例配置默认关闭 |
 | 使用网关下发的静态域名映射 | 支持 | 协议未确认 | 协议未确认 |
 | 国密 TLCP 连接 | 协议未确认 | 协议未确认 | 支持，按网关配置选择 TLS 或 TLCP |
 | 在线保活 | 支持 | 支持，定期刷新会话 | 支持，发送心跳包 |
 
-**TopSAP** 登录成功后，UnEasyConnect 还要求数据隧道使用 NG（`ngvone`）、SM4 加密且关闭压缩。
+**TopSAP** 按网关策略显示图形验证码。若网关版本、密码登录策略或登录前客户端检查不兼容，客户端会提示具体原因。登录成功后，UnEasyConnect 还要求数据隧道使用 NG（`ngvone`）、SM4 加密且关闭压缩。
 
 ### UnEasyConnect 客户端功能
 
@@ -70,9 +74,9 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 功能 | EasyConnect | aTrust | 天融信 TopSAP（实验性） |
 |---|---|---|---|
 | 系统 TUN / 本地 SOCKS5 | 均支持 | 均支持 | 均支持 |
-| 断线后自动重新登录并恢复连接 | 默认开启 | 默认开启 | 默认开启 |
+| 断线后自动重新登录并恢复连接 | 默认开启 | 密码登录默认开启，手机号登录需手动重连 | 默认开启 |
 
-- 桌面版和命令行版在 TUN、SOCKS5 模式下均默认自动重连。可在桌面版关闭「断线后自动重连」，或将 [`connection.reconnect`](CONFIGURATION.md#出站方式和重连) 设为 `false`。
+- 使用账号密码登录时，两端的 TUN 和 SOCKS5 模式均默认自动重连。可在桌面版关闭「断线后自动重连」，或将 [`connection.reconnect`](CONFIGURATION.md#出站方式和重连) 设为 `false`。
 - 重连时，EasyConnect 可验证已登记的设备，aTrust 会沿用本次选择的认证域。若网关要求手动输入验证码、处理设备绑定或修改密码，请手动重新连接。
 - 三个协议均支持直连、通过 SOCKS5 或 SSH 访问网关，以及手动设置路由、DNS 和[静态域名映射](CONFIGURATION.md#静态域名映射)。
 - 验证**网关证书**时，三个协议均支持自定义 CA 和 [SHA-256 指纹白名单](CONFIGURATION.md#网关证书)。启用白名单后仅核对指纹，添加前请向管理员确认。TopSAP 国密连接需同时核对签名和加密证书。

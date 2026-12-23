@@ -111,7 +111,8 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 			if !strings.Contains(string(body), "验证码已发送到您的手机") && !strings.Contains(string(body), "请输入验证码：") && !strings.Contains(string(body), "<USER_PHONE>") {
 				return nil, errors.New("unexpected SMS challenge response")
 			}
-			code, e := c.answer(ctx, Challenge{Kind: "sms"})
+			sms, _ := parseXML(body)
+			code, e := c.answer(ctx, Challenge{Kind: "sms", Recipient: MaskPhone(sms["USER_PHONE"])})
 			if e != nil {
 				return nil, e
 			}

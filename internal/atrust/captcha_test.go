@@ -61,15 +61,18 @@ func TestLoginClickCaptchaRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	images := [][]byte{captchaPNG(t, 120), captchaPNG(t, 160)}
+	fetches, posts := 0, 0
+	images := [][]byte{captchaPNG(t, 100), captchaPNG(t, 120), captchaPNG(t, 160)}
 	attempt := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"pubKey":"%x","pubKeyExp":"65537","authServerInfoList":[{"authType":"auth/psw","loginDomain":"test"}]}}`, key.N)
 		case "/passport/v1/public/checkCode":
-			w.Write(images[attempt])
+			w.Write(images[fetches])
+			fetches++
 		case "/passport/v1/auth/psw":
+			posts++
 			var body struct{ GraphCheckCode string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
@@ -105,7 +108,10 @@ func TestLoginClickCaptchaRetry(t *testing.T) {
 			return "", errors.New("unexpected captcha")
 		}
 		prompts++
-		return fmt.Sprintf("[[%d,20],[30,40]]", prompts-1), nil
+		if prompts == 1 {
+			return "", easyconnect.ErrRefreshCaptcha
+		}
+		return fmt.Sprintf("[[%d,20],[30,40]]", prompts-2), nil
 	}}, "test", "00112233445566778899aabbccddeeff")
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +120,7 @@ func TestLoginClickCaptchaRetry(t *testing.T) {
 	if err := c.Login(t.Context(), "demo", "password"); err != nil {
 		t.Fatal(err)
 	}
-	if prompts != 2 || c.login.SID != "verified" {
+	if prompts != 3 || posts != 3 || c.login.SID != "verified" {
 		t.Fatal("retry did not complete login")
 	}
 }

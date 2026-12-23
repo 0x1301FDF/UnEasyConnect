@@ -94,7 +94,7 @@ func Connect(ctx context.Context, path string, out io.Writer, observe func(bool)
 }
 
 func connect(ctx context.Context, cfg Config, path string, out io.Writer, observe func(bool)) error {
-	return superviseSessions(ctx, cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks"), out,
+	return superviseSessions(ctx, !cfg.ATrustSMS && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks"), out,
 		func(ctx context.Context, reconnecting bool, ready func()) error {
 			if reconnecting && cfg.session != nil {
 				cfg.session.beginRetry()
@@ -236,7 +236,12 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 			}
 		}
 		cfg.ATrustDeviceID = id
-		c, err = atrust.New(opts, cfg.ATrustDomain, id)
+		var ac *atrust.Client
+		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
+		if err == nil && cfg.ATrustSMS {
+			ac.UseSMSLogin()
+		}
+		c = ac
 	} else {
 		c, err = easyconnect.New(opts)
 	}
@@ -295,13 +300,13 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		cfg.ATrustDomain = ac.LoginDomain()
 	}
 	if *mode == "login" {
-		fmt.Fprintln(out, "Password authentication succeeded. No data tunnel has been established.")
+		fmt.Fprintln(out, "Authentication succeeded. No data tunnel has been established.")
 		return nil
 	}
 	if *mode == "check" && *target == "" {
 		return errors.New("-target required in check mode")
 	}
-	fmt.Fprintln(out, "Password authentication succeeded; establishing VPN tunnel...")
+	fmt.Fprintln(out, "Authentication succeeded; establishing VPN tunnel...")
 	var tunnel *easyconnect.Tunnel
 	var err error
 	if ec, ok := c.(*easyconnect.Client); ok && ec.HasEnrollmentSession() {
@@ -349,7 +354,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	}
 	// Resource discovery is best-effort here, as before: manual DNS and hosts
 	// remain usable when another protocol cannot supply automatic resources.
-	resources, _ := c.Resources()
+	resources, _ := networkResources(c, false)
 	var dnsIPs []netip.Addr
 	if *dns == "auto" {
 		dnsIPs = resources.DNS

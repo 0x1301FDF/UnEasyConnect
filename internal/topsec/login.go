@@ -22,6 +22,9 @@ var ErrLoginUnconfirmed = errors.New("TopSAP 登录结果未确认，请手动�
 // AuthError exposes a numeric status and fixed local guidance, never response text/cookies.
 type AuthError struct{ Code int }
 
+// CaptchaPending allows one interactive continuation, never a password retry.
+func (c *Client) CaptchaPending() bool { return c.captchaRequired && !c.attempted }
+
 func (e *AuthError) Error() string {
 	reason, ok := authErrorReasons[e.Code]
 	if !ok {
@@ -30,7 +33,7 @@ func (e *AuthError) Error() string {
 	message := fmt.Sprintf("TopSAP：%s（错误码 %d）；未自动重试", reason, e.Code)
 	switch e.Code {
 	case -40022, -40023, -40024, -40199:
-		message += "；请在交互式终端中设置新密码，成功后更新配置中的 vpn.password"
+		message += "；请在桌面版或交互式终端中设置新密码，成功后客户端会自动更新 vpn.password"
 	}
 	return message
 }
@@ -136,7 +139,7 @@ func (c *Client) login(ctx context.Context, user, password, answer string, caPEM
 		return err
 	}
 	if c.captchaRequired && answer == "" {
-		return &AuthError{Code: -40026}
+		return &AuthError{Code: -40016}
 	}
 	form := passwordForm(user, password)
 	if c.deviceCode == "" {
@@ -165,7 +168,7 @@ func (c *Client) login(ctx context.Context, user, password, answer string, caPEM
 		}
 		// Permit exactly one explicit continuation after a missing-captcha response.
 		// An answer-bearing request is terminal even if the server asks again.
-		if answer == "" && errors.As(err, &ae) && ae.Code == -40026 {
+		if answer == "" && errors.As(err, &ae) && (ae.Code == -40016 || (c.captchaAutomatic && ae.Code == -40026)) {
 			c.captchaRequired = true
 			c.attempted = false
 		}
@@ -187,11 +190,16 @@ func (c *Client) prepareAuth(ctx context.Context, caPEM []byte) error {
 	if err != nil {
 		return err
 	}
-	if p.Version != "ngvone" || p.Password != "on" || p.ClientCheck != "off" {
-		return errors.New("unsupported TopSAP password authentication policy")
+	switch {
+	case p.Version != "ngvone":
+		return errors.New("TopSAP 仅支持 NG 网关（ngvone）")
+	case p.Password != "on":
+		return errors.New("TopSAP 网关未开启账号密码登录")
+	case p.ClientCheck != "off":
+		return errors.New("TopSAP 网关要求登录前客户端检查，当前不支持，请使用官方客户端")
 	}
 	if p.Captcha != "auto" && p.Captcha != "off" && p.Captcha != "on" {
-		return errors.New("unsupported TopSAP captcha policy")
+		return errors.New("TopSAP 网关的图形验证码策略不受支持")
 	}
 	c.authHTTP = c.http
 	if p.AuthProtocol == "1" {
@@ -217,6 +225,7 @@ func (c *Client) prepareAuth(ctx context.Context, caPEM []byte) error {
 	c.dataProtocol = p.DataProtocol
 	c.caPEM = append([]byte(nil), caPEM...)
 	c.captchaRequired = p.Captcha == "on"
+	c.captchaAutomatic = p.Captcha == "auto"
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net"
@@ -16,9 +17,17 @@ import (
 )
 
 func TestCaptchaContinuation(t *testing.T) {
-	for _, policy := range []string{"on", "auto"} {
+	for _, policy := range []string{"on", "auto", "explicit", "off"} {
 		t.Run(policy, func(t *testing.T) {
 			posts, images := 0, 0
+			code := -40026
+			if policy == "on" {
+				code = -40016
+			}
+			if policy == "explicit" {
+				policy = "auto"
+				code = -40016
+			}
 			var img bytes.Buffer
 			png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 100, 30)))
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +46,7 @@ func TestCaptchaContinuation(t *testing.T) {
 					posts++
 					r.ParseForm()
 					if r.Form.Get("Gid") == "" {
-						w.Write([]byte(`{"Ret":-40026}`))
+						fmt.Fprintf(w, `{"Ret":%d}`, code)
 						return
 					}
 					if r.Form.Get("Gid") != "a+&B" || r.Form.Get("AUTH_CODE") != "" {
@@ -61,10 +70,19 @@ func TestCaptchaContinuation(t *testing.T) {
 			ctx := context.Background()
 			err = c.Login(ctx, "admin", "pass", nil)
 			var ae *AuthError
-			if !errors.As(err, &ae) || ae.Code != -40026 {
+			if !errors.As(err, &ae) || ae.Code != code {
 				t.Fatal(err)
 			}
 			want := 0
+			if policy == "off" {
+				if !errors.As(err, &ae) || ae.Code != -40026 || c.CaptchaPending() || posts != 1 || images != 0 {
+					t.Fatal("unexpected captcha continuation")
+				}
+				return
+			}
+			if !c.CaptchaPending() {
+				t.Fatal("missing captcha continuation")
+			}
 			if policy == "auto" {
 				want = 1
 			}

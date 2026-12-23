@@ -25,7 +25,7 @@ func TestChallengeWindow(t *testing.T) {
 		t.Skip("uses in-process controller")
 	}
 	for _, tc := range []struct{ kind, label, want string }{
-		{"captcha", "图形验证码", "Ab12"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
+		{"captcha", "图形验证码", "Ab12"}, {"captcha", "图形验证码", "refresh"}, {"click-captcha", "点选验证码", "refresh"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -41,13 +41,24 @@ func TestChallengeWindow(t *testing.T) {
 					if tc.kind == "device" {
 						ch.Required = 2
 					}
-					v, _ := c.PromptChallenge(ctx, "demo", ch)
+					if tc.kind == "sms" {
+						ch.Recipient = "****5678"
+					}
+					v, err := c.PromptChallenge(ctx, "demo", ch)
+					if err == easyconnect.ErrRefreshCaptcha {
+						v = "refresh"
+					}
 					answer <- v
 				}()
 			}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 			app.WaitUntil(time.Second, func() bool { return c.sessions["demo"].state == "等待验证" })
 			win := app.Surface("title:" + tc.label + " · demo")
-			if tc.want == "" {
+			if tc.kind == "sms" {
+				win.Find("text:短信接收号码 ****5678")
+			}
+			if tc.want == "refresh" {
+				win.Press("换一张")
+			} else if tc.want == "" {
 				win.Close()
 			} else if tc.kind == "domain" {
 				win.Press("id:option-2")
@@ -92,5 +103,12 @@ network: {mode: socks, socks_listen: '127.0.0.1:0'}
 	f, err := client.OpenProfile(path)
 	if err != nil || f.VPN.TOTPSecret != "JBSWY3DPEHPK3PXP" || f.VPN.ATrust == nil || f.VPN.ATrust.AuthDomain != "test" || f.VPN.ATrust.DeviceID != "00112233445566778899aabbccddeeff" {
 		t.Fatal("aTrust settings not saved", err)
+	}
+	w.Press("手机号短信")
+	w.Type("id:手机号", "13812345678")
+	w.Press("保存配置")
+	f, err = client.OpenProfile(path)
+	if err != nil || f.VPN.ATrust == nil || f.VPN.ATrust.LoginMethod != "sms" || f.VPN.Username != "13812345678" || f.VPN.Password != "" || f.VPN.ATrust.AuthDomain != "" {
+		t.Fatal("invalid phone profile", err)
 	}
 }

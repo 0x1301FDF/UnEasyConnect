@@ -63,9 +63,32 @@ func (c *controller) choices(title string, current *string, options ...string) c
 func (c *controller) gateway() ui.FormSection {
 	v := &c.file.VPN
 	form := section(c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
-		c.field("网关地址", &v.Server, "https://vpn.example.com", false),
-		c.field("用户名", &v.Username, "VPN 账号", false),
-		c.field("密码", &v.Password, "输入密码", true))
+		c.field("网关地址", &v.Server, "https://vpn.example.com", false))
+	if v.Protocol == "atrust" {
+		if v.ATrust == nil {
+			v.ATrust = &client.ATrustOptions{}
+		}
+		form.Children = append(form.Children, choiceRow("登录方式", func() string {
+			if v.ATrust.LoginMethod == "sms" {
+				return "sms"
+			}
+			return "password"
+		}, func(method string) {
+			if (method == "sms") != (v.ATrust.LoginMethod == "sms") {
+				v.Username = ""
+				v.Password = ""
+				v.ATrust.AuthDomain = ""
+				v.ATrust.LoginMethod = method
+				c.changed()
+				c.redraw()
+			}
+		}, c.locked, "password", "账号密码", "sms", "手机号短信"))
+	}
+	if v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
+		form.Children = append(form.Children, c.field("手机号", &v.Username, "短信接收号码", false))
+	} else {
+		form.Children = append(form.Children, c.field("用户名", &v.Username, "VPN 账号", false), c.field("密码", &v.Password, "输入密码", true))
+	}
 	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
 		form.Children = append(form.Children, c.field("TOTP 密钥", &v.TOTPSecret, "可选，Base32 密钥", true))
 	}
@@ -75,9 +98,7 @@ func (c *controller) gateway() ui.FormSection {
 			v.EasyConnect = &client.EasyConnectOptions{}
 		}
 	case "atrust":
-		if v.ATrust == nil {
-			v.ATrust = &client.ATrustOptions{}
-		}
+
 		form.Children = append(form.Children, c.field("认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择", false), c.field("设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用", false))
 	case "topsec":
 		if v.Topsec == nil {
@@ -234,6 +255,10 @@ func (c *controller) editor() ui.FormSection {
 		return c.outbound()
 	}
 	form := c.gateway()
+	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
+		form.Footer = "手机号登录需要手动输入短信验证码，断线后请手动连接。"
+		return form
+	}
 	form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{Label: "自动重连", TestID: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
 		OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }}})
 	return form

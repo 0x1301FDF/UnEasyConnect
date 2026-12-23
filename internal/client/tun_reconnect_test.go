@@ -110,3 +110,29 @@ func TestTUNCleanupOnSetupFailureAndCleanupFailureStopsReconnect(t *testing.T) {
 		}
 	}
 }
+
+type dnsOnlyClient struct{ reconnectClient }
+
+func (*dnsOnlyClient) Resources() (easyconnect.Resources, error) {
+	return easyconnect.Resources{}, errors.New("unsupported ACL")
+}
+func (*dnsOnlyClient) AssignedDNS() ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil
+}
+func TestDNSIndependentOfAutomaticRoutes(t *testing.T) {
+	c := new(dnsOnlyClient)
+	plan := func(routes string) (systemtun.Plan, error) {
+		return tunPlan(t.Context(), c, routes, "auto", "", "", "https://192.0.2.1")
+	}
+	p, err := plan("10.9.0.0/16")
+	if err != nil || len(p.DNS) != 1 || p.DNS[0].String() != "10.9.0.1" {
+		t.Fatal(p, err)
+	}
+	if _, err := plan("auto"); err == nil {
+		t.Fatal("automatic routes must still validate ACL")
+	}
+	r, err := networkResources(c, false)
+	if err != nil || !reflect.DeepEqual(r.DNS, p.DNS) {
+		t.Fatal("SOCKS DNS", r, err)
+	}
+}

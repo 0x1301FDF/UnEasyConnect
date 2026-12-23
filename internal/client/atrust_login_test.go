@@ -18,9 +18,9 @@ import (
 	"uneasyconnect/internal/easyconnect"
 )
 
-type atrustPrompt func(easyconnect.Challenge) (string, error)
+type challengePromptFunc func(easyconnect.Challenge) (string, error)
 
-func (p atrustPrompt) PromptChallenge(_ context.Context, _ string, ch easyconnect.Challenge) (string, error) {
+func (p challengePromptFunc) PromptChallenge(_ context.Context, _ string, ch easyconnect.Challenge) (string, error) {
 	return p(ch)
 }
 
@@ -64,7 +64,7 @@ func TestATrustInteractiveLogin(t *testing.T) {
 						t.Error("incorrect device")
 					}
 				case "/passport/v1/public/phoneNumber":
-					fmt.Fprint(w, `{"code":0,"data":{"phoneNumber":"123****"}}`)
+					fmt.Fprint(w, `{"code":0,"data":{"phoneNumber":"138****5678"}}`)
 					return
 				case "/passport/v1/auth/sms":
 					if r.Method == "GET" {
@@ -119,13 +119,16 @@ func TestATrustInteractiveLogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			prompts := 0
-			m := Manager{ChallengeUI: atrustPrompt(func(ch easyconnect.Challenge) (string, error) {
+			m := Manager{ChallengeUI: challengePromptFunc(func(ch easyconnect.Challenge) (string, error) {
 				prompts++
 				if prompts == 1 {
 					if ch.Kind != "domain" || len(ch.Choices) != 2 || ch.Choices[1] != "Office (b)" {
 						t.Fatal("domain choices")
 					}
 					return "2", nil
+				}
+				if (tc.name == "sms" || tc.name == "smsID") && ch.Recipient != "****5678" {
+					t.Fatal("missing masked recipient")
 				}
 				if ch.Kind != tc.kind {
 					t.Fatal("wrong challenge", ch.Kind)
@@ -254,5 +257,65 @@ func TestReconnectAuthFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestATrustPrimarySMS(t *testing.T) {
+	var sent, verified atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			fmt.Fprint(w, `{"code":0,"data":{"authServerInfoList":[{"authType":"auth/psw","loginDomain":"password"},{"authType":"auth/smsCheckCode","loginDomain":"mobile"}]}}`)
+			return
+		case "/passport/v1/public/sendSms", "/passport/v1/auth/smsCheckCode":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["phone"] != "13812345678@mobile" {
+				t.Error("wrong phone/domain")
+			}
+			if strings.HasSuffix(r.URL.Path, "sendSms") {
+				sent.Add(1)
+			} else {
+				if body["code"] != "012345" {
+					t.Error("incorrect SMS code")
+				}
+				verified.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "sid", Value: "verified", Path: "/"})
+				fmt.Fprint(w, `{"code":0,"data":{"ticket":"ticket"}}`)
+				return
+			}
+		case "/controller/v1/public/reportEnv", "/passport/v1/auth/authCheck":
+		case "/passport/v1/user/onlineInfo":
+			fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
+			return
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer srv.Close()
+	path := writeConfig(t, fmt.Sprintf("vpn: {protocol: atrust, server: '%s', username: '13812345678', atrust: {login_method: sms}}\nconnection: {tls: {verify: false}}\nnetwork: {mode: tun}\n", srv.URL))
+	cfg, err := loadCommandConfig(path, "login", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{ChallengeUI: challengePromptFunc(func(ch easyconnect.Challenge) (string, error) {
+		if ch.Kind != "sms" || ch.Recipient != "****5678" {
+			t.Fatal("invalid SMS challenge")
+		}
+		return "012345", nil
+	})}
+	cfg.session, err = m.acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.session.release()
+	if err = runConfigured(t.Context(), &cfg, path, io.Discard, false, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if err = runConfigured(t.Context(), &cfg, path, io.Discard, true, func() {}); err == nil || retrySession(err) {
+		t.Fatal("unexpected background login", err)
+	}
+	if sent.Load() != 1 || verified.Load() != 1 || cfg.ATrustDomain != "mobile" {
+		t.Fatal("unexpected SMS login flow")
 	}
 }

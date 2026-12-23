@@ -30,6 +30,7 @@ type Client struct {
 	tunnel                   *packetConn
 	attempted                bool
 	authEndpoint             *url.URL
+	captchaAutomatic         bool
 	captchaRequired          bool
 	captchaFetched           bool
 	closed                   bool

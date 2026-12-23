@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"gopkg.in/yaml.v3"
 	"io"
@@ -31,6 +32,7 @@ type Config struct {
 	SSH            SSHOptions
 	Reconnect      bool
 	Hosts          map[string][]netip.Addr
+	ATrustSMS      bool                        `json:"-" yaml:"-"`
 	ATrustDeviceID string                      `json:"atrust_device_id,omitempty" yaml:"atrust_device_id"`
 	TopsecDeviceID string                      `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
 	EasyConnectHID *easyconnect.DeviceIdentity `json:"-" yaml:"-"`
@@ -158,6 +160,20 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	if raw.VPN.ATrust != nil {
 		if c.Protocol != "atrust" {
 			return c, errors.New("vpn.atrust requires protocol atrust")
+		}
+		switch raw.VPN.ATrust.LoginMethod {
+		case "", "password":
+		case "sms":
+			c.ATrustSMS = true
+			if c.Password != "" {
+				return c, errors.New("aTrust 手机号登录请留空 vpn.password")
+			}
+			phone := strings.TrimPrefix(c.Username, "+")
+			if c.Username != "" && (len(phone) < 5 || len(phone) > 15 || strings.Trim(phone, "0123456789") != "") {
+				return c, errors.New("请在 vpn.username 填写手机号（数字，可带 + 前缀）")
+			}
+		default:
+			return c, errors.New("vpn.atrust.login_method must be password or sms")
 		}
 		c.ATrustDomain = raw.VPN.ATrust.AuthDomain
 		c.ATrustDeviceID = raw.VPN.ATrust.DeviceID
@@ -359,7 +375,21 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	default:
 		return c, errors.New("unknown debug command")
 	}
-	if c.Mode != "probe" && (c.Username == "" || c.Password == "") {
+	if c.TOTPSecret != "" {
+		secret := strings.ToUpper(c.TOTPSecret)
+		encoding := base32.StdEncoding
+		if !strings.Contains(secret, "=") {
+			encoding = encoding.WithPadding(base32.NoPadding)
+		}
+		decoded, err := encoding.DecodeString(secret)
+		if err != nil || len(decoded) == 0 || encoding.EncodeToString(decoded) != secret {
+			return c, errors.New("vpn.totp_secret 必须是有效的 Base32 密钥，请勿填写动态码或二维码链接")
+		}
+	}
+	if c.Mode != "probe" && c.ATrustSMS && c.Username == "" {
+		return c, errors.New("请在 vpn.username 填写手机号")
+	}
+	if c.Mode != "probe" && !c.ATrustSMS && (c.Username == "" || c.Password == "") {
 		return c, errors.New("vpn.username and vpn.password required")
 	}
 	if c.Mode == "socks" {
@@ -439,8 +469,9 @@ type TopsecOptions struct {
 }
 
 type ATrustOptions struct {
-	DeviceID   string `yaml:"device_id,omitempty"`
-	AuthDomain string `yaml:"auth_domain"`
+	LoginMethod string `yaml:"login_method,omitempty"`
+	DeviceID    string `yaml:"device_id,omitempty"`
+	AuthDomain  string `yaml:"auth_domain"`
 }
 
 type EasyConnectHIDOptions struct {

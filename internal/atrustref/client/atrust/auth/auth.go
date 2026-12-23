@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	mathrand "math/rand"
@@ -16,6 +17,7 @@ import (
 	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	"uneasyconnect/internal/easyconnect"
 )
 
 const (
@@ -218,7 +220,7 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 		return err
 	}
 
-	for attempt := 1; graphCheckCodeEnable == 1 && attempt <= maxAttempts; attempt++ {
+	for attempt := 1; graphCheckCodeEnable == 1 && attempt <= maxAttempts; {
 		if s.nonInteractive {
 			return fmt.Errorf("aTrust 需要点选验证码，请手动连接")
 		}
@@ -241,6 +243,9 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 			OutputPath: graphCodeFile,
 			Message:    "Please enter the graph check code JSON:",
 		})
+		if errors.Is(err, easyconnect.ErrRefreshCaptcha) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("complete aTrust captcha challenge: %w", err)
 		}
@@ -261,6 +266,7 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 		}
 
 		log.Printf("Captcha verification failed (attempt %d/%d), retrying with new captcha...", attempt, maxAttempts)
+		attempt++
 	}
 
 	if graphCheckCodeEnable != 0 {
@@ -339,7 +345,8 @@ func (s *Session) completeSMS(step authStep) (authStep, error) {
 		return authStep{}, fmt.Errorf("unknown SMS authentication mode")
 	}
 
-	if _, err := s.phoneNumber(step.AuthID); err != nil {
+	phones, err := s.phoneNumber(step.AuthID)
+	if err != nil {
 		log.Println("Could not query SMS phone number")
 	}
 	if err := s.authSms(step); err != nil {
@@ -352,7 +359,11 @@ func (s *Session) completeSMS(step authStep) (authStep, error) {
 		}
 	}
 
-	return s.smsCheckCode(step)
+	var recipient string
+	if len(phones) == 1 {
+		recipient = easyconnect.MaskPhone(phones[0])
+	}
+	return s.smsCheckCode(step, recipient)
 }
 
 func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, error) {

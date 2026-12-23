@@ -38,7 +38,7 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		if ch.Kind == "domain" {
-			return "", errors.New("多个密码认证域，请配置 vpn.atrust.auth_domain 或使用交互式终端")
+			return "", errors.New("多个认证域，请配置 vpn.atrust.auth_domain 或使用交互式终端")
 		}
 		return "", errors.New("additional authentication requires an interactive terminal")
 	}
@@ -58,7 +58,7 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 			return "", err
 		}
 		f.Close()
-		fmt.Fprintln(os.Stderr, "Open captcha image:", f.Name())
+		fmt.Fprintln(os.Stderr, "Open captcha image:", f.Name(), "（输入 /refresh 换一张）")
 	}
 	fd := int(os.Stdin.Fd())
 	state, err := term.GetState(fd)
@@ -69,12 +69,23 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	if ch.Kind == "domain" || ch.Kind == "device" {
 		return promptSelection(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
 	}
+	if ch.Recipient != "" {
+		fmt.Fprintln(os.Stderr, "短信接收号码", ch.Recipient)
+	}
 	if ch.Kind == "click-captcha" {
 		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
 	} else {
 		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
 	}
-	return prompt.read(ctx, fd)
+	answer, err = prompt.read(ctx, fd)
+	return terminalAnswer(ch.Kind, answer, err)
+}
+
+func terminalAnswer(kind, answer string, err error) (string, error) {
+	if err == nil && (kind == "captcha" || kind == "click-captcha") && strings.TrimSpace(answer) == "/refresh" {
+		return "", easyconnect.ErrRefreshCaptcha
+	}
+	return answer, err
 }
 
 // All protocols share stdin. If cancellation interrupts a blocking read,
@@ -131,7 +142,7 @@ func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (strin
 		return "", errors.New("无效的选项数量")
 	}
 	if ch.Kind == "domain" {
-		fmt.Fprintln(out, "请选择密码认证域")
+		fmt.Fprintln(out, "请选择认证域")
 	} else {
 		fmt.Fprintf(out, "可信设备数量已达上限，请选择 %d 台旧设备解绑。\n", ch.Required)
 	}

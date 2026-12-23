@@ -29,9 +29,21 @@ func underlayIPs(ctx context.Context, raw string) ([]netip.Addr, error) {
 	}
 	return ips, nil
 }
+
+// SOCKS and manual routes need no gateway ACL. Keep automatic routes strict.
+func networkResources(c vpnClient, autoRoutes bool) (easyconnect.Resources, error) {
+	if !autoRoutes {
+		if provider, ok := c.(interface{ AssignedDNS() ([]netip.Addr, error) }); ok {
+			dns, err := provider.AssignedDNS()
+			return easyconnect.Resources{DNS: dns}, err
+		}
+	}
+	return c.Resources()
+}
+
 func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, underlay string) (systemtun.Plan, error) {
 	var p systemtun.Plan
-	resources, resourceErr := c.Resources()
+	resources, resourceErr := networkResources(c, routes == "auto")
 	if routes == "auto" {
 		if resourceErr != nil {
 			return p, resourceErr

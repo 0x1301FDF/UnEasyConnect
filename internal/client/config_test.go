@@ -219,6 +219,9 @@ func TestTOTPProfiles(t *testing.T) {
 		invalid bool
 	}{
 		{"atrust" + shared, false},
+		{"atrust\n  totp_secret: BAD!", true},
+		{"easyconnect\n  totp_secret: ABC", true},
+		{"easyconnect\n  easyconnect: {totp_secret: ABC}", true},
 		{"easyconnect" + shared, false},
 		{"easyconnect" + legacy, false},
 		{"easyconnect" + shared + legacy, false},
@@ -246,6 +249,21 @@ func TestTOTPProfiles(t *testing.T) {
 		b, err := os.ReadFile(path)
 		if err != nil || strings.Count(string(b), "totp_secret:") != 1 {
 			t.Fatal("expected one saved secret", err)
+		}
+	}
+}
+
+func TestATrustLoginMethodValidation(t *testing.T) {
+	for _, tc := range []struct {
+		method, user, password string
+		valid                  bool
+	}{
+		{"sms", "13812345678", "", true}, {"sms", "+8613812345678", "", true}, {"sms", "demo", "", false}, {"sms", "", "", false}, {"sms", "13812345678", "secret", false}, {"password", "demo", "", false}, {"other", "demo", "secret", false},
+	} {
+		data := "vpn: {protocol: atrust, server: 'https://vpn.example.com', username: '" + tc.user + "', password: '" + tc.password + "', atrust: {login_method: " + tc.method + "}}\nnetwork: {mode: tun}\n"
+		cfg, err := loadConfig(writeConfig(t, data))
+		if (err == nil) != tc.valid || (err == nil && !cfg.ATrustSMS) {
+			t.Errorf("method %s valid=%t err=%v", tc.method, tc.valid, err)
 		}
 	}
 }

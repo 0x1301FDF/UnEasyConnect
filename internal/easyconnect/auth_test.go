@@ -24,7 +24,7 @@ func TestAdditionalAuth(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/por/login_sms.csp":
-					w.Write([]byte("<USER_PHONE>hidden</USER_PHONE>"))
+					w.Write([]byte("<USER_PHONE>13812345678</USER_PHONE>"))
 				case "/por/login_sms1.csp", "/por/login_token.csp":
 					calls++
 					r.ParseForm()
@@ -44,7 +44,7 @@ func TestAdditionalAuth(t *testing.T) {
 			}))
 			defer s.Close()
 			c, e := New(Options{Server: s.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true, ChallengeHandler: func(_ context.Context, ch Challenge) (string, error) {
-				if ch.Kind != kind {
+				if ch.Kind != kind || (kind == "sms" && ch.Recipient != "****5678") {
 					t.Error("wrong challenge")
 				}
 				return "123456", nil
@@ -173,6 +173,7 @@ func TestCertificateAuthentication(t *testing.T) {
 }
 
 func TestCaptchaLogin(t *testing.T) {
+	images, submissions := 0, 0
 	key, e := rsa.GenerateKey(rand.Reader, 1024)
 	if e != nil {
 		t.Fatal(e)
@@ -186,9 +187,11 @@ func TestCaptchaLogin(t *testing.T) {
 			if r.Header.Get("Cookie") != "TWFID=initial" {
 				t.Error("missing captcha session")
 			}
-			w.Write([]byte("test-image"))
+			images++
+			fmt.Fprintf(w, "image-%d", images)
 		case "/por/login_psw.csp":
 			r.ParseForm()
+			submissions++
 			if r.Form.Get("svpn_rand_code") != "ABCD" {
 				t.Error("missing captcha answer")
 			}
@@ -200,7 +203,10 @@ func TestCaptchaLogin(t *testing.T) {
 	}))
 	defer s.Close()
 	c, e := New(Options{Server: s.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true, ChallengeHandler: func(_ context.Context, ch Challenge) (string, error) {
-		if ch.Kind != "captcha" || string(ch.Image) != "test-image" {
+		if string(ch.Image) == "image-1" {
+			return "", ErrRefreshCaptcha
+		}
+		if ch.Kind != "captcha" || string(ch.Image) != "image-2" {
 			t.Error("wrong challenge")
 		}
 		return "ABCD", nil
@@ -212,8 +218,8 @@ func TestCaptchaLogin(t *testing.T) {
 	if e = c.Login(context.Background(), "user", "password"); e != nil {
 		t.Fatal(e)
 	}
-	if !seen {
-		t.Fatal("password not submitted")
+	if !seen || images != 2 || submissions != 1 {
+		t.Fatal("unexpected password or captcha count")
 	}
 }
 

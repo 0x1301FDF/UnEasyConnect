@@ -35,11 +35,28 @@ func (e *HTTPStatusError) Error() string { return fmt.Sprintf("VPN HTTP status %
 type Dialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
+
+var ErrRefreshCaptcha = errors.New("refresh captcha")
+
+// MaskPhone returns only a validated suffix, never raw gateway text.
+func MaskPhone(phone string) string {
+	phone = strings.TrimSpace(phone)
+	if len(phone) < 5 || strings.Trim(phone, "0123456789+* -()") != "" {
+		return ""
+	}
+	suffix := phone[len(phone)-4:]
+	if strings.Trim(suffix, "0123456789") != "" {
+		return ""
+	}
+	return "****" + suffix
+}
+
 type Challenge struct {
-	Kind     string
-	Image    []byte
-	Choices  []string // Ordered labels. Return one-based indices separated by commas.
-	Required int
+	Recipient string
+	Kind      string
+	Image     []byte
+	Choices   []string // Ordered labels. Return one-based indices separated by commas.
+	Required  int
 }
 type ChallengeHandler func(context.Context, Challenge) (string, error)
 type Options struct {
@@ -268,13 +285,19 @@ func (c *Client) login(ctx context.Context, username, password string, verifyOnl
 		if c.nonInteractive || verifyOnly {
 			return errors.New("captcha authentication required; reconnect manually")
 		}
-		image, e := c.requestRaw(ctx, "GET", "/por/rand_code.csp?apiversion=1", nil)
-		if e != nil {
-			return e
-		}
-		captcha, e = c.answer(ctx, Challenge{Kind: "captcha", Image: image})
-		if e != nil {
-			return e
+		for {
+			image, e := c.requestRaw(ctx, "GET", "/por/rand_code.csp?apiversion=1", nil)
+			if e != nil {
+				return e
+			}
+			captcha, e = c.answer(ctx, Challenge{Kind: "captcha", Image: image})
+			if errors.Is(e, ErrRefreshCaptcha) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			break
 		}
 	}
 	modulus, ok := new(big.Int).SetString(auth["RSA_ENCRYPT_KEY"], 16)

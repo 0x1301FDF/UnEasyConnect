@@ -9,6 +9,7 @@ import (
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	"uneasyconnect/internal/easyconnect"
 )
 
 type SMSLogin struct {
@@ -26,6 +27,9 @@ func (m SMSLogin) LoginDomain() string {
 }
 
 func (m SMSLogin) login(s *Session, _ AuthInfo) error {
+	if s.nonInteractive {
+		return fmt.Errorf("aTrust 手机号登录需要交互式终端或桌面版")
+	}
 	if err := s.loginAuthSmsCheckCode(m.Phone, m.Domain, m.GraphCodeFile); err != nil {
 		return err
 	}
@@ -47,8 +51,9 @@ func (s *Session) loginAuthSmsCheckCode(phone, loginDomain, graphCodeFile string
 	}
 
 	challenge := authchallenge.CodeChallenge{
-		Kind:    authchallenge.CodeSMS,
-		Message: "Please enter the SMS verification code:",
+		Kind:      authchallenge.CodeSMS,
+		Recipient: easyconnect.MaskPhone(phone),
+		Message:   "Please enter the SMS verification code:",
 	}
 	response, err := s.challengeHandler.HandleCodeChallenge(challenge)
 	if err != nil {
@@ -147,6 +152,7 @@ func (s *Session) smsCheckCodeImpl(code, phone, loginDomain, graphCheckCode stri
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
+			authStepData
 			Ticket               string `json:"ticket"`
 			GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
 		} `json:"data"`
@@ -167,6 +173,7 @@ func (s *Session) smsCheckCodeImpl(code, phone, loginDomain, graphCheckCode stri
 		return 0, fmt.Errorf("SMS authentication succeeded without a ticket")
 	}
 	s.ticket = re.Data.Ticket
+	s.nextStep = authStepFromData(re.Data.authStepData)
 
 	return re.Data.GraphCheckCodeEnable, nil
 }

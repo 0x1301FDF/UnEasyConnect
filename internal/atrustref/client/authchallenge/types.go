@@ -15,6 +15,7 @@ const (
 )
 
 type CodeChallenge struct {
+	Recipient            string
 	Kind                 CodeKind
 	Choices              []string
 	Required             int

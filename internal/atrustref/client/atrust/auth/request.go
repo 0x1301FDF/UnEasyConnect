@@ -546,11 +546,12 @@ func (s *Session) authSms(step authStep) error {
 	return nil
 }
 
-func (s *Session) smsCheckCode(step authStep) (authStep, error) {
+func (s *Session) smsCheckCode(step authStep, recipient string) (authStep, error) {
 	log.Println("Perform POST /passport/v1/auth/sms")
 
 	challenge := authchallenge.CodeChallenge{
 		Kind:                 authchallenge.CodeSMS,
+		Recipient:            recipient,
 		Message:              "Please enter the SMS verification code:",
 		CanSkipSecondaryAuth: true,
 	}

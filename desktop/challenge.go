@@ -38,6 +38,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		}
 	}
 	result := make(chan string, 1)
+	var refreshing bool
 	c.app.Post(func() {
 		s := c.sessions[path]
 		if s == nil || ctx.Err() != nil || c.quitting {
@@ -62,7 +63,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			cx.Cleanup(func() {
 				stop()
 				if c.sessions[path] == s && s.state == "等待验证" {
-					if answer == "" {
+					if answer == "" && !refreshing {
 						c.log(path, "已取消"+label)
 						c.stop(path)
 					} else {
@@ -73,6 +74,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				result <- answer
 			})
 			cancel := func() { win.Close() }
+			refresh := func() { refreshing = true; win.Close() }
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
 			if selection {
 				return selectionForm(cx, ch, cancel, func(v string) {
@@ -83,7 +85,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				})
 			}
 			if ch.Kind == "click-captcha" {
-				return clickCaptcha(cx, ch.Image, cfg, cancel, func(value string) {
+				return clickCaptcha(cx, ch.Image, cfg, cancel, refresh, func(value string) {
 					if ctx.Err() == nil {
 						answer = value
 					}
@@ -105,8 +107,16 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			if ch.Kind == "captcha" {
 				body.Children = append(body.Children, core.Image{Class: "h-20 w-full", Source: core.ImageSource{Data: ch.Image}, ResizeMode: core.Contain})
 			}
+			if ch.Recipient != "" {
+				body.Children = append(body.Children, text("短信接收号码 "+ch.Recipient, "text-sm"))
+			}
 			body.Children = append(body.Children, ui.FormField{Title: label, Input: base.Input{TestID: label, AutoFocus: true, NoAutoCorrect: true, Masked: ch.Kind != "captcha", OnChange: input.Set, OnSubmit: func(v string) { input.Set(v); submit() }}})
-			body.Children = append(body.Children, box("flex-row justify-end gap-2", button("取消", false, nil, cancel), button("验证", true, func() bool { return strings.TrimSpace(input.Get()) == "" }, submit)))
+			actions := box("flex-row justify-end gap-2")
+			if ch.Kind == "captcha" {
+				actions.Children = append(actions.Children, button("换一张", false, nil, refresh))
+			}
+			actions.Children = append(actions.Children, button("取消", false, nil, cancel), button("验证", true, func() bool { return strings.TrimSpace(input.Get()) == "" }, submit))
+			body.Children = append(body.Children, actions)
 			return body
 		})
 	})
@@ -114,6 +124,9 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case answer := <-result:
+		if refreshing {
+			return "", easyconnect.ErrRefreshCaptcha
+		}
 		if answer == "" {
 			return "", context.Canceled
 		}
@@ -122,7 +135,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 }
 
 func selectionForm(cx *core.Scope, ch easyconnect.Challenge, cancel func(), submit func(string)) core.Node {
-	title, action := "请选择密码认证域", "继续登录"
+	title, action := "请选择认证域", "继续登录"
 	variant := ui.ButtonPrimary
 	if ch.Kind == "device" {
 		title = fmt.Sprintf("可信设备已达上限。请选择 %d 台旧设备，确认后将解除绑定。", ch.Required)
