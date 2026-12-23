@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -32,8 +33,10 @@ type tcpTunnelConn struct {
 	reuse   bool
 	raw     bool
 
-	closeWriteOnce sync.Once
-	closeWriteErr  error
+	writeClosed   bool
+	closeWriteErr error
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 const tcpTunnelHandshakeTimeout = 18 * time.Second
@@ -349,6 +352,9 @@ func (c *tcpTunnelConn) Write(b []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	if c.writeClosed {
+		return 0, net.ErrClosed
+	}
 	if len(b) == 0 {
 		return 0, nil
 	}
@@ -386,12 +392,29 @@ func (c *tcpTunnelConn) Write(b []byte) (int, error) {
 }
 
 func (c *tcpTunnelConn) Close() error {
-	writeErr := c.CloseWrite()
-	closeErr := c.tlsConn.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
+	c.closeOnce.Do(func() {
+		// A blocked Write or CloseWrite owns writeMu. Even tls.Conn.Close
+		// can wait for a concurrent TLS close_notify, so abort at the socket.
+		transport := c.tlsConn
+		if conn, ok := transport.(*tls.Conn); ok {
+			transport = conn.NetConn()
+		}
+		if !c.writeMu.TryLock() {
+			c.closeErr = transport.Close()
+			return
+		}
+		defer c.writeMu.Unlock()
+
+		// Preserve the normal close frame and TLS shutdown, but don't let
+		// either block a disconnect if the peer has stopped reading.
+		timer := time.AfterFunc(100*time.Millisecond, func() { transport.Close() })
+		defer timer.Stop()
+		c.closeErr = c.closeWriteLocked()
+		if err := c.tlsConn.Close(); c.closeErr == nil {
+			c.closeErr = err
+		}
+	})
+	return c.closeErr
 }
 
 func (c *tcpTunnelConn) CloseRead() error {
@@ -402,17 +425,21 @@ func (c *tcpTunnelConn) CloseRead() error {
 }
 
 func (c *tcpTunnelConn) CloseWrite() error {
-	c.closeWriteOnce.Do(func() {
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		if c.reuse {
-			c.closeWriteErr = writeTCPTunnelHandshakeMessage(c.tlsConn, []byte{0x01, 0x01, 0x00, 0x00})
-			return
-		}
-		if conn, ok := c.tlsConn.(interface{ CloseWrite() error }); ok {
-			c.closeWriteErr = conn.CloseWrite()
-		}
-	})
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.closeWriteLocked()
+}
+
+func (c *tcpTunnelConn) closeWriteLocked() error {
+	if c.writeClosed {
+		return c.closeWriteErr
+	}
+	c.writeClosed = true
+	if c.reuse {
+		c.closeWriteErr = writeTCPTunnelHandshakeMessage(c.tlsConn, []byte{0x01, 0x01, 0x00, 0x00})
+	} else if conn, ok := c.tlsConn.(interface{ CloseWrite() error }); ok {
+		c.closeWriteErr = conn.CloseWrite()
+	}
 	return c.closeWriteErr
 }
 
