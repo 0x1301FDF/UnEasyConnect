@@ -69,17 +69,18 @@ function gatewaySettings() {
   const easy = state.protocol === "EasyConnect";
   const atrust = state.protocol === "aTrust";
   const sms = atrust && state.login === "手机号短信";
+  const browser = atrust && ["CAS", "HTTPS OAuth2"].includes(state.login);
   const fields = [["网关地址", "https://vpn.example.com"]];
   if (sms) fields.push(["手机号", "138****5678"]);
-  else fields.push(["用户名", "demo"], ["密码", "••••••••"]);
+  else if (!browser) fields.push(["用户名", "demo"], ["密码", "••••••••"]);
   if (easy) fields.push(["TOTP 密钥", "Base32 或 otpauth://totp/ 链接"], ["客户端证书", "client.pem"], ["证书私钥", "client.key"]);
   else if (state.protocol === "aTrust") fields.push(["TOTP 密钥", "Base32 或 otpauth://totp/ 链接"], ["认证域", "留空自动获取"], ["设备 ID", "留空自动生成并复用"]);
   else fields.push(["设备 ID", "留空自动生成"]);
   if (state.verify === "开启") fields.push(["CA 证书路径", "ca.pem"]);
   return (
     choices("VPN 协议", "protocol", ["EasyConnect", "aTrust", "天融信 TopSAP"]) +
-    (atrust ? choices("登录方式", "login", ["账号密码", "手机号短信"]) : "") +
-    (sms ? "" : choices("断线自动重连", "reconnect", ["开启", "关闭"])) +
+    (atrust ? choices("登录方式", "login", ["账号密码", "手机号短信", "CAS", "HTTPS OAuth2"]) : "") +
+    (sms || browser ? "" : choices("断线自动重连", "reconnect", ["开启", "关闭"])) +
     choices("TLS 证书验证（YAML）", "verify", ["开启", "关闭"]) +
     examples(fields)
   );

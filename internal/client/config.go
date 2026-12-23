@@ -33,7 +33,7 @@ type Config struct {
 	SSH            SSHOptions
 	Reconnect      bool
 	Hosts          map[string][]netip.Addr
-	ATrustSMS      bool                        `json:"-" yaml:"-"`
+	ATrustMethod   string                      `json:"-" yaml:"-"`
 	ATrustDeviceID string                      `json:"atrust_device_id,omitempty" yaml:"atrust_device_id"`
 	TopsecDeviceID string                      `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
 	EasyConnectHID *easyconnect.DeviceIdentity `json:"-" yaml:"-"`
@@ -177,7 +177,7 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		switch raw.VPN.ATrust.LoginMethod {
 		case "", "password":
 		case "sms":
-			c.ATrustSMS = true
+			c.ATrustMethod = "sms"
 			if c.Password != "" {
 				return c, errors.New("aTrust 手机号登录请留空 vpn.password")
 			}
@@ -185,8 +185,13 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			if c.Username != "" && (len(phone) < 5 || len(phone) > 15 || strings.Trim(phone, "0123456789") != "") {
 				return c, errors.New("请在 vpn.username 填写手机号（数字，可带 + 前缀）")
 			}
+		case "cas", "https_oauth2":
+			c.ATrustMethod = raw.VPN.ATrust.LoginMethod
+			if c.Username != "" || c.Password != "" {
+				return c, errors.New("aTrust 浏览器登录请留空 vpn.username 和 vpn.password")
+			}
 		default:
-			return c, errors.New("vpn.atrust.login_method must be password or sms")
+			return c, errors.New("vpn.atrust.login_method must be password, sms, cas or https_oauth2")
 		}
 		c.ATrustDomain = raw.VPN.ATrust.AuthDomain
 		c.ATrustDeviceID = raw.VPN.ATrust.DeviceID
@@ -392,10 +397,10 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	default:
 		return c, errors.New("unknown debug command")
 	}
-	if c.Mode != "probe" && c.ATrustSMS && c.Username == "" {
+	if c.Mode != "probe" && c.ATrustMethod == "sms" && c.Username == "" {
 		return c, errors.New("请在 vpn.username 填写手机号")
 	}
-	if c.Mode != "probe" && !c.ATrustSMS && (c.Username == "" || c.Password == "") {
+	if c.Mode != "probe" && c.ATrustMethod == "" && (c.Username == "" || c.Password == "") {
 		return c, errors.New("vpn.username and vpn.password required")
 	}
 	if c.Mode == "socks" {
@@ -519,6 +524,10 @@ type ATrustOptions struct {
 	LoginMethod string `yaml:"login_method,omitempty"`
 	DeviceID    string `yaml:"device_id,omitempty"`
 	AuthDomain  string `yaml:"auth_domain"`
+}
+
+func (o *ATrustOptions) BrowserLogin() bool {
+	return o != nil && (o.LoginMethod == "cas" || o.LoginMethod == "https_oauth2")
 }
 
 type EasyConnectHIDOptions struct {

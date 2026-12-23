@@ -258,11 +258,11 @@ func TestATrustLoginMethodValidation(t *testing.T) {
 		method, user, password string
 		valid                  bool
 	}{
-		{"sms", "13812345678", "", true}, {"sms", "+8613812345678", "", true}, {"sms", "demo", "", false}, {"sms", "", "", false}, {"sms", "13812345678", "secret", false}, {"password", "demo", "", false}, {"other", "demo", "secret", false},
+		{"cas", "", "", true}, {"https_oauth2", "", "", true}, {"cas", "demo", "password", false}, {"https_oauth2", "", "secret", false}, {"sms", "13812345678", "", true}, {"sms", "+8613812345678", "", true}, {"sms", "demo", "", false}, {"sms", "", "", false}, {"sms", "13812345678", "secret", false}, {"password", "demo", "", false}, {"other", "demo", "secret", false},
 	} {
 		data := "vpn: {protocol: atrust, server: 'https://vpn.example.com', username: '" + tc.user + "', password: '" + tc.password + "', atrust: {login_method: " + tc.method + "}}\nnetwork: {mode: tun}\n"
 		cfg, err := loadConfig(writeConfig(t, data))
-		if (err == nil) != tc.valid || (err == nil && !cfg.ATrustSMS) {
+		if (err == nil) != tc.valid || (err == nil && cfg.ATrustMethod != tc.method) {
 			t.Errorf("method %s valid=%t err=%v", tc.method, tc.valid, err)
 		}
 	}

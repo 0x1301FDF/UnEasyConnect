@@ -69,6 +69,10 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	if ch.Kind == "domain" || ch.Kind == "device" {
 		return promptSelection(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
 	}
+	if ch.LoginURL != "" {
+		fmt.Fprintf(os.Stderr, "请核对登录站点并在浏览器中打开以下链接：\n%s\n粘贴本次登录的完整 HTTPS 网关回调地址（输入隐藏，留空取消，请勿分享）：", ch.LoginURL)
+		return prompt.read(ctx, fd)
+	}
 	if ch.Recipient != "" {
 		fmt.Fprintln(os.Stderr, "短信接收号码", ch.Recipient)
 	}

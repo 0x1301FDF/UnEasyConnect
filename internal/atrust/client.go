@@ -31,7 +31,7 @@ func (d *transport) TLSConfig() *tls.Config { return d.config }
 
 type Client struct {
 	opts    easyconnect.Options
-	sms     bool
+	method  string
 	domain  string
 	host    string
 	port    int
@@ -67,6 +67,13 @@ func (c *Client) Probe(ctx context.Context) ([]auth.AuthInfo, error) {
 }
 func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 	return authchallenge.HandlerFuncs{
+		ExternalLogin: func(ch authchallenge.ExternalLoginChallenge) (authchallenge.ExternalLoginResponse, error) {
+			if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
+				return authchallenge.ExternalLoginResponse{}, errors.New("aTrust 浏览器登录需要手动连接")
+			}
+			value, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL})
+			return authchallenge.ExternalLoginResponse{CallbackURL: strings.TrimSpace(value)}, err
+		},
 		ClickCaptcha: func(ch authchallenge.ClickCaptchaChallenge) (authchallenge.ClickCaptchaResponse, error) {
 			return c.clickCaptcha(ctx, ch.Image)
 		},
@@ -116,19 +123,16 @@ func LoginMethodName(kind string) string {
 	case "auth/smsCheckCode":
 		return "手机号短信"
 	case "auth/cas":
-		return "CAS（未接入）"
+		return "CAS（手动回调）"
 	case "auth/httpsOauth2":
-		return "OAuth2（未接入）"
+		return "自定义 HTTPS OAuth2（手动回调）"
 	default:
-		return "其他（未接入）"
+		return displayLabel(kind) + "（未接入）"
 	}
 }
 
 func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (string, error) {
-	kind := "auth/psw"
-	if c.sms {
-		kind = "auth/smsCheckCode"
-	}
+	kind := AuthType(c.method)
 	var domains, labels []string
 	seen := map[string]bool{}
 	for _, item := range infos {
@@ -173,14 +177,31 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	return domains[index-1], nil
 }
 
-func (c *Client) UseSMSLogin() { c.sms = true }
+func AuthType(method string) string {
+	switch method {
+	case "", "password":
+		return "auth/psw"
+	case "sms":
+		return "auth/smsCheckCode"
+	case "cas":
+		return "auth/cas"
+	case "https_oauth2":
+		return "auth/httpsOauth2"
+	}
+	return ""
+}
+
+func (c *Client) SetLoginMethod(method string) { c.method = method }
 
 func (c *Client) Login(ctx context.Context, user, password string) error {
 	if c.session != nil {
 		return errors.New("aTrust client already used")
 	}
-	if c.sms && (c.opts.NonInteractive || c.opts.ChallengeHandler == nil) {
-		return errors.New("aTrust 手机号登录需要手动连接，请使用桌面版或交互式终端")
+	if c.method != "" && c.method != "password" && (c.opts.NonInteractive || c.opts.ChallengeHandler == nil) {
+		return errors.New("aTrust " + LoginMethodName(AuthType(c.method)) + "登录需要桌面版或交互式终端")
+	}
+	if AuthType(c.method) == "" {
+		return errors.New("未知的 aTrust 登录方式")
 	}
 	c.session = c.newSession(ctx)
 	domain := c.domain
@@ -198,9 +219,9 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if err != nil || len(b) != 16 {
 		return errors.New("invalid aTrust device ID")
 	}
-	var method auth.LoginMethod = auth.PasswordLogin{Username: user, Password: password, Domain: domain}
-	if c.sms {
-		method = auth.SMSLogin{Phone: user, Domain: domain}
+	method, err := auth.NewLoginMethod(auth.LoginMethodOptions{AuthType: AuthType(c.method), Username: user, Password: password, Phone: user, Domain: domain})
+	if err != nil {
+		return err
 	}
 	result, err := c.session.Login(method, auth.LoginOptions{
 		DeviceID:         c.device,

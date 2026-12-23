@@ -12,7 +12,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 ## 命令行版
 
-选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。aTrust 也可使用[手机号短信登录](CONFIGURATION.md#atrust)，无需填写密码。
+选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。aTrust 也可使用[手机号短信、CAS 或自定义 HTTPS OAuth2](CONFIGURATION.md#atrust)，无需填写 VPN 密码。
 
 运行 `./uneasyconnect debug probe -summary -config ./vpn.local.yaml` 可[检测网关](CONFIGURATION.md#检测网关)。aTrust 会列出登录方式和认证域，并标注客户端尚未接入的方式。
 
@@ -44,10 +44,14 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 首次绑定 TOTP | [未接入](https://nic.imust.edu.cn/info/1021/1667.htm)，请在官方入口绑定 | [未接入](https://download.sangfor.com.cn/860aa3df668a4f4ca1d5d44df5b67f7a.pdf#page=163)，请在浏览器绑定 | 协议未确认 |
 | 密码登录后追加客户端证书验证 | 支持 PEM 证书和私钥 | [未接入](https://download.sangfor.com.cn/860aa3df668a4f4ca1d5d44df5b67f7a.pdf#page=100) | 协议未确认（指先密码后证书） |
 | 网关要求修改密码 | 支持，改密后重新登录 | [未接入](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_username_password_auth.html) | 支持，改密后重新登录 |
-| CAS 或 OAuth 登录 | 协议未确认 | 未接入 | 协议未确认 |
+| CAS 票据登录 | 协议未确认 | 实验性支持 `auth/cas`，需手动回调 | 协议未确认 |
+| 自定义 HTTPS OAuth2 登录 | 协议未确认 | 实验性支持 `auth/httpsOauth2`，需手动回调 | 协议未确认 |
+| 其他 OAuth2、钉钉、浙政钉、企业微信、飞书 | 协议未确认 | 后台有对应模板，独立流程未接入 | 协议未确认 |
+| 证书或 U-Key 直接登录 | 协议未确认 | 未接入 | 协议未确认 |
 | 单独输入 RADIUS 二次口令 | 协议未确认 | 支持 | 协议未确认 |
 | 设备标识与登记 | 支持自动采集或手动填写 HID，可验证和登记 | 支持复用或指定设备 ID，可信设备超限时可选择旧设备解绑 | 支持自动生成并复用设备 ID，也可手动指定 |
 
+- **aTrust 浏览器登录**仅适用于网关提供匹配登录入口、浏览器能返回未使用的完整回调地址的环境。先检测网关，选择对应方式和认证域，再按提示完成[手动回调](CONFIGURATION.md#atrust)。已通过模拟网关测试，尚未在真实身份提供方完成联调。
 - **aTrust 手机号登录**时，桌面版选择「手机号短信」，命令行版设置 `vpn.atrust.login_method: sms`，用 `vpn.username` 填写手机号。每次连接需手动输入短信验证码，断线后请手动连接。
 - EasyConnect 和 aTrust 收到可识别的单个短信接收号码时，只显示尾号。EasyConnect 会分别提示短信、动态口令或客户端证书验证失败。
 - 三个协议均可手动刷新图片验证码。桌面版点击「换一张」，命令行版在输入验证码或坐标时输入 `/refresh`。
@@ -76,7 +80,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 功能 | EasyConnect | aTrust | 天融信 TopSAP（实验性） |
 |---|---|---|---|
 | 系统 TUN / 本地 SOCKS5 | 均支持 | 均支持 | 均支持 |
-| 断线后自动重新登录并恢复连接 | 默认开启 | 密码登录默认开启，手机号登录需手动重连 | 默认开启 |
+| 断线后自动重新登录并恢复连接 | 默认开启 | 密码登录默认开启，短信及浏览器登录需手动重连 | 默认开启 |
 
 - 使用账号密码登录时，两端的 TUN 和 SOCKS5 模式均默认自动重连。可在桌面版关闭「断线后自动重连」，或将 [`connection.reconnect`](CONFIGURATION.md#出站方式和重连) 设为 `false`。
 - 重连时，EasyConnect 可验证已登记的设备，aTrust 会沿用本次选择的认证域。若网关要求手动输入验证码、处理设备绑定或修改密码，请手动重新连接。

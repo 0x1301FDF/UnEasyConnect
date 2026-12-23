@@ -1,0 +1,128 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode"
+
+	"uneasyconnect/internal/atrustref/client/authchallenge"
+)
+
+func sameGateway(u *url.URL, host string) bool {
+	if u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	authority := func(v *url.URL) string {
+		port := v.Port()
+		if port == "" {
+			port = "443"
+		}
+		return net.JoinHostPort(strings.ToLower(v.Hostname()), port)
+	}
+	return authority(u) == authority(&url.URL{Host: host})
+}
+
+// Validate the complete callback before attaching gateway cookies and CSRF headers.
+// Never log or return URLs carrying tickets or authorization codes.
+func (s *Session) externalLogin(kind authchallenge.ExternalLoginKind, loginURL, domain, callback string) error {
+	path, field := "/passport/v1/auth/cas", "ticket"
+	if kind == authchallenge.ExternalLoginOAuth2 {
+		path, field = "/passport/v1/auth/httpsOauth2", "code"
+	}
+	var state string
+	if callback == "" {
+		if s.nonInteractive || s.challengeHandler == nil {
+			return errors.New("请在桌面版或交互式终端完成浏览器登录")
+		}
+		var err error
+		state, err = browserState(kind, loginURL)
+		if err != nil {
+			return err
+		}
+		answer, err := s.challengeHandler.HandleExternalLogin(authchallenge.ExternalLoginChallenge{Kind: kind, LoginURL: loginURL, Message: "请输入本次登录的完整回调地址"})
+		if err != nil {
+			return err
+		}
+		callback = strings.TrimSpace(answer.CallbackURL)
+		if callback == "" {
+			return context.Canceled
+		}
+	}
+	u, err := url.Parse(callback)
+	if err != nil || !sameGateway(u, s.baseHost) || u.EscapedPath() != path || strings.Contains(callback, "#") {
+		return errors.New("回调地址必须属于当前 HTTPS 网关并匹配 " + path)
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q[field]) != 1 || strings.TrimSpace(q.Get(field)) == "" || q.Has("error") || len(q["sfDomain"]) > 1 || len(q["state"]) > 1 {
+		return errors.New("登录已取消或回调参数无效，请重新登录")
+	}
+	if q.Has("sfDomain") && q.Get("sfDomain") != domain {
+		return errors.New("回调认证域与所选认证域不一致")
+	}
+	if state != "" && q.Get("state") != state {
+		return errors.New("OAuth2 回调与本次登录不匹配")
+	}
+	// Rebuild the destination from the configured gateway, including its port.
+	req, err := http.NewRequest(http.MethodGet, s.baseURL+path+"?"+u.RawQuery, nil)
+	if err != nil {
+		return errors.New("回调地址无效")
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("x-csrf-token", s.csrfToken)
+	req.Header.Set("x-sdp-traceid", s.randSdpId())
+	client := *s.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := s.requestWithClient(&client, req)
+	if err != nil {
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		return errors.New("无法确认浏览器登录结果，请重新连接")
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		return fmt.Errorf("aTrust 未接受回调，授权可能已过期（HTTP %d），请重新登录", resp.StatusCode)
+	}
+	ticket, err := parsePortalTicketFromRedirect(resp.Header.Get("Location"), s.baseHost)
+	if err != nil {
+		return errors.New("aTrust 未返回有效的登录票据，请重新登录")
+	}
+	s.ticket = ticket
+	_, _, err = s.authConfig(true, false)
+	return err
+}
+
+// ExternalLoginError lets a probe report unusable login entries without revealing their URLs.
+func (info AuthInfo) ExternalLoginError() error {
+	var kind authchallenge.ExternalLoginKind
+	switch info.AuthType {
+	case "auth/cas":
+		kind = authchallenge.ExternalLoginCAS
+	case "auth/httpsOauth2":
+		kind = authchallenge.ExternalLoginOAuth2
+	default:
+		return nil
+	}
+	_, err := browserState(kind, info.LoginURL)
+	return err
+}
+
+func browserState(kind authchallenge.ExternalLoginKind, loginURL string) (string, error) {
+	login, err := url.Parse(loginURL)
+	if err != nil || login.Scheme != "https" || login.Hostname() == "" || login.User != nil || strings.Contains(loginURL, "\\") || strings.IndexFunc(loginURL, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) >= 0 {
+		return "", errors.New("aTrust 未提供有效的 HTTPS 登录地址")
+	}
+	if kind == authchallenge.ExternalLoginOAuth2 {
+		params, err := url.ParseQuery(login.RawQuery)
+		if err != nil || len(params["state"]) > 1 {
+			return "", errors.New("aTrust OAuth2 登录地址无效")
+		}
+		return params.Get("state"), nil
+	}
+	return "", nil
+}

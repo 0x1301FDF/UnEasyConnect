@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"uneasyconnect/internal/atrustref/log"
 )
@@ -108,6 +109,10 @@ func (s *Session) pswImpl(username, password, loginDomain, graphCheckCode string
 	if re.Code != 0 {
 		if re.Data.GraphCheckCodeEnable == 1 {
 			return re.Data.GraphCheckCodeEnable, nil
+		}
+		// The same code can also indicate a stale challenge. Require license context.
+		if re.Code == 75500000 && (strings.Contains(re.Message, "设备授权") || strings.Contains(re.Message, "接入授权") || strings.Contains(strings.ToLower(re.Message), "license")) {
+			return 0, fmt.Errorf("aTrust 网关提示设备授权异常（75500000），请管理员核对接入授权状态及并发数")
 		}
 		return 0, fmt.Errorf("password authentication failed with code %d: %s", re.Code, re.Message)
 	}

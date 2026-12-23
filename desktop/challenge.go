@@ -9,6 +9,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,12 @@ import (
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	label := map[string]string{"captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "radius": "RADIUS 口令", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
+	label := map[string]string{"cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "radius": "RADIUS 口令", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
+	if ch.LoginURL != "" {
+		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+			return "", errors.New("无效的登录地址")
+		}
+	}
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
 	}
@@ -50,6 +56,9 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		c.updateStatus()
 		var win *core.Window
 		opts := desktop.WindowOptions{Title: label + " · " + c.name(path), Width: 440, Height: 300, Constraints: desktop.WindowConstraints{MinWidth: 380, MinHeight: 300}}
+		if ch.LoginURL != "" {
+			opts.Width, opts.Height = 520, 356
+		}
 		if ch.Kind == "click-captcha" {
 			opts.Width, opts.Height = 500, 490
 			opts.Constraints = desktop.WindowConstraints{MinWidth: opts.Width, MinHeight: opts.Height}
@@ -110,7 +119,13 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			if ch.Recipient != "" {
 				body.Children = append(body.Children, text("短信接收号码 "+ch.Recipient, "text-sm"))
 			}
-			body.Children = append(body.Children, ui.FormField{Title: label, Input: base.Input{TestID: label, AutoFocus: true, NoAutoCorrect: true, Masked: ch.Kind != "captcha", OnChange: input.Set, OnSubmit: func(v string) { input.Set(v); submit() }}})
+			field := label
+			if ch.LoginURL != "" {
+				field = "完整回调地址"
+				login, _ := url.Parse(ch.LoginURL)
+				body.Children = append(body.Children, text("核对登录站点后复制链接到浏览器。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。", "text-sm"), text(login.Host, "text-sm font-semibold"), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) }))
+			}
+			body.Children = append(body.Children, ui.FormField{Title: field, Input: base.Input{TestID: field, AutoFocus: true, NoAutoCorrect: true, Masked: ch.Kind != "captcha", OnChange: input.Set, OnSubmit: func(v string) { input.Set(v); submit() }}})
 			actions := box("flex-row justify-end gap-2")
 			if ch.Kind == "captcha" {
 				actions.Children = append(actions.Children, button("换一张", false, nil, refresh))

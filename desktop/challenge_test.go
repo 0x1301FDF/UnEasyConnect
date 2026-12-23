@@ -25,7 +25,7 @@ func TestChallengeWindow(t *testing.T) {
 		t.Skip("uses in-process controller")
 	}
 	for _, tc := range []struct{ kind, label, want string }{
-		{"captcha", "图形验证码", "Ab12"}, {"captcha", "图形验证码", "refresh"}, {"click-captcha", "点选验证码", "refresh"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
+		{"cas", "CAS 登录", "https://gateway.example/callback"}, {"oauth2", "HTTPS OAuth2 登录", "https://gateway.example/callback"}, {"captcha", "图形验证码", "Ab12"}, {"captcha", "图形验证码", "refresh"}, {"click-captcha", "点选验证码", "refresh"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -43,6 +43,9 @@ func TestChallengeWindow(t *testing.T) {
 					}
 					if tc.kind == "sms" {
 						ch.Recipient = "****5678"
+					}
+					if tc.kind == "cas" || tc.kind == "oauth2" {
+						ch.LoginURL = "https://auth.example/entry"
 					}
 					v, err := c.PromptChallenge(ctx, "demo", ch)
 					if err == easyconnect.ErrRefreshCaptcha {
@@ -68,7 +71,13 @@ func TestChallengeWindow(t *testing.T) {
 				win.Press("id:option-1")
 				win.Press("确认解绑")
 			} else {
-				win.Type("id:"+tc.label, tc.want)
+				if tc.kind == "cas" || tc.kind == "oauth2" {
+					win.Find("text:auth.example")
+					win.Find("text:复制登录链接")
+					win.Type("id:完整回调地址", tc.want)
+				} else {
+					win.Type("id:"+tc.label, tc.want)
+				}
 				win.Press("验证")
 			}
 			app.WaitUntil(time.Second, func() bool { return len(answer) > 0 })
@@ -110,5 +119,16 @@ network: {mode: socks, socks_listen: '127.0.0.1:0'}
 	f, err = client.OpenProfile(path)
 	if err != nil || f.VPN.ATrust == nil || f.VPN.ATrust.LoginMethod != "sms" || f.VPN.Username != "13812345678" || f.VPN.Password != "" || f.VPN.ATrust.AuthDomain != "" {
 		t.Fatal("invalid phone profile", err)
+	}
+	for label, method := range map[string]string{"CAS": "cas", "HTTPS OAuth2": "https_oauth2"} {
+		w.Press(label)
+		if w.Exists("id:用户名") || w.Exists("id:密码") || w.Exists("id:手机号") || w.Exists("id:自动重连") {
+			t.Fatal("unexpected browser login fields")
+		}
+		w.Press("保存配置")
+		f, err = client.OpenProfile(path)
+		if err != nil || f.VPN.Username != "" || f.VPN.Password != "" || f.VPN.ATrust.LoginMethod != method {
+			t.Fatal("browser profile", err)
+		}
 	}
 }

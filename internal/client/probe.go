@@ -49,7 +49,7 @@ func probeLabel(value string) string {
 
 func writeProbe(out io.Writer, cfg *Config, result any) error {
 	// Callback URLs can contain session state. Neither output format needs them.
-	if list, ok := result.([]auth.AuthInfo); ok {
+	if list, ok := result.([]auth.AuthInfo); ok && !cfg.probeSummary {
 		for i := range list {
 			list[i].LoginURL = ""
 		}
@@ -75,22 +75,21 @@ func writeProbe(out io.Writer, cfg *Config, result any) error {
 		}
 	case []auth.AuthInfo:
 		b.WriteString("aTrust · 网关公布的登录方式和认证域\n")
-		selected := "auth/psw"
-		if cfg.ATrustSMS {
-			selected = "auth/smsCheckCode"
-		}
+		selected := atrust.AuthType(cfg.ATrustMethod)
 		match := false
 		for _, item := range p {
 			name := atrust.LoginMethodName(item.AuthType)
-			if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
+			if err := item.ExternalLoginError(); err != nil {
+				name += "（" + err.Error() + "）"
+			} else if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
 				match = true
 			}
 			fmt.Fprintf(&b, "%s  %s  %s\n", name, probeLabel(item.AuthName), probeLabel(item.LoginDomain))
 		}
 		if match {
-			b.WriteString("当前登录方式和认证域可用\n")
+			b.WriteString("当前登录方式和认证域匹配\n")
 		} else {
-			b.WriteString("未找到与当前配置匹配的登录方式或认证域\n")
+			b.WriteString("未找到匹配且可用的登录入口，请核对登录方式和认证域\n")
 		}
 	case topsec.ProbeResult:
 		fmt.Fprintf(&b, "TopSAP · %s\n", probeLabel(p.Version))

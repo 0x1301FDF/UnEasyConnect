@@ -98,7 +98,7 @@ func Connect(ctx context.Context, path string, out io.Writer, observe func(bool)
 }
 
 func connect(ctx context.Context, cfg Config, path string, out io.Writer, observe func(bool)) error {
-	return superviseSessions(ctx, !cfg.ATrustSMS && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks"), out,
+	return superviseSessions(ctx, cfg.ATrustMethod == "" && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks"), out,
 		func(ctx context.Context, reconnecting bool, ready func()) error {
 			if reconnecting && cfg.session != nil {
 				cfg.session.beginRetry()
@@ -224,8 +224,8 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		cfg.ATrustDeviceID = id
 		var ac *atrust.Client
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
-		if err == nil && cfg.ATrustSMS {
-			ac.UseSMSLogin()
+		if err == nil {
+			ac.SetLoginMethod(cfg.ATrustMethod)
 		}
 		c = ac
 	} else {

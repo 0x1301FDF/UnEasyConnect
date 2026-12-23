@@ -36,7 +36,7 @@ network:
 |---|---|---|
 | `vpn.protocol` | 必填 | `easyconnect`、`atrust` 或 `topsec`，分别对应 EasyConnect、aTrust 和天融信 TopSAP。 |
 | `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
-| `vpn.username` | 连接时必填 | VPN 登录账号。aTrust 手机号登录时填带引号的手机号。 |
+| `vpn.username` | 密码和手机号登录必填 | VPN 登录账号。aTrust 手机号登录时填带引号的手机号，浏览器登录时留空。 |
 | `vpn.password` | 密码登录必填 | VPN 登录密码。EasyConnect 或 TopSAP 网关确认改密成功后，桌面版和命令行版都会自动将新密码写入当前配置，再用新密码登录。 |
 | `vpn.totp_secret` | 可选 | EasyConnect 和 aTrust 共用。填写 Base32 密钥或 `otpauth://totp/` 链接可自动生成动态口令。留空时，网关要求 TOTP 验证后，桌面版会弹窗，命令行版会在交互式终端提示输入。 |
 
@@ -99,7 +99,7 @@ vpn:
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `vpn.atrust.login_method` | `password` | `password` 使用账号密码，`sms` 使用手机号和短信验证码。 |
+| `vpn.atrust.login_method` | `password` | `password` 使用账号密码，`sms` 使用手机号短信，`cas` 和 `https_oauth2` 使用浏览器手动回调。 |
 | `vpn.atrust.auth_domain` | 自动获取 | 只列出当前登录方式可用的认证域，只有一个时自动使用。存在多个时，桌面版显示单选列表，命令行版按编号选择。若要固定选择或在多域环境中无人值守运行，请填写目标域的 `loginDomain`。 |
 | `vpn.atrust.device_id` | 自动生成并复用 | 可手动填写 32 位十六进制设备 ID。手动值优先，留空后恢复使用当前配置的自动 ID。 |
 
@@ -121,6 +121,30 @@ vpn:
 ```
 
 手机号使用 5 至 15 位数字，可带前导 `+`。`vpn.password` 必须省略或留空。连接时请在桌面弹窗或交互式终端输入收到的验证码。手机号登录不自动重连，非交互运行和后台重连不会发送短信。
+
+**浏览器登录（实验性）**
+
+先点击「检测网关」或执行 `debug probe -summary`。登录方式和认证域分别对应网关返回的 `authType` 和 `loginDomain`。同一认证域可以有多个登录入口。客户端只在所选方式下选域，不会自动切换方式或把密码提交到其他入口。
+
+| 网关类型 | 桌面版 | `login_method` | 网关回调路径 |
+|---|---|---|---|
+| `auth/cas` | CAS | `cas` | `/passport/v1/auth/cas` |
+| `auth/httpsOauth2` | HTTPS OAuth2 | `https_oauth2` | `/passport/v1/auth/httpsOauth2` |
+
+```yaml
+vpn:
+  protocol: atrust
+  server: "https://vpn.example.com"
+  atrust:
+    login_method: cas
+    auth_domain: ""  # 留空自动获取，可填写网关返回的 loginDomain
+```
+
+1. 省略或留空 `vpn.username` 和 `vpn.password`。网关必须提供有效的 HTTPS 登录链接。桌面版点击「复制登录链接」，命令行版使用交互式终端显示的链接。先核对身份提供方，再在浏览器中打开。
+2. 完成认证后，在原窗口或终端粘贴本次登录返回的完整 HTTPS 网关回调地址。输入会隐藏。请勿把链接、票据或授权码发给他人，也不要写入配置。
+3. 回调必须与配置的网关主机、端口和上表路径匹配。若包含 `sfDomain`，必须与所选域一致。OAuth2 登录链接带有 `state` 时须原样返回。回调被拒、已过期或取消后，请重新发起登录。
+
+目前不自动接管浏览器跳转。如果浏览器直接完成跳转并消耗一次性票据，或只显示最终门户页，这种手动回调方式不可用。通用 OAuth2 和各厂商模板能否使用该流程取决于网关实际下发的类型和回调，不能凭模板名称判断。浏览器登录不支持无人值守及自动重连。
 
 **设备 ID**
 
@@ -152,7 +176,7 @@ vpn:
 | `connection.timeout` | `15s` | 连接和请求的超时时间。使用大于零、带单位的时长，例如 `500ms`、`30s` 或 `1m30s`。 |
 | `connection.reconnect` | `true` | EasyConnect、aTrust 和 TopSAP 均支持 TUN 和 SOCKS5 自动重连。设为 `false` 可关闭，对应桌面版的「断线后自动重连」。 |
 
-**自动重连**只用于持续运行的 VPN 连接。aTrust 手机号登录时此设置不生效。aTrust 密码登录和 TopSAP 首次连接成功后，遇到临时网络故障会清理旧会话，重新登录并建立隧道。重试间隔从 1 秒开始逐次翻倍，最长 30 秒，连续连接满 1 分钟后恢复为 1 秒。手动断开或退出会停止重试。恢复后，应用需要重新建立已断开的连接。
+**自动重连**只用于持续运行的 VPN 连接。aTrust 手机号和浏览器登录时此设置不生效。aTrust 密码登录和 TopSAP 首次连接成功后，遇到临时网络故障会清理旧会话，重新登录并建立隧道。重试间隔从 1 秒开始逐次翻倍，最长 30 秒，连续连接满 1 分钟后恢复为 1 秒。手动断开或退出会停止重试。恢复后，应用需要重新建立已断开的连接。
 
 - aTrust 和 TopSAP 重连时沿用当前设备 ID。aTrust 还会沿用本次选择的认证域，已配置 `vpn.totp_secret` 时可自动生成动态码。
 - 需要人工验证时，自动重连会停止。aTrust 不会在后台发送短信或解绑设备，TopSAP 不会在后台要求输入图形验证码或修改密码。请手动重新连接以完成验证。

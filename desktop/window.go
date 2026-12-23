@@ -68,25 +68,26 @@ func (c *controller) gateway() ui.FormSection {
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
 		}
-		form.Children = append(form.Children, choiceRow("登录方式", func() string {
-			if v.ATrust.LoginMethod == "sms" {
-				return "sms"
+		method := v.ATrust.LoginMethod
+		if method == "" {
+			method = "password"
+		}
+		form.Children = append(form.Children, choiceRow("登录方式", func() string { return method }, func(next string) {
+			if next == method {
+				return
 			}
-			return "password"
-		}, func(method string) {
-			if (method == "sms") != (v.ATrust.LoginMethod == "sms") {
-				v.Username = ""
-				v.Password = ""
-				v.ATrust.AuthDomain = ""
-				v.ATrust.LoginMethod = method
-				c.changed()
-				c.redraw()
-			}
-		}, c.locked, "password", "账号密码", "sms", "手机号短信"))
+			v.Username, v.Password, v.ATrust.AuthDomain = "", "", ""
+			v.ATrust.LoginMethod = next
+			c.changed()
+			c.redraw()
+		}, c.locked, "password", "账号密码", "sms", "手机号短信", "cas", "CAS", "https_oauth2", "HTTPS OAuth2"))
 	}
-	if v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
+	switch {
+	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
 		form.Children = append(form.Children, c.field("手机号", &v.Username, "短信接收号码", false))
-	} else {
+	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
+		form.Children = append(form.Children, text("连接时在浏览器完成认证，再粘贴网关回调地址。", "text-xs text-text-muted"))
+	default:
 		form.Children = append(form.Children, c.field("用户名", &v.Username, "VPN 账号", false), c.field("密码", &v.Password, "输入密码", true))
 	}
 	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
@@ -255,6 +256,10 @@ func (c *controller) editor() ui.FormSection {
 		return c.outbound()
 	}
 	form := c.gateway()
+	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.BrowserLogin() {
+		form.Footer = "浏览器登录需要手动回调，断线后请重新连接。"
+		return form
+	}
 	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
 		form.Footer = "手机号登录需要手动输入短信验证码，断线后请手动连接。"
 		return form

@@ -52,6 +52,7 @@ func MaskPhone(phone string) string {
 }
 
 type Challenge struct {
+	LoginURL  string
 	Recipient string
 	Kind      string
 	Image     []byte

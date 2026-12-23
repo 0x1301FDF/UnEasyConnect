@@ -91,7 +91,6 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	if err != nil {
 		return 0, nil, err
 	}
-	log.DebugPrintf("Received auth config: %s", string(body))
 
 	var re struct {
 		Code *int `json:"code"`
@@ -265,7 +264,7 @@ func (s *Session) reportEnv() error {
 		},
 	}
 	body, _ := json.Marshal(payload)
-	log.DebugPrintf("Sending report env: %s", string(body))
+
 	req, _ := http.NewRequest("POST", u+"?"+WithSharedParams(nil).Encode(), bytes.NewReader(body))
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Content-Type", "application/json;charset=utf-8")
@@ -294,7 +293,7 @@ func (s *Session) reportEnv() error {
 	log.DebugPrintf("Parsed report env: %+v", re)
 
 	if re.Code != 0 {
-		log.Printf("reportEnv failed with code %d: %s", re.Code, string(body))
+		log.Printf("reportEnv failed with code %d", re.Code)
 		return fmt.Errorf("reportEnv failed with code %d", re.Code)
 	}
 
@@ -337,8 +336,23 @@ func authStepFromData(data authStepData) authStep {
 			break
 		}
 	}
+	if selected == nil {
+		// Prefer a matching service over an unrelated first entry. Older SMS
+		// gateways sometimes supply only an authId.
+		for i := range data.NextServiceList {
+			item := &data.NextServiceList[i]
+			if step.Service == "auth/sendSms" && item.AuthType == "auth/sms" ||
+				step.Service == "auth/token" && (item.AuthType == "auth/totp" || item.AuthType == "auth/radius" || item.AuthType == "auth/challenge") {
+				selected = item
+				break
+			}
+		}
+	}
 	if selected == nil && len(data.NextServiceList) > 0 {
-		selected = &data.NextServiceList[0]
+		first := &data.NextServiceList[0]
+		if step.Service == "" || first.AuthType == "" || step.Service != "auth/sendSms" && step.Service != "auth/sms" && step.Service != "auth/token" {
+			selected = first
+		}
 	}
 
 	if selected != nil {
@@ -733,31 +747,20 @@ func (s *Session) checkCode() ([]byte, error) {
 
 func parsePortalTicketFromRedirect(redirectLocation, baseHost string) (string, error) {
 	redirectURL, err := url.Parse(redirectLocation)
-	if err != nil {
-		return "", err
+	if err != nil || !sameGateway(redirectURL, baseHost) || redirectURL.EscapedPath() != "/portal/shortcut.html" {
+		return "", fmt.Errorf("aTrust 登录跳转地址与网关不匹配")
 	}
-	log.DebugPrintf("Received redirect: %s", redirectURL.String())
-	if redirectURL.Scheme != "https" {
-		return "", fmt.Errorf("invalid redirect url: scheme not https")
+	queries, err := url.ParseQuery(redirectURL.RawQuery)
+	if err != nil || len(queries["data"]) != 1 {
+		return "", fmt.Errorf("aTrust 登录跳转缺少有效的认证结果")
 	}
-	if redirectURL.Host != baseHost {
-		return "", fmt.Errorf("invalid redirect url: host not match")
-	}
-	if redirectURL.Path != "/portal/shortcut.html" {
-		return "", fmt.Errorf("invalid redirect url: path not match")
-	}
-	queries := redirectURL.Query()
-	if queries.Get("data") == "" {
-		return "", fmt.Errorf("invalid redirect url: data not found")
-	}
-
 	var tk struct {
 		Ticket string `json:"ticket"`
 	}
 	if err := json.Unmarshal([]byte(queries.Get("data")), &tk); err != nil {
 		return "", err
 	}
-	log.DebugPrintf("Parsed portal data: %+v", tk)
+
 	if tk.Ticket == "" {
 		return "", fmt.Errorf("invalid portal data: ticket not found")
 	}

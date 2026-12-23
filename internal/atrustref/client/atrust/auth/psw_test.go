@@ -83,3 +83,36 @@ func TestPswImplPreservesCaptchaChallenge(t *testing.T) {
 		t.Fatalf("expected captcha challenge, got flag=%d err=%v", graphCheckCodeEnable, err)
 	}
 }
+
+func TestPasswordLicenseMessage(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []string{"设备授权过期或未激活", "invalid nonce"} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"code":75500000,"message":"%s"}`, message)
+		}))
+		session := newTLSTestSession(server)
+		session.pubKey = key.PublicKey.N.Text(16)
+		session.pubKeyExp = "65537"
+		_, err := session.pswImpl("user", "password", "domain", "")
+		session.Close()
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "75500000") || strings.Contains(err.Error(), "接入授权") != (message != "invalid nonce") {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMatchSecondaryService(t *testing.T) {
+	for _, tc := range []struct{ next, kind, want string }{
+		{"auth/token", "auth/radius", "auth/radius"}, {"auth/token", "auth/totp", "auth/totp"},
+		{"auth/sendSms", "auth/sms", "auth/sms"}, {"auth/sms", "auth/sms", "auth/sms"},
+	} {
+		step := authStepFromData(authStepData{NextService: tc.next, NextServiceList: []authServiceInfo{{AuthType: "auth/other", AuthID: "wrong"}, {AuthType: tc.kind, AuthID: "right"}}})
+		if step.Service != tc.want || step.AuthID != "right" {
+			t.Fatal(step)
+		}
+	}
+}

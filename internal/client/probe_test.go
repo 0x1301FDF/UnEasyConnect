@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
 )
 
 func TestGatewaySummary(t *testing.T) {
@@ -68,5 +70,36 @@ func TestGatewaySummary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestATrustBrowserProbe(t *testing.T) {
+	entries := []auth.AuthInfo{
+		{AuthType: "auth/cas", LoginDomain: "office", LoginURL: "https://private-login/"},
+		{AuthType: "auth/cas", LoginDomain: "other", LoginURL: "http://private-login/"},
+		{AuthType: "auth/httpsOauth2", LoginDomain: "office"},
+		{AuthType: "auth/unknown", LoginDomain: "office"},
+	}
+	for _, tc := range []struct {
+		method, domain string
+		match          bool
+	}{
+		{"cas", "office", true},
+		{"cas", "other", false},
+		{"cas", "missing", false},
+		{"https_oauth2", "office", false},
+	} {
+		cfg := Config{probeSummary: true, ATrustMethod: tc.method, ATrustDomain: tc.domain}
+		var out strings.Builder
+		if err := writeProbe(&out, &cfg, entries); err != nil {
+			t.Fatal(err)
+		}
+		summary := out.String()
+		if strings.Contains(summary, "当前登录方式和认证域匹配") != tc.match ||
+			!strings.Contains(summary, "auth/unknown（未接入）") ||
+			strings.Count(summary, "未提供有效的 HTTPS 登录地址") != 2 ||
+			strings.Contains(summary, "private-") {
+			t.Errorf("%s/%s: %s", tc.method, tc.domain, summary)
+		}
 	}
 }
