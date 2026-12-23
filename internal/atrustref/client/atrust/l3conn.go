@@ -7,11 +7,10 @@ import (
 )
 
 type L3Conn struct {
-	l3Tunnel    *L3Tunnel
-	writePacket func([]byte) error
-	recvLock    sync.Mutex
-	closeCh     chan struct{}
-	closeOnce   sync.Once
+	l3Tunnel  *L3Tunnel
+	recvLock  sync.Mutex
+	closeCh   chan struct{}
+	closeOnce sync.Once
 }
 
 // try best to read, if return err!=nil, please panic
@@ -32,8 +31,7 @@ func (c *L3Conn) Read(p []byte) (n int, err error) {
 	}
 }
 
-// try best to write, if return err!=nil, please panic
-func (c *L3Conn) Write(p []byte) (n int, err error) {
+func (c *L3Conn) Write(p []byte) (int, error) {
 	select {
 	case <-c.closeCh:
 		return 0, net.ErrClosed
@@ -41,13 +39,10 @@ func (c *L3Conn) Write(p []byte) (n int, err error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	n = len(p)
-	if c.writePacket != nil {
-		err = c.writePacket(p)
-	} else {
-		err = c.l3Tunnel.processIPV4(p)
+	if err := c.processIPV4(p); err != nil {
+		return 0, err
 	}
-	return n, err
+	return len(p), nil
 }
 
 func (c *L3Conn) Close() error {

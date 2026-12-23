@@ -144,7 +144,8 @@ func (t *L3Tunnel) Close() {
 	})
 }
 
-func (t *L3Tunnel) getConn(nodeGroupID string) (*l3TunnelConn, error) {
+func (c *L3Conn) getConn(nodeGroupID string) (*l3TunnelConn, error) {
+	t := c.l3Tunnel
 	t.connsMu.Lock()
 	if conn := t.conns[nodeGroupID]; conn != nil {
 		t.connsMu.Unlock()
@@ -152,7 +153,7 @@ func (t *L3Tunnel) getConn(nodeGroupID string) (*l3TunnelConn, error) {
 	}
 	if call := t.connecting[nodeGroupID]; call != nil {
 		t.connsMu.Unlock()
-		return t.waitConnectCall(call)
+		return c.waitConnectCall(call)
 	}
 	call := &l3TunnelConnectCall{done: make(chan struct{})}
 	if t.connecting == nil {
@@ -161,14 +162,18 @@ func (t *L3Tunnel) getConn(nodeGroupID string) (*l3TunnelConn, error) {
 	t.connecting[nodeGroupID] = call
 	t.connsMu.Unlock()
 	go t.connectWithRetry(nodeGroupID, call, true)
-	return t.waitConnectCall(call)
+	return c.waitConnectCall(call)
 }
 
-func (t *L3Tunnel) waitConnectCall(call *l3TunnelConnectCall) (*l3TunnelConn, error) {
+// A packet writer must be able to leave a shared dial before the session
+// shuts down the tunnel. Network and TUN cleanup both wait for the writer.
+func (c *L3Conn) waitConnectCall(call *l3TunnelConnectCall) (*l3TunnelConn, error) {
 	select {
 	case <-call.done:
 		return call.conn, call.err
-	case <-t.closeCh:
+	case <-c.closeCh:
+		return nil, net.ErrClosed
+	case <-c.l3Tunnel.closeCh:
 		return nil, net.ErrClosed
 	}
 }

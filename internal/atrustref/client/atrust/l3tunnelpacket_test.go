@@ -1,15 +1,94 @@
 package atrust
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/internal/ipresource"
 	"uneasyconnect/internal/atrustref/internal/zctcpip"
 )
+
+func TestL3CloseInterruptsPendingWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		core := NewClient(ClientOptions{})
+		defer core.Close()
+		core.setIP(net.IPv4(10, 8, 0, 2))
+		core.BestNodes = map[string]string{"group": "node.invalid:441"}
+		dst := net.IPv4(10, 1, 0, 42)
+		core.ipResources = []client.IPResource{{
+			IPMin: dst, IPMax: dst, NodeGroupID: "group", AppID: "app",
+			Protocol: "udp", PortMin: 53, PortMax: 53,
+		}}
+		tunnel, err := NewL3Tunnel(core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.l3Tunnel = tunnel
+		var attempts atomic.Int32
+		tunnel.connect = func(context.Context, string, *conntrackMgr) (*l3TunnelConn, error) {
+			attempts.Add(1)
+			return nil, errors.New("node offline")
+		}
+		packet := make([]byte, 28)
+		packet[0], packet[9] = 0x45, byte(zctcpip.UDP)
+		binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)))
+		copy(packet[16:20], dst.To4())
+		binary.BigEndian.PutUint16(packet[22:], 53)
+		binary.BigEndian.PutUint16(packet[24:], 8)
+
+		// Both writers use the same node. Closing one must unblock its write
+		// before core.Close, without canceling the other writer's retry.
+		startWrite := func() (func() error, <-chan error) {
+			conn, err := core.NewL3Conn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := conn.Write(packet); done <- err }()
+			synctest.Wait()
+			return conn.Close, done
+		}
+		closeFirst, first := startWrite()
+		closeSecond, second := startWrite()
+		defer closeSecond()
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("got %d initial dials, want one", got)
+		}
+		closeFirst()
+		synctest.Wait()
+		select {
+		case err := <-first:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("interrupted write returned %v", err)
+			}
+		default:
+			t.Fatal("writer still waiting for node after connection close")
+		}
+		time.Sleep(tunnel.reconnectInterval)
+		synctest.Wait()
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("got %d dials, want one retry", got)
+		}
+		select {
+		case err := <-second:
+			t.Fatalf("second writer stopped prematurely: %v", err)
+		default:
+		}
+		core.Close()
+		if err := <-second; !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("tunnel shutdown returned %v", err)
+		}
+	})
+}
 
 func TestL3WriteDropsUnmatchedPackets(t *testing.T) {
 	tunnel := &L3Tunnel{resourceIndex: ipresource.New(nil)}

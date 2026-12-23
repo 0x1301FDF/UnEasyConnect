@@ -13,7 +13,8 @@ import (
 	"uneasyconnect/internal/atrustref/log"
 )
 
-func (t *L3Tunnel) processIPV4(packet zctcpip.IPv4Packet) error {
+func (c *L3Conn) processIPV4(packet zctcpip.IPv4Packet) error {
+	t := c.l3Tunnel
 	protocol := ""
 	port := -1
 	switch packet.Protocol() {
@@ -33,7 +34,7 @@ func (t *L3Tunnel) processIPV4(packet zctcpip.IPv4Packet) error {
 
 	resource, ok := matchL3IPResource(t.resourceIndex, packet.DestinationIP(), protocol, port)
 	if ok {
-		return t.writePacket(packet, resource.AppID, resource.NodeGroupID)
+		return c.writePacket(packet, resource.AppID, resource.NodeGroupID)
 	}
 
 	// A policy miss affects only this packet. Preserve actual write errors above.
@@ -49,19 +50,18 @@ func matchL3IPResource(index *ipresource.Index, destination net.IP, protocol str
 	})
 }
 
-func (t *L3Tunnel) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID string) error {
+func (c *L3Conn) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID string) error {
+	t := c.l3Tunnel
 	meta, err := buildPacketMeta(packet)
 	if err != nil {
 		return err
 	}
 	meta.key = connTrackKey(meta)
 
-	conn, err := t.getConn(nodeGroupID)
+	// getConn retries transient dial failures internally. A closed handle
+	// or tunnel ends the wait and must not be treated as a dropped packet.
+	conn, err := c.getConn(nodeGroupID)
 	if err != nil {
-		if isClosedConnErr(err) {
-			log.Printf("Drop packet while l3-tunnel reconnects after connection failure: %v", err)
-			return nil
-		}
 		return err
 	}
 	log.DebugPrintf("l3-tunnel send packet appID=%s group=%s len=%d", appID, nodeGroupID, len(packet))
@@ -72,12 +72,8 @@ func (t *L3Tunnel) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID str
 		log.Printf("Write packet failed with closed connection, evicting conn and retrying: %v", err)
 		t.evictConn(nodeGroupID, conn)
 		t.startReconnect(nodeGroupID)
-		retryConn, retryErr := t.getConn(nodeGroupID)
+		retryConn, retryErr := c.getConn(nodeGroupID)
 		if retryErr != nil {
-			if isClosedConnErr(retryErr) {
-				err = retryErr
-				continue
-			}
 			return retryErr
 		}
 		conn = retryConn
