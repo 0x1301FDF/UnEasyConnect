@@ -62,6 +62,8 @@ class MacReleaseTest(unittest.TestCase):
             self.assertEqual(result.name, package.name + ".tar.gz")
             with tarfile.open(result) as archive:
                 self.assertEqual(archive.getnames(), ["uneasyconnect"])
+                member = archive.getmember("uneasyconnect")
+                self.assertEqual((member.uid, member.gid, member.uname, member.gname), (0, 0, "", ""))
 
 
 if __name__ == "__main__":

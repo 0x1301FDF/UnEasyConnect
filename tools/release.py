@@ -157,6 +157,13 @@ def verify_dmg(archive, app_name, tickets):
             subprocess.run(["hdiutil", "detach", mount], check=True)
 
 
+def anonymous_owner(info):
+    # Keep local account details out of distributed archives.
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
 def archive_product(staging, package, app, tickets, args):
     # Archive the app itself, never its staging directory or build sidecars.
     if app.suffix == ".app":
@@ -169,7 +176,7 @@ def archive_product(staging, package, app, tickets, args):
     else:
         archive = staging / f"{package.name}.tar.gz"
         with tarfile.open(archive, "w:gz") as output:
-            output.add(app, arcname=app.name)
+            output.add(app, arcname=app.name, filter=anonymous_owner)
         if tickets is not None:
             with tempfile.TemporaryDirectory(dir=staging) as extracted:
                 subprocess.run(["tar", "-xzf", archive, "-C", extracted], check=True)
