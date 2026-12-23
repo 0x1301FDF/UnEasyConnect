@@ -20,18 +20,19 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"uneasyconnect/internal/atrust/wecom"
+	"uneasyconnect/internal/atrustref/client/authchallenge"
+	"uneasyconnect/internal/browserlogin"
 	"uneasyconnect/internal/easyconnect"
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	if ch.LoginURL != "" || ch.WeCom {
+	if ch.LoginURL != "" || ch.Scan != nil {
 		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
 			return "", errors.New("无效的登录地址")
 		}
 	}
-	if ch.WeCom && wecom.IsSDK(ch.LoginURL) {
-		if page, err := wecom.Start(ctx, ch.LoginURL); err == nil {
+	if ch.Scan.Automatic() {
+		if page, err := ch.Scan.Start(ctx); err == nil {
 			defer page.Close()
 			return c.promptChallenge(ctx, path, ch, page)
 		}
@@ -39,13 +40,23 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 	return c.promptChallenge(ctx, path, ch, nil)
 }
 
-func (c *controller) promptChallenge(ctx context.Context, path string, ch easyconnect.Challenge, page *wecom.Page) (string, error) {
+func (c *controller) promptChallenge(ctx context.Context, path string, ch easyconnect.Challenge, page *browserlogin.Page) (string, error) {
 	label := map[string]string{"one_key": "一键登录", "portal": "浏览器会话交接", "alert": "网关策略告警", "qrcode": "扫码登录", "test-device": "设备验证", "cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "custom-token": "自定义令牌码", "bind-totp": "绑定动态口令", "radius": "RADIUS 口令", "secondary": "选择二次认证方式", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
+	if ch.Kind == "domain" && ch.Message != "" {
+		label = "选择登录入口"
+	}
+	if ch.Kind == "device-apply" {
+		label = "申请添加可信设备"
+	}
 	if ch.CanSwitchCaptcha && ch.Kind == "captcha" {
 		label = "字符验证码"
 	}
-	if ch.WeCom && ch.Kind == "oauth2" {
-		label = "企业微信登录"
+	if ch.Kind == "oauth2" {
+		if ch.Scan != nil {
+			label = ch.Scan.Name + "登录"
+		} else if ch.Message != "" {
+			label = ch.Message
+		}
 	}
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
@@ -69,6 +80,9 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 			return "", err
 		}
 	}
+	if ch.Kind == "qrcode" && ch.WaitForQR == nil {
+		return "", errors.New("缺少扫码登录状态查询")
+	}
 	result := make(chan string, 1)
 	var action error
 	c.app.Post(func() {
@@ -88,6 +102,10 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 		if ch.Kind == "alert" {
 			opts.Width, opts.Height = 560, 540
 			opts.Constraints = desktop.WindowConstraints{MinWidth: 560, MinHeight: 540}
+		}
+		if ch.Kind == "device-apply" {
+			opts.Width, opts.Height = 520, 360
+			opts.Constraints = desktop.WindowConstraints{MinWidth: 480, MinHeight: 360}
 		}
 		if ch.Kind == "click-captcha" {
 			opts.Width, opts.Height = 500, 490
@@ -141,6 +159,18 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 			}
 			body := box("flex-1 bg-background p-5 gap-4 justify-center")
 			input := core.NewSignal(cx, "")
+			if ch.Kind == "device-apply" {
+				return box("flex-1 bg-background p-5 gap-4 justify-center",
+					text(ch.Message, "text-sm"),
+					ui.FormField{Title: "申请理由", Input: base.Input{TestID: "申请理由", AutoFocus: true, NoAutoCorrect: true, OnChange: input.Set}},
+					box("flex-row justify-end gap-2", button("取消", false, nil, cancel),
+						button("提交申请", true, func() bool { return !authchallenge.ValidDeviceReason(input.Get()) }, func() {
+							if v := strings.TrimSpace(input.GetUntracked()); ctx.Err() == nil && authchallenge.ValidDeviceReason(v) {
+								answer = v
+								win.Close()
+							}
+						})))
+			}
 			submit := func() {
 				if ctx.Err() != nil {
 					cancel()
@@ -158,11 +188,32 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 				body.Children = append(body.Children, text("短信接收号码 "+ch.Recipient, "text-sm"))
 			}
 			field := label
-			if ch.Kind == "qrcode" || ch.Kind == "test-device" {
+			if ch.Kind == "qrcode" {
+				hint := core.NewSignal(cx, "请用手机扫码并确认登录，确认后将自动继续。")
+				go func() {
+					err := ch.WaitForQR(func() {
+						cx.Post(func() { hint.Set("扫码成功，请在手机上确认登录。") })
+					})
+					cx.Post(func() {
+						if ctx.Err() != nil {
+							return
+						}
+						if err == nil {
+							answer = "确认"
+						} else {
+							action = err
+						}
+						win.Close()
+					})
+				}()
+				return box("flex-1 bg-background p-5 gap-4 justify-center",
+					core.Text{Class: "text-sm", ContentFunc: hint.Get},
+					core.Image{Class: "h-64 w-full", Source: core.ImageSource{Data: ch.Image}, ResizeMode: core.Contain},
+					text("请勿分享登录二维码。", "text-sm text-text-muted"),
+					box("flex-row justify-end", button("取消", false, nil, cancel)))
+			}
+			if ch.Kind == "test-device" {
 				field = "微信扫码后输入六位验证码"
-				if ch.Kind == "qrcode" {
-					field = "手机扫码同意登录后输入“确认”"
-				}
 				body.Children = append(body.Children, core.Image{Class: "h-64 w-full", Source: core.ImageSource{Data: ch.Image}, ResizeMode: core.Contain})
 			}
 			if ch.Kind == "alert" {
@@ -183,25 +234,27 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 			} else if page != nil {
 				field = "完整回调地址"
 				body.Children = append(body.Children,
-					text("请用企业微信扫码，在手机上确认后将自动继续登录。", "text-sm"),
+					text("请用"+ch.Scan.Name+"扫码，在手机上确认后将自动继续登录。", "text-sm"),
 					button("打开扫码页面", true, nil, func() { cx.OpenURL(page.URL, nil) }),
 					text("若未自动继续，可粘贴本次登录的完整 HTTPS 网关回调地址。请勿分享回调地址。", "text-sm"))
-				watchWeComPage(cx, page, func(callback string) {
+				watchScanPage(cx, page, func(result browserlogin.Result) {
 					if ctx.Err() != nil {
 						return
 					}
-					if callback == "" {
-						action = errors.New("企业微信扫码已超时，请重新登录")
+					if result.Err != nil {
+						action = result.Err
+					} else if result.Callback == "" {
+						action = errors.New(ch.Scan.Name + "扫码已超时，请重新登录")
 					}
-					answer = callback
+					answer = result.Callback
 					win.Close()
 				})
 			} else if ch.LoginURL != "" {
 				field = "完整回调地址"
 				login, _ := url.Parse(ch.LoginURL)
 				hint := "核对登录站点后在浏览器中登录。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。"
-				if ch.WeCom {
-					hint = "核对登录站点后，在浏览器中用企业微信登录，再粘贴本次登录的完整 HTTPS 网关回调地址。请勿分享登录链接或回调地址。"
+				if ch.Scan != nil {
+					hint = "核对登录站点后，在浏览器中用" + ch.Scan.Name + "登录，再粘贴本次登录的完整 HTTPS 网关回调地址。请勿分享登录链接或回调地址。"
 				}
 				body.Children = append(body.Children, text(hint, "text-sm"), text(login.Host, "text-sm font-semibold"), box("flex-row gap-2", button("前往浏览器登录", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) })))
 			}
@@ -242,7 +295,7 @@ func (c *controller) promptChallenge(ctx context.Context, path string, ch easyco
 
 // The window owns the listener. Closing it also discards queued callbacks
 // after a manual answer or cancellation.
-func watchWeComPage(cx *core.Scope, page *wecom.Page, receive func(string)) {
+func watchScanPage(cx *core.Scope, page *browserlogin.Page, receive func(browserlogin.Result)) {
 	done := cx.Context().Done()
 	go func() {
 		select {
@@ -285,6 +338,9 @@ func displayBindingQR(data []byte) ([]byte, error) {
 
 func selectionForm(cx *core.Scope, ch easyconnect.Challenge, cancel func(), submit func(string)) core.Node {
 	title, action := "请选择认证域", "继续登录"
+	if ch.Kind == "domain" && ch.Message != "" {
+		title = ch.Message
+	}
 	variant := ui.ButtonPrimary
 	if ch.Kind == "secondary" {
 		title = "请选择二次认证方式"

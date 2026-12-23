@@ -82,6 +82,8 @@ type conntrack struct {
 type conntrackMgr struct {
 	line       nodeLine
 	mu         sync.Mutex
+	localIP    netip.Addr
+	wireIP     netip.Addr
 	nextAuthID uint64
 	byKey      map[string]*conntrack
 	byOrigin   map[flowOrigin]*conntrack
@@ -91,6 +93,17 @@ type conntrackMgr struct {
 	maxEntries int
 	now        func() time.Time
 	closed     bool
+}
+
+func (m *conntrackMgr) updateVIP(local, wire netip.Addr) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Tokens and queued packets belong to the old source address. Keep
+	// nextAuthID monotonic so a late response cannot authorize a new flow.
+	for _, ct := range m.byKey {
+		m.removeLocked(ct, errConntrackEvicted)
+	}
+	m.localIP, m.wireIP = local, wire
 }
 
 func newConntrackMgr() *conntrackMgr {
@@ -135,9 +148,16 @@ func (m *conntrackMgr) getByAuthResponseIP(ip authIP) *conntrack {
 }
 
 func (m *conntrackMgr) getOrCreate(meta packetMeta, appID, nodeGroupID string) *conntrack {
-	origin := flowOrigin{meta.key, meta.alias}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.wireIP.IsValid() && !meta.srcIP.Equal(m.localIP.AsSlice()) {
+		return nil
+	}
+	if m.localIP != m.wireIP {
+		meta.srcIP = m.wireIP.AsSlice()
+		meta.key = connTrackKey(meta)
+	}
+	origin := flowOrigin{meta.key, meta.alias}
 	now := m.now()
 	m.removeExpiredLocked(now)
 	if ct := m.byOrigin[origin]; ct != nil {
@@ -201,7 +221,9 @@ func (m *conntrackMgr) observePacket(key string, packet []byte, incoming bool) b
 	defer m.mu.Unlock()
 	ct := m.byKey[key]
 	if ct == nil {
-		return false
+		// After a VIP change, never inject stale replies into the local
+		// interface or guess an untranslated destination for unknown flows.
+		return incoming && !m.closed && !m.wireIP.IsValid()
 	}
 	now := m.now()
 	ct.lastSeen = now
@@ -213,6 +235,9 @@ func (m *conntrackMgr) observePacket(key string, packet []byte, incoming bool) b
 	}
 	if incoming && (ct.authMeta.alias.IsValid() || ct.originalID != ct.authMeta.sourceID()) {
 		rewriteFlow(ipPacket, ct.authMeta.alias, true, ct.originalID)
+	}
+	if incoming && m.localIP != m.wireIP {
+		rewriteIP(ipPacket, m.localIP, false)
 	}
 	switch ipPacket.Protocol() {
 	case zctcpip.TCP:

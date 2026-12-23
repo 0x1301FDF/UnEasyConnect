@@ -24,7 +24,7 @@ func TestStreamUsesVPNDNSAndKeepsCheckedAddress(t *testing.T) {
 			other := netip.MustParseAddr("10.3.3.3")
 			tunnel := &easyconnect.Tunnel{IP: netip.MustParseAddr("172.20.0.5"), PacketConn: local}
 			checked := make(chan netip.Addr, 1)
-			tunnel.StreamDial = func(ctx context.Context, host string, port int, lookup func() (netip.Addr, error)) (net.Conn, error) {
+			tunnel.StreamDial = func(ctx context.Context, host string, port int, mapped bool, lookup func() (netip.Addr, error)) (net.Conn, error) {
 				got, err := lookup()
 				if err != nil {
 					return nil, err

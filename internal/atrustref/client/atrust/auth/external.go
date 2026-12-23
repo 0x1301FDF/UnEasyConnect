@@ -31,9 +31,10 @@ func sameGateway(u *url.URL, host string) bool {
 // Validate the complete callback before attaching gateway cookies and CSRF headers.
 // Never log or return URLs carrying tickets or authorization codes.
 func (s *Session) externalLogin(kind authchallenge.ExternalLoginKind, loginURL, domain, callback string) error {
-	return s.externalCallback(kind, loginURL, domain, callback, "")
+	return s.externalCallback(kind, AuthInfo{LoginURL: loginURL}, domain, callback, "")
 }
-func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginURL, domain, callback, override string) error {
+func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, info AuthInfo, domain, callback, override string) error {
+	loginURL := info.LoginURL
 	path, field := "/passport/v1/auth/cas", "ticket"
 	if kind == authchallenge.ExternalLoginOAuth2 {
 		path, field = "/passport/v1/auth/httpsOauth2", "code"
@@ -54,7 +55,7 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 		if err != nil {
 			return err
 		}
-		answer, err := s.challengeHandler.HandleExternalLogin(authchallenge.ExternalLoginChallenge{Kind: kind, LoginURL: loginURL, Message: "请输入本次登录的完整回调地址"})
+		answer, err := s.challengeHandler.HandleExternalLogin(authchallenge.ExternalLoginChallenge{Kind: kind, LoginURL: loginURL, Scan: info.scan, Message: "请输入本次登录的完整回调地址"})
 		if err != nil {
 			trace(diag.Result(err))
 			return err
@@ -79,7 +80,13 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 		trace("provider_error")
 		return errors.New("第三方登录未获授权，请重新登录")
 	}
-	if err != nil || len(q[field]) != 1 || strings.TrimSpace(q.Get(field)) == "" || len(q["sfDomain"]) > 1 || len(q["state"]) > 1 {
+	// DTFrameLogin returns authCode on current versions. Older
+	// deployments may return code instead. Preserve the original field.
+	newDing := info.scan != nil && info.scan.Mode == "ding_new"
+	if newDing && q.Has("authCode") && !q.Has("code") {
+		field = "authCode"
+	}
+	if err != nil || q.Has("loginTmpCode") || q.Has("tmp_code") || (q.Has("authCode") && field != "authCode") || len(q[field]) != 1 || strings.TrimSpace(q.Get(field)) == "" || len(q["sfDomain"]) > 1 || len(q["state"]) > 1 {
 		trace("invalid_parameters")
 		return errors.New("登录已取消或回调参数无效，请重新登录")
 	}
@@ -90,6 +97,14 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 	if state != "" && q.Get("state") != state {
 		trace("state_mismatch")
 		return errors.New("OAuth2 回调与本次登录不匹配")
+	}
+	if newDing {
+		if q.Has("supportNewAPI") && (len(q["supportNewAPI"]) != 1 || q.Get("supportNewAPI") != "1") {
+			trace("invalid_parameters")
+			return errors.New("新版钉钉回调参数无效")
+		}
+		q.Set("supportNewAPI", "1")
+		u.RawQuery = q.Encode()
 	}
 	// Rebuild the destination from the configured gateway, including its port.
 	req, err := http.NewRequest(http.MethodGet, s.baseURL+path+"?"+u.RawQuery, nil)
@@ -115,7 +130,7 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 		trace("rejected")
 		return fmt.Errorf("aTrust 未接受回调，授权可能已过期（HTTP %d），请重新登录", resp.StatusCode)
 	}
-	step, err := parsePortalStep(resp.Header.Get("Location"), s.baseHost, path == weComCallback)
+	step, err := parsePortalStep(resp.Header.Get("Location"), s.baseHost, IsScan(info.AuthType))
 	if err != nil {
 		trace("invalid_portal_result")
 		return errors.New("aTrust 未返回有效的登录票据，请重新登录")
@@ -126,22 +141,25 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 	return err
 }
 
+// BrowserLogin entries carry per-instance URLs and session state.
+func BrowserLogin(kind string) bool {
+	return IsScan(kind) || kind == "auth/cas" || kind == "auth/oauth2" || kind == "auth/httpsOauth2"
+}
+
 // ExternalLoginError lets a probe report unusable login entries without revealing their URLs.
 func (info AuthInfo) ExternalLoginError() error {
-	if info.weComProblem != "" {
-		return weComError(info.weComProblem)
+	if info.providerProblem != "" {
+		return info.providerError()
 	}
-	var kind authchallenge.ExternalLoginKind
-	switch info.AuthType {
-	case "auth/cas":
-		kind = authchallenge.ExternalLoginCAS
-	case "auth/dingtalk", "auth/govDingtalk", "auth/feishu", "auth/qywechat", "auth/oauth2", "auth/httpsOauth2":
-		kind = authchallenge.ExternalLoginOAuth2
-	default:
+	if !BrowserLogin(info.AuthType) {
 		return nil
 	}
+	kind := authchallenge.ExternalLoginOAuth2
+	if info.AuthType == "auth/cas" {
+		kind = authchallenge.ExternalLoginCAS
+	}
 	state, err := browserState(kind, info.LoginURL)
-	if err == nil && info.AuthType != "auth/cas" && info.AuthType != "auth/httpsOauth2" && info.AuthType != "auth/oauth2" && strings.TrimSpace(state) == "" {
+	if err == nil && IsScan(info.AuthType) && strings.TrimSpace(state) == "" {
 		return errors.New("第三方登录缺少有效会话标识")
 	}
 	return err

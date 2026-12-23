@@ -103,3 +103,26 @@ func TestATrustBrowserProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestATrustSameDomainProbe(t *testing.T) {
+	cfg := Config{probeSummary: true, ATrustMethod: "feishu", ATrustDomain: "office"}
+	entry := auth.AuthInfo{AuthType: "auth/feishu", LoginDomain: "office", AuthID: "private-a", LoginURL: "https://private-login/?state=private-state"}
+	entries := []auth.AuthInfo{entry, entry, entry}
+	entries[2].LoginDomain = "other"
+	for _, tc := range []struct{ id, want string }{
+		{"private-b", "连接时需从 2 个登录入口中选择一个"},
+		{"private-a", "同域登录入口缺少唯一的 authId"},
+	} {
+		entries[1].AuthID = tc.id
+		var out strings.Builder
+		if err := writeProbe(&out, &cfg, entries); err != nil {
+			t.Fatal(err)
+		}
+		summary := out.String()
+		if !strings.Contains(summary, tc.want) || strings.Contains(summary, "private-") ||
+			strings.Count(summary, "手动回调") != len(entries) ||
+			strings.Contains(summary, "当前登录方式和认证域匹配") != (tc.id != entry.AuthID) {
+			t.Errorf("unexpected probe summary %q", summary)
+		}
+	}
+}

@@ -109,7 +109,7 @@ func TestATrustQyWechatLogin(t *testing.T) {
 				}
 				prompts++
 				u, err := url.Parse(ch.LoginURL)
-				if ch.Kind != "oauth2" || !ch.WeCom || err != nil || u.Scheme != "https" || u.Host != "open.work.weixin.qq.com" || u.Path != "/wwopen/sso/qrConnect" {
+				if ch.Kind != "oauth2" || ch.Scan == nil || ch.Scan.Mode != "wecom" || err != nil || u.Scheme != "https" || u.Host != "open.work.weixin.qq.com" || u.Path != "/wwopen/sso/qrConnect" {
 					t.Fatal("expected a WeCom browser login challenge")
 				}
 				q := u.Query()
@@ -201,7 +201,7 @@ func TestATrustQyWechatProbe(t *testing.T) {
 			!strings.Contains(string(log), "source=instance result=redirect_gateway_mismatch") {
 			t.Fatal("missing diagnostic details")
 		}
-		if summary && (!strings.Contains(out.String(), "当前登录方式和认证域匹配") || !strings.Contains(out.String(), "回调地址与当前 HTTPS 网关或端口不一致")) {
+		if summary && (!strings.Contains(out.String(), "当前登录方式和认证域匹配") || !strings.Contains(out.String(), "回调地址与当前 HTTPS 网关或端口不一致") || strings.Count(out.String(), "本机扫码") != 1) {
 			t.Fatal("probe did not distinguish usable and unusable entries")
 		}
 		if !summary && !json.Valid([]byte(out.String())) {

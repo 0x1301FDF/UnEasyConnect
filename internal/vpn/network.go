@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -13,11 +14,19 @@ import (
 	"uneasyconnect/internal/easyconnect"
 )
 
+// A domain-aware packet transport may need an internal destination to keep
+// two hostnames on a shared IPv4 address distinct after the socket is opened.
+type packetRouter interface {
+	PrepareProxy(local netip.Addr, dns []netip.Addr)
+	ProxyTarget(protocol, host string, port int, lookup func() (netip.Addr, error)) (netip.Addr, error)
+}
+
 type Network struct {
 	network  *netstack.Net
 	resolver *HostResolver
 	device   tun.Device
 	tunnel   *easyconnect.Tunnel
+	router   packetRouter
 	once     sync.Once
 	errors   chan error
 	done     chan struct{}
@@ -35,6 +44,10 @@ func New(t *easyconnect.Tunnel, dns []netip.Addr, hosts ...map[string][]netip.Ad
 		return nil, err
 	}
 	n := &Network{resolver: resolver, network: network, device: device, tunnel: t, errors: make(chan error, 2), done: make(chan struct{})}
+	if router, ok := t.PacketConn.(packetRouter); ok {
+		router.PrepareProxy(t.IP, dns)
+		n.router = router
+	}
 	n.wg.Add(2)
 	go func() {
 		defer n.wg.Done()
@@ -106,27 +119,41 @@ func (n *Network) DialContext(ctx context.Context, network, address string) (net
 	if err != nil {
 		return nil, err
 	}
-	if (network == "tcp" || network == "tcp4") && n.tunnel.StreamDial != nil {
+	protocol := strings.TrimSuffix(network, "4")
+	if n.router != nil || protocol == "tcp" && n.tunnel.StreamDial != nil {
 		number, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || number == 0 {
-			return nil, errors.New("invalid TCP port")
+			return nil, errors.New("invalid proxy port")
+		}
+		dest, parseErr := netip.ParseAddr(host)
+		if parseErr != nil {
+			host, err = easyconnect.NormalizeHost(host)
+			if err != nil {
+				return nil, err
+			}
+		} else if !dest.Is4() {
+			return nil, errors.New("only IPv4 supported by local proxy")
 		}
 		// A stream dialer can use a domain directly. If it requests L3, keep
 		// the exact address it checked, including for rotating host mappings.
 		lookup := sync.OnceValues(func() (netip.Addr, error) {
-			if ip, err := netip.ParseAddr(host); err == nil {
-				if !ip.Is4() {
-					return netip.Addr{}, errors.New("only IPv4 TCP supported by local proxy")
-				}
-				return ip, nil
+			if dest.Is4() {
+				return dest, nil
 			}
 			return n.resolver.Lookup(ctx, host)
 		})
-		conn, err := n.tunnel.StreamDial(ctx, host, int(number), lookup)
-		if !errors.Is(err, easyconnect.ErrStreamUnhandled) {
-			return conn, err
+		if protocol == "tcp" && n.tunnel.StreamDial != nil {
+			conn, err := n.tunnel.StreamDial(ctx, host, int(number), len(n.resolver.hosts[host]) > 0, lookup)
+			if !errors.Is(err, easyconnect.ErrStreamUnhandled) {
+				return conn, err
+			}
 		}
-		ip, err := lookup()
+		var ip netip.Addr
+		if n.router != nil {
+			ip, err = n.router.ProxyTarget(protocol, host, int(number), lookup)
+		} else {
+			ip, err = lookup()
+		}
 		if err != nil {
 			return nil, err
 		}

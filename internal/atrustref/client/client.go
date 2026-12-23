@@ -3,13 +3,16 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"inet.af/netaddr"
 )
 
 var ErrResourceNotFound = errors.New("resource not found")
+var ErrResourceExcluded = fmt.Errorf("excluded by application: %w", ErrResourceNotFound)
 
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
 
@@ -43,6 +46,30 @@ type DomainResource struct {
 }
 
 type DomainResources map[string][]DomainResource
+
+// Select checks the exact name, then progressively shorter wildcard suffixes.
+// Within a name, a TCP short tunnel takes precedence over L3. A known name
+// with no grant for this port must not fall through to an unrelated IP rule.
+func (rules DomainResources) Select(name, protocol string, port int) (rule DomainResource, known bool) {
+	for name != "" {
+		grants := rules[name]
+		known = known || len(grants) > 0
+		if protocol == "tcp" {
+			if r, ok := MatchDomainResourceWhere(grants, protocol, port, func(r DomainResource) bool { return r.AppID != "" && !r.EnableTCPPrefL3 }); ok {
+				return r, true
+			}
+		}
+		if r, ok := MatchDomainResourceWhere(grants, protocol, port, func(r DomainResource) bool { return r.AppID != "" }); ok {
+			return r, true
+		}
+		i := strings.IndexByte(name[1:], '.')
+		if i < 0 {
+			break
+		}
+		name = name[i+1:]
+	}
+	return DomainResource{}, known
+}
 
 func MatchDomainResource(resources []DomainResource, network string, port int) (DomainResource, bool) {
 	return MatchDomainResourceWhere(resources, network, port, nil)

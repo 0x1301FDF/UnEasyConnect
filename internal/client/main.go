@@ -276,9 +276,12 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 			ac.SetLoginMethod(cfg.ATrustMethod)
 			ac.SetCaptchaType(cfg.ATrustCaptcha)
 			if cfg.ATrustMethod == "" && !reconnecting && !opts.NonInteractive {
-				ac.PasswordChange = &auth.PasswordChange{Old: cfg.Password, Prompt: func() (string, error) {
-					return cfg.requestPassword(ctx, easyconnect.PasswordPolicy{}, cfg.Password)
-				}, Saved: cfg.passwordChanged}
+				ac.PasswordChange = &auth.PasswordChange{Old: cfg.Password, Prompt: func(policy auth.PasswordPolicy) (string, string, error) {
+					return cfg.requestCredentials(ctx, PasswordRequest{
+						Username: cfg.Username, old: cfg.Password, Rename: policy.Rename,
+						MinLength: policy.MinLength, Message: policy.Message,
+					})
+				}, Saved: cfg.credentialsChanged}
 			}
 		}
 		c = ac

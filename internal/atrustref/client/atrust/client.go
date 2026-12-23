@@ -165,14 +165,16 @@ func (c *Client) SetIPUpdateHandler(handler func(net.IP) error) {
 	c.ipUpdateMu.Unlock()
 }
 
-func (c *Client) applyIPUpdate(ip net.IP) error {
+// applyIPUpdate reports whether the caller rebound its local stack. If the
+// interface has a fixed address, the L3 tunnel translates the VIP instead.
+func (c *Client) applyIPUpdate(ip net.IP) (bool, error) {
 	c.ipUpdateMu.RLock()
 	handler := c.ipUpdateHandler
 	c.ipUpdateMu.RUnlock()
 	if handler == nil {
-		return errors.New("network stack does not support virtual IP updates")
+		return false, nil
 	}
-	return handler(append(net.IP(nil), ip...))
+	return true, handler(append(net.IP(nil), ip...))
 }
 
 func (c *Client) IPSet() (*netaddr.IPSet, error) {

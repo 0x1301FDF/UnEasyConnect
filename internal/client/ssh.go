@@ -161,7 +161,7 @@ func sshFailure(log string) error {
 
 func runSSH(ctx context.Context, base *Config, path string, out io.Writer, reconnecting bool, ready func()) error {
 	// The listener and route exclusions belong to this attempt. Preserve any
-	// interactive VPN password change for the next automatic login.
+	// interactive VPN credential change for the next automatic login.
 	cfg := *base
 	// Custom SSH ProxyCommands may only expose the first hop via manual exclusions.
 	if cfg.Exclude != "" {
@@ -180,6 +180,8 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 	}
 
 	defer func() {
+		base.Username = cfg.Username
+		base.externalUsername = cfg.externalUsername
 		base.Password = cfg.Password
 		base.externalPassword = cfg.externalPassword
 		base.ATrustDomain = cfg.ATrustDomain

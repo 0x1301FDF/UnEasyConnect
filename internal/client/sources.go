@@ -409,7 +409,7 @@ func isCredential(k string) bool {
 
 func (c *Config) loginValues(ctx context.Context) error {
 	for _, key := range []string{"vpn.username", "vpn.password"} {
-		if key == "vpn.password" && c.externalPassword {
+		if key == "vpn.password" && c.externalPassword || key == "vpn.username" && c.externalUsername {
 			continue
 		}
 		if s, ok := c.sources[key]; ok {

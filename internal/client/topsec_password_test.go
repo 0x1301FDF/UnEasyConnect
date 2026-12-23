@@ -21,12 +21,12 @@ type topsecPasswordUI struct {
 	saved   bool
 }
 
-func (ui *topsecPasswordUI) PromptPassword(ctx context.Context, path string, req PasswordRequest) (string, error) {
+func (ui *topsecPasswordUI) PromptPassword(ctx context.Context, path string, req PasswordRequest) (PasswordAnswer, error) {
 	ui.prompts++
 	if req.Username != "admin" || req.Validate("old-password", "old-password") == nil {
-		return "", fmt.Errorf("incorrect password request")
+		return PasswordAnswer{}, fmt.Errorf("incorrect password request")
 	}
-	return "new-password", nil
+	return PasswordAnswer{Password: "new-password"}, nil
 }
 
 func (ui *topsecPasswordUI) PasswordSaved(path string, file ProfileFile, err error) {

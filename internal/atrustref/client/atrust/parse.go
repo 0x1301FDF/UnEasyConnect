@@ -115,7 +115,11 @@ func (c *Client) parseResource(resource []byte) error {
 				c.exclusions[appItem.ID] = append(c.exclusions[appItem.ID], appItem.ExcludeAddressList...)
 			}
 			for _, address := range appItem.AddressList {
-				if address.Protocol == "tcp" || address.Protocol == "udp" || address.Protocol == "all" {
+				if address.Protocol == "icmp" {
+					// ICMP has no transport port. Keep the protocol restriction.
+					address.Port = "0"
+				}
+				if address.Protocol == "tcp" || address.Protocol == "udp" || address.Protocol == "all" || address.Protocol == "icmp" {
 					// Handle port
 					portStr := address.Port
 					var portMin, portMax int
@@ -352,9 +356,9 @@ func normalizePolicyDomain(domain string) string {
 	return domain
 }
 
-// Exclusions belong to the selected application, including when a domain
+// Excluded checks only the selected application, including when a domain
 // is carried over an IP tunnel. Do not retry a denied target on another path.
-func (c *Client) excluded(app, host string, ip netip.Addr, protocol string, port int) bool {
+func (c *Client) Excluded(app, host string, ip netip.Addr, protocol string, port int) bool {
 	for _, rule := range c.exclusions[app] {
 		if rule.Protocol != "" && rule.Protocol != "all" && rule.Protocol != protocol {
 			continue

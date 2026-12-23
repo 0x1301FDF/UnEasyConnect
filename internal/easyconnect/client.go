@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"uneasyconnect/internal/browserlogin"
 	diag "uneasyconnect/internal/diagnostic"
 )
 
@@ -61,11 +62,12 @@ func MaskPhone(phone string) string {
 }
 
 type Challenge struct {
+	WaitForQR        func(onScanned func()) error // Wait for phone approval while displaying the QR code.
 	CanSwitchCaptcha bool
 	Message          string
 	CanRebindTOTP    bool
 	LoginURL         string
-	WeCom            bool // Enterprise WeChat uses a browser QR challenge.
+	Scan             *browserlogin.Scan
 	Recipient        string
 	Kind             string
 	Image            []byte

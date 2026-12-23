@@ -30,6 +30,7 @@ type SSHOptions struct {
 
 type Config struct {
 	sources          Sources
+	externalUsername bool
 	externalPassword bool
 	resolved         map[string]string
 	totpCode         string
@@ -653,8 +654,12 @@ type ATrustOptions struct {
 	AuthDomain  string `yaml:"auth_domain"`
 }
 
+func (o *ATrustOptions) ScanLogin() bool {
+	return o != nil && auth.IsScan("auth/"+o.LoginMethod)
+}
+
 func (o *ATrustOptions) BrowserLogin() bool {
-	return o != nil && (o.LoginMethod == "one_key" || o.LoginMethod == "portal" || o.LoginMethod == "dingtalk" || o.LoginMethod == "govDingtalk" || o.LoginMethod == "feishu" || o.LoginMethod == "qywechat" || o.LoginMethod == "oauth2" || o.LoginMethod == "cas" || o.LoginMethod == "https_oauth2")
+	return o != nil && (o.LoginMethod == "one_key" || o.LoginMethod == "portal" || o.ScanLogin() || o.LoginMethod == "oauth2" || o.LoginMethod == "cas" || o.LoginMethod == "https_oauth2")
 }
 
 type EasyConnectHIDOptions struct {

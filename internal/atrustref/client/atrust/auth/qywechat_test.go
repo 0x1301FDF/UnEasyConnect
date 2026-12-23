@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+const weComCallback = "/passport/v1/auth/qywechat"
+
 func TestWeComConfig(t *testing.T) {
 	const gateway = "vpn.example:8443"
 	const redirect = "https://" + gateway + weComCallback + "?sfDomain=office&extra=x%2By%26z"
@@ -48,8 +50,8 @@ func TestWeComConfig(t *testing.T) {
 			i := AuthInfo{AuthType: "auth/qywechat", LoginDomain: "office", providerConfigs: providerConfigs{QyWechatQrcodeConf: tc.raw}}
 			i.prepareProvider(gateway, global)
 			err := i.ExternalLoginError()
-			if i.weComProblem != tc.problem || (err != nil) != (tc.problem != "") {
-				t.Fatalf("problem %q, want %q", i.weComProblem, tc.problem)
+			if i.providerProblem != tc.problem || (err != nil) != (tc.problem != "") {
+				t.Fatalf("problem %q, want %q", i.providerProblem, tc.problem)
 			}
 			if err != nil {
 				if i.LoginURL != "" || strings.Contains(err.Error(), gateway) {
@@ -86,8 +88,8 @@ func TestWeComDirectEntry(t *testing.T) {
 	} {
 		info := AuthInfo{AuthType: "auth/qywechat", LoginURL: tc.login}
 		info.prepareProvider("gw.example", providerConfigs{})
-		if info.weComProblem != tc.problem || (info.ExternalLoginError() == nil) != (tc.problem == "") {
-			t.Fatal(info.weComProblem, tc.problem)
+		if info.providerProblem != tc.problem || (info.ExternalLoginError() == nil) != (tc.problem == "") {
+			t.Fatal(info.providerProblem, tc.problem)
 		}
 	}
 }

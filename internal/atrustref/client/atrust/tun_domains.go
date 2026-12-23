@@ -44,27 +44,6 @@ func newTUNDomains(o TUNOptions, rules client.DomainResources) *tunDomains {
 
 func (b *TUNConn) MappingNames() []string { return b.domains.Names }
 
-// Match an exact name first, then its longest matching wildcard suffix.
-// A wildcard never grants its own apex.
-func (d *tunDomains) match(name, proto string, port int) (client.DomainResource, bool) {
-	for name != "" {
-		if proto == "tcp" {
-			if rule, ok := client.MatchDomainResourceWhere(d.rules[name], proto, port, func(r client.DomainResource) bool { return r.AppID != "" && !r.EnableTCPPrefL3 }); ok {
-				return rule, true
-			}
-		}
-		if rule, ok := client.MatchDomainResource(d.rules[name], proto, port); ok && rule.AppID != "" {
-			return rule, true
-		}
-		i := strings.IndexByte(name[1:], '.')
-		if i < 0 {
-			break
-		}
-		name = name[i+1:]
-	}
-	return client.DomainResource{}, false
-}
-
 func (d *tunDomains) target(ip netip.Addr) (tunTarget, bool) {
 	if !d.Pool.Contains(ip) {
 		return tunTarget{}, false
@@ -138,6 +117,12 @@ func (b *TUNConn) Lookup(ctx context.Context, host string) (netip.Addr, error) {
 	if err := ctx.Err(); err != nil {
 		return netip.Addr{}, err
 	}
+	return d.allocate(target)
+}
+
+// Both the OS interface and the proxy's private stack need a distinct
+// destination per (name, IPv4), even if multiple grants share an address.
+func (d *tunDomains) allocate(target tunTarget) (netip.Addr, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if ip, ok := d.byName[target]; ok {
@@ -175,8 +160,8 @@ func (b *TUNConn) shortTarget(ip netip.Addr, port int) (context.Context, *net.TC
 	if a.name == "" {
 		return nil, nil, false
 	}
-	rule, ok := b.domains.match(a.name, "tcp", port)
-	if !ok || rule.EnableTCPPrefL3 {
+	rule, _ := b.domains.rules.Select(a.name, "tcp", port)
+	if rule.AppID == "" || rule.EnableTCPPrefL3 {
 		return nil, nil, false
 	}
 	// An explicit mapping takes priority over gateway-side resolution.

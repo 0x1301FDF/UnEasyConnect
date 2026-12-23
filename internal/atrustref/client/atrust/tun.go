@@ -142,25 +142,12 @@ func (b *TUNConn) routePacket(packet zctcpip.IPv4Packet) error {
 		if alias.name == "" || (protocol == zctcpip.ICMP && packet.Payload()[0] != zctcpip.ICMPTypePingRequest) {
 			return nil
 		}
-		proto := protoName(int(protocol))
-		rule, ok := b.domains.match(alias.name, proto, port)
-		if !ok || b.client.excluded(rule.AppID, alias.name, alias.real, proto, port) {
-			return nil
-		}
-		if protocol == zctcpip.TCP && !rule.EnableTCPPrefL3 {
-			return b.injectTCP(packet)
-		}
-		if !alias.real.Is4() {
-			return nil
-		}
-		translated := bytes.Clone(packet)
-		rewriteIP(translated, alias.real, false)
-		return b.l3.writeDomainPacket(translated, rule.AppID, rule.NodeGroupID, alias.name, dest)
+		return b.l3.routeAlias(packet, alias, dest, b.injectTCP)
 	}
 	if protocol == zctcpip.TCP {
 		addr := net.TCPAddr{IP: packet.DestinationIP(), Port: port}
 		if rule, ok := matchTCPIPResource(b.client.resourceIndex, &addr, false); ok {
-			if rule.AppID == "" || b.client.excluded(rule.AppID, "", dest, "tcp", port) {
+			if rule.AppID == "" || b.client.Excluded(rule.AppID, "", dest, "tcp", port) {
 				return nil
 			}
 			return b.injectTCP(packet)
@@ -168,6 +155,28 @@ func (b *TUNConn) routePacket(packet zctcpip.IPv4Packet) error {
 	}
 	_, err := b.l3.Write(packet)
 	return err
+}
+
+func (c *L3Conn) routeAlias(packet zctcpip.IPv4Packet, alias tunTarget, dest netip.Addr, short func([]byte) error) error {
+	proto := protoName(int(packet.Protocol()))
+	port := int(binary.BigEndian.Uint16(packet.Payload()[2:]))
+	client := c.l3Tunnel.client
+	rule, _ := client.domainResources.Select(alias.name, proto, port)
+	if rule.AppID == "" || client.Excluded(rule.AppID, alias.name, alias.real, proto, port) {
+		return nil
+	}
+	if proto == "tcp" && !rule.EnableTCPPrefL3 {
+		if short == nil {
+			return nil
+		}
+		return short(packet)
+	}
+	if !alias.real.Is4() {
+		return nil
+	}
+	translated := bytes.Clone(packet)
+	rewriteIP(translated, alias.real, false)
+	return c.writeDomainPacket(translated, rule.AppID, rule.NodeGroupID, alias.name, dest)
 }
 
 func (b *TUNConn) injectTCP(packet []byte) error {

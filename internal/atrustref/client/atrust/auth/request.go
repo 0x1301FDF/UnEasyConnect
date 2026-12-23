@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"uneasyconnect/internal/atrust/wecom"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
 	diag "uneasyconnect/internal/diagnostic"
@@ -166,12 +165,12 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	for i := range re.Data.AuthServerInfoList {
 		info := &re.Data.AuthServerInfoList[i]
 		info.prepareProvider(s.baseHost, re.Data.providerConfigs)
-		if info.AuthType == "auth/qywechat" && needTicket {
-			result := info.weComProblem
+		if info.scan != nil && needTicket {
+			result := info.providerProblem
 			if result == "" {
 				result = "ok"
 			}
-			diag.Printf(s.ctx, "atrust.qywechat index=%d source=%s result=%s sdk=%t", i, info.weComSource, result, wecom.IsSDK(info.LoginURL))
+			diag.Printf(s.ctx, "atrust.%s index=%d source=%s result=%s sdk=%t mode=%s", strings.TrimPrefix(info.AuthType, "auth/"), i, info.providerSource, result, info.scan.Automatic(), info.scan.Mode)
 		}
 	}
 	return isLogin, re.Data.AuthServerInfoList, nil
@@ -348,6 +347,7 @@ func (v *gatewayFlag) UnmarshalJSON(b []byte) error {
 }
 
 type authStepData struct {
+	passwordPolicyData
 	PolicyID             string `json:"policyId"`
 	Message              string
 	GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
@@ -368,18 +368,19 @@ type authStepData struct {
 }
 
 type authStep struct {
-	PolicyID   string
-	Alert      string
-	Rebinding  bool
-	ActionType string
-	ReportEnv  bool
-	Ticket     string
-	TaskID     string
-	Nonce      string
-	Options    []authServiceInfo
-	Service    string
-	AuthID     string
-	SMSMode    smsMode
+	PasswordPolicy PasswordPolicy
+	PolicyID       string
+	Alert          string
+	Rebinding      bool
+	ActionType     string
+	ReportEnv      bool
+	Ticket         string
+	TaskID         string
+	Nonce          string
+	Options        []authServiceInfo
+	Service        string
+	AuthID         string
+	SMSMode        smsMode
 }
 
 // Match by method and ID before considering older responses with only an ID.
@@ -442,6 +443,9 @@ func authStepFromData(data authStepData) authStep {
 	}
 	if step.Service == "auth/token" && len(data.NextServiceList) == 0 {
 		step.Service = tokenService(data.SubType)
+	}
+	if step.Service == "auth/modifyPwd" {
+		step.PasswordPolicy = data.passwordPolicyData.policy()
 	}
 	if step.Service == "auth/sms" {
 		step.SMSMode = smsWithoutAuthID
@@ -756,14 +760,14 @@ func (s *Session) checkCode() ([]byte, error) {
 	return body, nil
 }
 
-func parsePortalStep(redirectLocation, baseHost string, weCom bool) (authStep, error) {
+func parsePortalStep(redirectLocation, baseHost string, scan bool) (authStep, error) {
 	redirectURL, err := url.Parse(redirectLocation)
 	if err != nil || strings.Contains(redirectLocation, "#") {
 		return authStep{}, fmt.Errorf("aTrust 登录跳转地址无效")
 	}
 	// qrcode_middle.html is a gateway response to the verified callback.
 	// Never accept a portal URL pasted into the browser challenge itself.
-	middle := weCom && redirectURL.EscapedPath() == "/portal/qrcode_middle.html"
+	middle := scan && redirectURL.EscapedPath() == "/portal/qrcode_middle.html"
 	if middle && strings.HasPrefix(redirectLocation, "/portal/") {
 		redirectURL.Scheme, redirectURL.Host = "https", baseHost
 	}
@@ -780,19 +784,24 @@ func parsePortalStep(redirectLocation, baseHost string, weCom bool) (authStep, e
 			return authStep{}, err
 		}
 	}
+	if len(queries["type"]) > 1 || queries.Get("type") == "common_error" || queries.Has("error") {
+		return authStep{}, fmt.Errorf("aTrust 浏览器认证失败")
+	}
+	// shortcut.html reads nextService separately. qrcode_middle.html also
+	// accepts scan metadata next to data. Never overwrite conflicting values.
+	fields := map[string]*string{"nextService": &data.NextService}
 	if middle {
-		if len(queries["type"]) > 1 || queries.Get("type") == "common_error" || queries.Has("error") {
-			return authStep{}, fmt.Errorf("企业微信扫码认证失败")
+		fields["ticket"], fields["authId"], fields["taskId"] = &data.Ticket, &data.AuthID, &data.TaskID
+		fields["actionType"], fields["subType"], fields["policyId"] = &data.ActionType, &data.SubType, &data.PolicyID
+	}
+	for name, dst := range fields {
+		if !queries.Has(name) {
+			continue
 		}
-		// The scan page also receives scalar fields alongside the JSON object.
-		for name, dst := range map[string]*string{"ticket": &data.Ticket, "nextService": &data.NextService, "authId": &data.AuthID, "taskId": &data.TaskID} {
-			if queries.Has(name) {
-				if len(queries[name]) != 1 || *dst != "" && *dst != queries.Get(name) {
-					return authStep{}, fmt.Errorf("企业微信扫码认证结果冲突")
-				}
-				*dst = queries.Get(name)
-			}
+		if len(queries[name]) != 1 || *dst != "" && *dst != queries.Get(name) {
+			return authStep{}, fmt.Errorf("aTrust 浏览器认证结果冲突")
 		}
+		*dst = queries.Get(name)
 	}
 	if data.Ticket == "" && data.NextService == "" {
 		return authStep{}, fmt.Errorf("invalid portal data")

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -488,8 +489,9 @@ func calcXRequestSig(key []byte, data []byte) string {
 
 // HasL3TCP applies the same protocol, range and port checks as packet writes.
 func (c *Client) HasL3TCP(ip net.IP, port int) bool {
-	_, ok := matchL3IPResource(c.resourceIndex, ip, "tcp", port)
-	return ok
+	rule, ok := matchL3IPResource(c.resourceIndex, ip, "tcp", port)
+	dst, valid := netip.AddrFromSlice(ip.To4())
+	return ok && valid && rule.AppID != "" && !c.Excluded(rule.AppID, "", dst, "tcp", port)
 }
 
 func matchTCPIPResource(index *ipresource.Index, addr *net.TCPAddr, ignoreTCPPrefL3 bool) (client.IPResource, bool) {
@@ -528,6 +530,7 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 	appID := ""
 	nodeGroupID := ""
 	domain := ""
+	host, _ := ctx.Value(resolve.ContextKeyResolveHost).(string)
 	addrPretend := true
 	ignoreTCPPrefL3 := resolve.IgnoreTCPPrefL3(ctx)
 	if resource, ok := ctx.Value(resolve.ContextKeyDomainResource).(client.DomainResource); ok {
@@ -536,9 +539,7 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 		}
 		appID = resource.AppID
 		nodeGroupID = resource.NodeGroupID
-		if res := ctx.Value(resolve.ContextKeyResolveHost); res != nil {
-			domain = res.(string)
-		}
+		domain = host
 		addrPretend = resource.AddrPretend
 	}
 	if appID == "" {
@@ -551,6 +552,13 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 	}
 	if appID == "" {
 		return nil, fmt.Errorf("host:%s port:%d is not resource: %w", addr.IP, addr.Port, client.ErrResourceNotFound)
+	}
+	dst, _ := netip.AddrFromSlice(addr.IP.To4())
+	if domain != "" && addrPretend {
+		dst = netip.Addr{}
+	}
+	if c.Excluded(appID, host, dst, "tcp", addr.Port) {
+		return nil, client.ErrResourceExcluded
 	}
 
 	procName := "google-chrome-stable"

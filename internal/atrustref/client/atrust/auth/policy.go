@@ -16,19 +16,87 @@ import (
 
 var ErrPasswordChange = errors.New("网关要求修改密码")
 
-func (s *Session) modifyPassword() (authStep, error) {
+type PasswordPolicy struct {
+	Rename    bool
+	MinLength int
+	Message   string
+}
+
+type passwordPolicyData struct {
+	ModifyPwdCode    json.RawMessage `json:"modifyPwdCode"`
+	ModifyPwdMessage string          `json:"modifyPwdMessage"`
+	PwdRulePrompt    string          `json:"pwdRulePrompt"`
+	PswStrategy      json.RawMessage `json:"pswStrategy"`
+}
+
+func (d passwordPolicyData) policy() PasswordPolicy {
+	// Only these two policies show an editable account field in the
+	// gateway's reset form. Ignore missing or unrelated optional codes.
+	var p PasswordPolicy
+	switch string(d.ModifyPwdCode) {
+	case "75500402", "75500404", `"75500402"`, `"75500404"`:
+		p.Rename = true
+	}
+	var strategy struct {
+		EnablePswLength struct {
+			Enable gatewayFlag
+			Value  json.Number
+		}
+	}
+	if json.Unmarshal(d.PswStrategy, &strategy) == nil && strategy.EnablePswLength.Enable {
+		if n, err := strategy.EnablePswLength.Value.Int64(); err == nil && n > 0 && n <= 128 {
+			p.MinLength = int(n)
+		}
+	}
+	var hints []string
+	for _, hint := range []string{d.ModifyPwdMessage, d.PwdRulePrompt} {
+		hint = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, hint))
+		if hint != "" && !strings.Contains(hint, "<") && len([]rune(hint)) <= 400 {
+			hints = append(hints, hint)
+		}
+	}
+	p.Message = strings.Join(hints, "\n")
+	return p
+}
+
+func ValidateNewUsername(name string) error {
+	if name == "" {
+		return errors.New("请输入新账号名")
+	}
+	if len([]rune(name)) > 128 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return errors.New("新账号名最多 128 个字符，不能包含控制字符")
+	}
+	return nil
+}
+
+func (s *Session) modifyPassword(policy PasswordPolicy) (authStep, error) {
 	pc := s.passwordChange
 	if pc == nil || pc.Old == "" || pc.Prompt == nil || pc.Saved == nil || s.nonInteractive {
 		return authStep{}, fmt.Errorf("%w，请手动使用密码登录", ErrPasswordChange)
 	}
 	// Never submit a second change in the same authentication chain.
 	s.passwordChange = nil
-	next, err := pc.Prompt()
+	name, next, err := pc.Prompt(policy)
 	if err != nil {
 		return authStep{}, fmt.Errorf("%w：%w", ErrPasswordChange, err)
 	}
-	if next == "" || next == pc.Old || s.antiReplayRand == "" {
+	if next == "" || next == pc.Old || len([]rune(next)) < policy.MinLength || s.antiReplayRand == "" {
 		return authStep{}, fmt.Errorf("%w，新密码或网关随机数无效", ErrPasswordChange)
+	}
+	form := url.Values{}
+	if policy.Rename {
+		name = strings.TrimSpace(name)
+		if err := ValidateNewUsername(name); err != nil {
+			return authStep{}, fmt.Errorf("%w，%w", ErrPasswordChange, err)
+		}
+		form.Set("newUserName", name)
+	} else {
+		name = ""
 	}
 	oldEnc, err := s.encryptChallengeResponse(pc.Old)
 	if err != nil {
@@ -39,20 +107,30 @@ func (s *Session) modifyPassword() (authStep, error) {
 		return authStep{}, err
 	}
 	var r stepResponse
-	err = s.passportJSON("auth/modifyPwd", nil, url.Values{"oldPassword": {oldEnc}, "newPassword": {newEnc}}, &r)
+	form.Set("oldPassword", oldEnc)
+	form.Set("newPassword", newEnc)
+	err = s.passportJSON("auth/modifyPwd", nil, form, &r)
 	if err != nil || r.Code == nil {
 		return authStep{}, fmt.Errorf("%w，提交结果未知，请核实后手动连接", ErrPasswordChange)
 	}
 	if *r.Code != 0 {
 		return authStep{}, fmt.Errorf("%w，修改未成功（%d）", ErrPasswordChange, *r.Code)
 	}
-	pc.Saved(next)
+	if name != "" {
+		// Later RADIUS challenges include the fully qualified username.
+		if at := strings.LastIndexByte(s.username, '@'); at >= 0 {
+			s.username = name + s.username[at:]
+		} else {
+			s.username = name
+		}
+	}
+	pc.Saved(name, next)
 	return authStepFromData(r.Data), nil
 }
 
 func (s *Session) confirmAlert(step authStep) (authStep, error) {
 	if step.PolicyID != "" && !s.nonInteractive {
-		notice, err := s.policyNotice(step.PolicyID)
+		notice, err := s.policyNotice(step.PolicyID, step.ActionType)
 		if err != nil {
 			return authStep{}, err
 		}
@@ -122,7 +200,7 @@ func (s *Session) testDevice() (authStep, error) {
 	return s.requestStep("auth/testDevice", nil, map[string]string{"action": "verify", "code": answer.Code})
 }
 
-func (s *Session) policyNotice(id string) (string, error) {
+func (s *Session) policyNotice(id, actionType string) (string, error) {
 	q := WithSharedParams(url.Values{"policyId": {id}})
 	req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.baseURL+"/controller/v1/public/policyInfo?"+q.Encode(), nil)
 	if err != nil {
@@ -143,6 +221,17 @@ func (s *Session) policyNotice(id string) (string, error) {
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil || r.Code == nil || *r.Code != 0 {
 		return "", errors.New("无法读取网关策略告警")
+	}
+	// When an explicit action is supplied, never confirm the other
+	// phase's text. Older gateways sometimes omit the action entirely.
+	switch actionType {
+	case "effect":
+		return r.Data.Effect.Args.NoticeContent, nil
+	case "prevEffect":
+		return r.Data.PrevEffect.Args.NoticeContent, nil
+	case "":
+	default:
+		return "", errors.New("无法确定网关策略告警的适用阶段")
 	}
 	if n := r.Data.PrevEffect.Args.NoticeContent; n != "" {
 		return n, nil

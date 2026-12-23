@@ -100,6 +100,8 @@ func writeProbe(out io.Writer, cfg *Config, result any) error {
 		b.WriteString("aTrust · 网关公布的登录方式和认证域\n")
 		selected := atrust.AuthType(cfg.ATrustMethod)
 		match := false
+		seen := map[[2]string]bool{}
+		ambiguous := false
 		for _, item := range p {
 			name := atrust.LoginMethodName(item.AuthType)
 			if (item.AuthType == "auth/cas" || item.AuthType == "auth/httpsOauth2") && item.SubType != "" {
@@ -107,15 +109,34 @@ func writeProbe(out io.Writer, cfg *Config, result any) error {
 			}
 			if err := item.ExternalLoginError(); err != nil {
 				name += "（" + err.Error() + "）"
-			} else if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
-				match = true
+			} else {
+				if auth.IsScan(item.AuthType) {
+					if item.AutomaticScan() {
+						name += " · 本机扫码"
+					} else {
+						name += " · 手动回调"
+					}
+				}
+				if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
+					match = true
+					if auth.BrowserLogin(selected) {
+						key := [2]string{item.LoginDomain, item.AuthID}
+						ambiguous = ambiguous || seen[key]
+						seen[key] = true
+					}
+				}
 			}
 			fmt.Fprintf(&b, "%s  %s  %s\n", name, probeLabel(item.AuthName), probeLabel(item.LoginDomain))
 		}
 		if selected == "portal" || selected == "auth/one_key" {
 			b.WriteString("需要同一网关的官方客户端会话，检测期间不会连接本机服务。\n")
+		} else if ambiguous {
+			b.WriteString("同域登录入口缺少唯一的 authId，请核对网关配置\n")
 		} else if match {
 			b.WriteString("当前登录方式和认证域匹配\n")
+			if len(seen) > 1 {
+				fmt.Fprintf(&b, "连接时需从 %d 个登录入口中选择一个\n", len(seen))
+			}
 		} else {
 			b.WriteString("未找到匹配且可用的登录入口，请核对登录方式和认证域\n")
 		}

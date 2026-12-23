@@ -1,4 +1,4 @@
-package wecom
+package browserlogin
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const sample = EntryURL + "?appid=app&agentid=10001&login_type=jssdk&state=st&redirect_uri=https%3A%2F%2Fgw.example%2Fpassport%2Fv1%2Fauth%2Fqywechat"
+const sample = WeComURL + "?appid=app&agentid=10001&login_type=jssdk&state=st&redirect_uri=https%3A%2F%2Fgw.example%2Fpassport%2Fv1%2Fauth%2Fqywechat"
 
 func TestSDKEntry(t *testing.T) {
 	for _, entry := range []string{
@@ -20,14 +20,14 @@ func TestSDKEntry(t *testing.T) {
 		strings.Replace(sample, "https%3A", "http%3A", 1),
 		strings.Replace(sample, "login_type=jssdk", "login_type=other", 1),
 	} {
-		if IsSDK(entry) {
+		if New("auth/qywechat", entry, "", 0).Automatic() {
 			t.Error("unexpected automatic browser login")
 		}
 	}
 }
 
 func TestPage(t *testing.T) {
-	p, err := Start(t.Context(), sample)
+	p, err := New("auth/qywechat", sample, "", 0).Start(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestPage(t *testing.T) {
 	request("GET", u.Path, "other.example", origin, "", 404)
 	request("HEAD", u.Path, u.Host, origin, "", 204)
 	html := request("GET", u.Path, u.Host, origin, "", 200)
-	for _, s := range []string{"gw.example", "ask_usePostMessage", "event.origin !== provider", "event.source !== frame.contentWindow", "frame.src =", EntryURL} {
+	for _, s := range []string{"gw.example", "ask_usePostMessage", "event.origin !== provider", "event.source !== frame.contentWindow", "frame.src =", WeComURL} {
 		if !strings.Contains(html, s) {
 			t.Error("missing browser content", s)
 		}
@@ -78,7 +78,7 @@ func TestPage(t *testing.T) {
 	request("POST", u.Path, u.Host, origin, answer, 204)
 	select {
 	case value := <-p.Callback:
-		if value != answer {
+		if value.Callback != answer || value.Err != nil {
 			t.Fatal("wrong callback")
 		}
 	case <-time.After(2 * time.Second):
@@ -92,7 +92,7 @@ func TestPage(t *testing.T) {
 func TestPageCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	p, err := Start(ctx, sample)
+	p, err := New("auth/qywechat", sample, "", 0).Start(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

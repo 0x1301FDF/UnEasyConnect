@@ -20,6 +20,9 @@ type fakeStream struct {
 	dial    func(context.Context, *net.TCPAddr) (net.Conn, error)
 }
 
+func (f fakeStream) Excluded(_ string, host string, _ netip.Addr, _ string, _ int) bool {
+	return host == "blocked.example"
+}
 func (f fakeStream) DomainResources() (refclient.DomainResources, error) { return f.domains, nil }
 func (f fakeStream) HasL3TCP(ip net.IP, port int) bool                   { return port == 80 && f.l3.Equal(ip) }
 func (f fakeStream) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, error) {
@@ -42,9 +45,10 @@ func TestStreamDomainSelection(t *testing.T) {
 		{"Git.Example.", 80, "exact", "git.example", "0.0.0.0", nil},
 		{"git.example", 443, "wild", "git.example", ip.String(), nil},
 		{"a.b.example", 80, "wild", "a.b.example", ip.String(), nil},
-		{"otherexample", 80, "", "", ip.String(), nil},
+		{"otherexample", 80, "", "otherexample", ip.String(), nil},
 		{"l3.example", 80, "", "", "", easyconnect.ErrStreamUnhandled},
-		{"l3.example", 443, "", "", "", refclient.ErrResourceNotFound},
+		{"l3.example", 443, "", "", "", easyconnect.ErrStreamUnhandled},
+		{"blocked.example", 80, "", "", "", refclient.ErrResourceNotFound},
 	} {
 		t.Run(net.JoinHostPort(tc.host, fmt.Sprint(tc.port)), func(t *testing.T) {
 			called := false
@@ -59,9 +63,9 @@ func TestStreamDomainSelection(t *testing.T) {
 				right.Close()
 				return left, nil
 			}
-			conn, err := newStreamDial(core)(t.Context(), tc.host, tc.port, func() (netip.Addr, error) {
-				if tc.app == "exact" {
-					t.Fatal("node-resolved domain requested DNS")
+			conn, err := newStreamDial(core)(t.Context(), tc.host, tc.port, false, func() (netip.Addr, error) {
+				if tc.app == "exact" || tc.dst == "" {
+					t.Fatal("unexpected lookup before packet routing")
 				}
 				return ip, nil
 			})
@@ -75,11 +79,49 @@ func TestStreamDomainSelection(t *testing.T) {
 	}
 }
 
+func TestStreamPrefersShortTunnelAndRespectsExclusions(t *testing.T) {
+	short := refclient.DomainResource{AppID: "short", Protocol: "tcp", PortMin: 80, PortMax: 80, AddrPretend: true}
+	long := refclient.DomainResource{AppID: "long", Protocol: "tcp", PortMin: 80, PortMax: 80, EnableTCPPrefL3: true}
+	ip := netip.MustParseAddr("10.1.1.1")
+	for _, order := range [][]refclient.DomainResource{{long, short}, {short, long}} {
+		core := fakeStream{domains: refclient.DomainResources{"example": order}, l3: ip.AsSlice()}
+		core.dial = func(ctx context.Context, addr *net.TCPAddr) (net.Conn, error) {
+			rule, _ := ctx.Value(resolve.ContextKeyDomainResource).(refclient.DomainResource)
+			if rule.AppID != short.AppID || !rule.AddrPretend || !addr.IP.IsUnspecified() {
+				t.Fatalf("unexpected selection %v %v", rule, addr)
+			}
+			return nil, refclient.ErrResourceExcluded
+		}
+		dial := newStreamDial(core)
+		for _, port := range []int{80, 443} {
+			_, err := dial(t.Context(), "example", port, false, func() (netip.Addr, error) {
+				t.Fatal("unexpected DNS query")
+				return netip.Addr{}, nil
+			})
+			if !errors.Is(err, refclient.ErrResourceNotFound) {
+				t.Fatal("retried a refused domain on L3", err)
+			}
+		}
+	}
+	core := fakeStream{l3: ip.AsSlice(), dial: func(context.Context, *net.TCPAddr) (net.Conn, error) {
+		return nil, refclient.ErrResourceExcluded
+	}}
+	_, err := newStreamDial(core)(t.Context(), ip.String(), 80, false, func() (netip.Addr, error) { return ip, nil })
+	if !errors.Is(err, refclient.ErrResourceExcluded) {
+		t.Fatal("retried an excluded short-tunnel IP on L3", err)
+	}
+}
+
 func TestStreamUsesMappedIPAndRejectsOnlyOneConnection(t *testing.T) {
 	local, remote := net.Pipe()
 	defer remote.Close()
 	ip := netip.MustParseAddr("10.2.2.2")
-	core := fakeStream{dial: func(_ context.Context, addr *net.TCPAddr) (net.Conn, error) {
+	core := fakeStream{domains: refclient.DomainResources{
+		"git.example": {{AppID: "mapped", Protocol: "tcp", PortMin: 80, PortMax: 80, AddrPretend: true}},
+	}, dial: func(ctx context.Context, addr *net.TCPAddr) (net.Conn, error) {
+		if rule, ok := ctx.Value(resolve.ContextKeyDomainResource).(refclient.DomainResource); ok && rule.AddrPretend {
+			t.Fatal("explicit mapping ignored")
+		}
 		if !addr.IP.Equal(net.IP(ip.AsSlice())) {
 			t.Fatalf("unexpected IP %v", addr)
 		}
@@ -113,7 +155,7 @@ func TestStreamNoFallbackOnDNSOrTransportError(t *testing.T) {
 	core := fakeStream{l3: net.ParseIP("10.1.1.1"), dial: func(context.Context, *net.TCPAddr) (net.Conn, error) { return nil, failure }}
 	dial := newStreamDial(core)
 	for _, lookupErr := range []error{nil, context.DeadlineExceeded} {
-		_, err := dial(t.Context(), "git.example", 80, func() (netip.Addr, error) { return netip.MustParseAddr("10.1.1.1"), lookupErr })
+		_, err := dial(t.Context(), "git.example", 80, false, func() (netip.Addr, error) { return netip.MustParseAddr("10.1.1.1"), lookupErr })
 		if lookupErr != nil && err != lookupErr || lookupErr == nil && err != failure {
 			t.Fatal(err)
 		}
@@ -128,7 +170,7 @@ func TestStreamIPRequiresL3GrantAfterTCPMiss(t *testing.T) {
 	dial := newStreamDial(core)
 	for _, host := range []string{"git.example", ip.String()} {
 		for port, want := range map[int]error{80: easyconnect.ErrStreamUnhandled, 443: refclient.ErrResourceNotFound} {
-			_, err := dial(t.Context(), host, port, func() (netip.Addr, error) { return ip, nil })
+			_, err := dial(t.Context(), host, port, false, func() (netip.Addr, error) { return ip, nil })
 			if !errors.Is(err, want) {
 				t.Fatalf("%s:%d got %v, want %v", host, port, err, want)
 			}

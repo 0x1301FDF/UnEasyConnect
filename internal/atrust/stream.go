@@ -15,13 +15,14 @@ import (
 
 type streamCore interface {
 	DomainResources() (refclient.DomainResources, error)
+	Excluded(app, host string, ip netip.Addr, protocol string, port int) bool
 	HasL3TCP(net.IP, int) bool
 	DialTCP(context.Context, *net.TCPAddr) (net.Conn, error)
 }
 
 func newStreamDial(core streamCore) easyconnect.StreamDialFunc {
 	var tcp, l3, miss, dns sync.Once
-	return func(ctx context.Context, host string, port int, lookup func() (netip.Addr, error)) (net.Conn, error) {
+	return func(ctx context.Context, host string, port int, mapped bool, lookup func() (netip.Addr, error)) (net.Conn, error) {
 		var domain refclient.DomainResource
 		if _, err := netip.ParseAddr(host); err != nil {
 			host, err = easyconnect.NormalizeHost(host)
@@ -32,11 +33,26 @@ func newStreamDial(core streamCore) easyconnect.StreamDialFunc {
 			if err != nil {
 				return nil, err
 			}
-			domain, _ = matchStreamDomain(rules, host, port)
+			var known bool
+			domain, known = rules.Select(host, "tcp", port)
+			if known && (domain.AppID == "" || core.Excluded(domain.AppID, host, netip.Addr{}, "tcp", port)) {
+				miss.Do(func() { diagnostic.Printf(ctx, "atrust.stream result=no_resource") })
+				return nil, refclient.ErrResourceNotFound
+			}
+			if domain.EnableTCPPrefL3 {
+				// ProxyTarget resolves and binds this name to a private stack
+				// destination. Never require an unrelated IP grant for it.
+				l3.Do(func() { diagnostic.Printf(ctx, "atrust.stream channel=l3") })
+				return nil, easyconnect.ErrStreamUnhandled
+			}
+			if mapped {
+				domain.AddrPretend = false
+			}
+			ctx = context.WithValue(ctx, resolve.ContextKeyResolveHost, host)
 		}
 		addr := &net.TCPAddr{IP: net.IPv4zero, Port: port}
 		// Only a node-resolved TCP domain can be dialed without an IPv4 address.
-		if domain.AppID == "" || domain.EnableTCPPrefL3 || !domain.AddrPretend {
+		if domain.AppID == "" || !domain.AddrPretend {
 			ip, err := lookup()
 			if err != nil {
 				dns.Do(func() { diagnostic.Printf(ctx, "atrust.stream result=resolve_failed") })
@@ -44,39 +60,22 @@ func newStreamDial(core streamCore) easyconnect.StreamDialFunc {
 			}
 			addr.IP = net.IP(ip.AsSlice())
 		}
-		if domain.AppID != "" && !domain.EnableTCPPrefL3 {
+		if domain.AppID != "" {
 			ctx = context.WithValue(ctx, resolve.ContextKeyDomainResource, domain)
-			ctx = context.WithValue(ctx, resolve.ContextKeyResolveHost, host)
 		}
-		if !domain.EnableTCPPrefL3 {
-			conn, err := core.DialTCP(ctx, addr)
-			if err == nil {
-				tcp.Do(func() { diagnostic.Printf(ctx, "atrust.stream channel=tcp") })
-				return conn, nil
-			}
-			if !errors.Is(err, refclient.ErrResourceNotFound) {
-				return nil, err
-			}
+		conn, err := core.DialTCP(ctx, addr)
+		if err == nil {
+			tcp.Do(func() { diagnostic.Printf(ctx, "atrust.stream channel=tcp") })
+			return conn, nil
 		}
-		if (domain.AppID == "" || domain.EnableTCPPrefL3) && core.HasL3TCP(addr.IP, port) {
+		if errors.Is(err, refclient.ErrResourceExcluded) || !errors.Is(err, refclient.ErrResourceNotFound) {
+			return nil, err
+		}
+		if domain.AppID == "" && core.HasL3TCP(addr.IP, port) {
 			l3.Do(func() { diagnostic.Printf(ctx, "atrust.stream channel=l3") })
 			return nil, easyconnect.ErrStreamUnhandled
 		}
 		miss.Do(func() { diagnostic.Printf(ctx, "atrust.stream result=no_resource") })
 		return nil, refclient.ErrResourceNotFound
 	}
-}
-
-func matchStreamDomain(rules refclient.DomainResources, host string, port int) (refclient.DomainResource, bool) {
-	if rule, ok := refclient.MatchDomainResource(rules[host], "tcp", port); ok {
-		return rule, true
-	}
-	for i, c := range host {
-		if c == '.' {
-			if rule, ok := refclient.MatchDomainResource(rules[host[i:]], "tcp", port); ok {
-				return rule, true
-			}
-		}
-	}
-	return refclient.DomainResource{}, false
 }

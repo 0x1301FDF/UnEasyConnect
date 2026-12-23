@@ -96,7 +96,11 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
 				return authchallenge.ExternalLoginResponse{}, errors.New("aTrust 浏览器登录需要手动连接")
 			}
-			value, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL, WeCom: c.method == "qywechat"})
+			prompt := easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL, Scan: ch.Scan}
+			if c.method == "oauth2" {
+				prompt.Message = "OAuth2 登录"
+			}
+			value, err := c.opts.ChallengeHandler(ctx, prompt)
 			return authchallenge.ExternalLoginResponse{CallbackURL: strings.TrimSpace(value)}, err
 		},
 		TextCaptcha: func(ch authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
@@ -111,7 +115,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 		},
 		Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
 			switch ch.Kind {
-			case "alert", "test-device", "qrcode", authchallenge.CodeCustomToken, authchallenge.CodeBindTOTP, authchallenge.CodeSecondary, authchallenge.CodeTOTP, authchallenge.CodeSMS, authchallenge.CodeRadius, authchallenge.CodeDevice:
+			case "alert", "test-device", "qrcode", authchallenge.CodeCustomToken, authchallenge.CodeBindTOTP, authchallenge.CodeSecondary, authchallenge.CodeTOTP, authchallenge.CodeSMS, authchallenge.CodeRadius, authchallenge.CodeDevice, authchallenge.CodeDeviceApply:
 			default:
 				return authchallenge.UnsupportedHandler{}.HandleCodeChallenge(ch)
 			}
@@ -122,6 +126,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 				return authchallenge.CodeResponse{}, err
 			}
 			prompt := easyconnect.Challenge{Message: ch.Message, CanRebindTOTP: ch.CanRebindTOTP, Image: ch.Image, Recipient: ch.Recipient, Kind: string(ch.Kind), Required: ch.Required}
+			prompt.WaitForQR = ch.WaitForQR
 			for _, item := range ch.Choices {
 				prompt.Choices = append(prompt.Choices, displayLabel(item))
 			}
@@ -194,31 +199,46 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (login
 	for _, item := range infos {
 		key := loginTarget{domain: item.LoginDomain}
 		// The next authConfig may reorder instances and will issue a fresh state.
-		if kind == "auth/qywechat" {
+		if auth.BrowserLogin(kind) {
 			key.authID = item.AuthID
 		}
-		if item.AuthType != kind || seen[key] {
+		if item.AuthType != kind || c.domain != "" && item.LoginDomain != c.domain {
 			continue
 		}
 		if err := item.ExternalLoginError(); err != nil {
 			entryErr = err
 			continue
 		}
+		if seen[key] {
+			if auth.BrowserLogin(kind) {
+				return loginTarget{}, errors.New("aTrust 同域登录入口缺少唯一的 authId，请核对网关配置")
+			}
+			continue
+		}
 		seen[key] = true
 		domains = append(domains, key)
 		label := item.LoginDomain
 		if item.AuthName != "" && item.AuthName != label {
-			label = item.AuthName + " (" + label + ")"
+			label = item.AuthName
+			if item.LoginDomain != "" {
+				label += " (" + item.LoginDomain + ")"
+			}
+		}
+		if label == "" {
+			label = "默认入口"
 		}
 		labels = append(labels, displayLabel(label))
 	}
-	if kind == "auth/qywechat" {
-		diagnostic.Printf(ctx, "atrust.qywechat selection=auto available=%d", len(domains))
+	if auth.BrowserLogin(kind) {
+		diagnostic.Printf(ctx, "atrust.selection method=%s filtered=%t available=%d", diagnostic.Endpoint(kind), c.domain != "", len(domains))
 	}
 	switch len(domains) {
 	case 0:
 		if entryErr != nil {
 			return loginTarget{}, entryErr
+		}
+		if c.domain != "" {
+			return loginTarget{}, errors.New("未找到指定认证域下的登录入口，请重新检测网关")
 		}
 		var methods []string
 		for _, info := range infos {
@@ -237,7 +257,20 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (login
 	if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
 		return loginTarget{}, errors.New("多个认证域，请配置 vpn.atrust.auth_domain")
 	}
-	answer, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "domain", Choices: labels, Required: 1})
+	message := ""
+	if auth.BrowserLogin(kind) {
+		message = "请选择登录入口"
+		counts := make(map[string]int, len(labels))
+		for _, label := range labels {
+			counts[label]++
+		}
+		for i, label := range labels {
+			if counts[label] > 1 {
+				labels[i] = label + " · " + strconv.Itoa(i+1)
+			}
+		}
+	}
+	answer, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "domain", Choices: labels, Required: 1, Message: message})
 	if err != nil {
 		return loginTarget{}, err
 	}
@@ -283,7 +316,9 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	}
 	c.session = c.newSession(ctx)
 	target := loginTarget{domain: c.domain}
-	if target.domain == "" && c.method != "one_key" && c.method != "portal" {
+	var selectedID *string
+	browser := auth.BrowserLogin(AuthType(c.method))
+	if browser || target.domain == "" && c.method != "one_key" && c.method != "portal" {
 		infos, err := c.session.GetAuthInfoList()
 		if err != nil {
 			return err
@@ -291,6 +326,9 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		target, err = c.chooseDomain(ctx, infos)
 		if err != nil {
 			return err
+		}
+		if browser {
+			selectedID = &target.authID
 		}
 	}
 	b, err := hex.DecodeString(c.device)
@@ -302,7 +340,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		return err
 	}
 	result, err := c.session.Login(method, auth.LoginOptions{
-		SelectedAuthID: target.authID,
+		SelectedAuthID: selectedID,
 		CaptchaType:    c.captchaType,
 		PasswordChange: c.PasswordChange, Certificate: c.opts.Certificate,
 		DeviceID:         c.device,

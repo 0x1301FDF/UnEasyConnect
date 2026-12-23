@@ -17,6 +17,15 @@ import (
 
 func (c *L3Conn) processIPV4(packet zctcpip.IPv4Packet) error {
 	t := c.l3Tunnel
+	if c.proxy != nil {
+		dst := netip.AddrFrom4([4]byte(packet[16:20]))
+		if alias, reserved := c.proxy.target(dst); reserved {
+			if alias.name == "" || packet.Protocol() != zctcpip.TCP && packet.Protocol() != zctcpip.UDP {
+				return nil
+			}
+			return c.routeAlias(packet, alias, dst, nil)
+		}
+	}
 	protocol := ""
 	port := -1
 	switch packet.Protocol() {
@@ -36,7 +45,7 @@ func (c *L3Conn) processIPV4(packet zctcpip.IPv4Packet) error {
 
 	resource, ok := matchL3IPResource(t.resourceIndex, packet.DestinationIP(), protocol, port)
 	if ok {
-		if t.client != nil && t.client.excluded(resource.AppID, "", netip.AddrFrom4([4]byte(packet[16:20])), protocol, port) {
+		if t.client != nil && t.client.Excluded(resource.AppID, "", netip.AddrFrom4([4]byte(packet[16:20])), protocol, port) {
 			return nil
 		}
 		return c.writePacket(packet, resource.AppID, resource.NodeGroupID)

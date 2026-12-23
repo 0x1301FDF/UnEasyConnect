@@ -17,6 +17,7 @@ import (
 	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	"uneasyconnect/internal/browserlogin"
 	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
@@ -105,6 +106,9 @@ type Session struct {
 	totpProvider   func(context.Context) (string, error)
 	nonInteractive bool
 
+	deviceUnbindSent bool
+	deviceApplySent  bool
+
 	baseHost string
 	baseURL  string
 
@@ -185,23 +189,24 @@ func (b *releaseOnClose) Close() error {
 
 type AuthInfo struct {
 	providerConfigs
-	weComSource  string
-	weComProblem string
-	LoginDomain  string `json:"loginDomain"`
-	AuthID       string `json:"authId"`
-	AuthType     string `json:"authType"`
-	AuthName     string `json:"authName"`
-	SubType      string `json:"subType"`
-	LoginURL     string `json:"loginUrl"`
+	scan            *browserlogin.Scan
+	providerSource  string
+	providerProblem string
+	LoginDomain     string `json:"loginDomain"`
+	AuthID          string `json:"authId"`
+	AuthType        string `json:"authType"`
+	AuthName        string `json:"authName"`
+	SubType         string `json:"subType"`
+	LoginURL        string `json:"loginUrl"`
 }
 
 type PasswordChange struct {
 	Old    string
-	Prompt func() (string, error)
-	Saved  func(string)
+	Prompt func(PasswordPolicy) (username, password string, err error)
+	Saved  func(username, password string)
 }
 type LoginOptions struct {
-	SelectedAuthID   string
+	SelectedAuthID   *string // nil when no discovery was performed. An empty ID must still match.
 	CaptchaType      string
 	PasswordChange   *PasswordChange
 	Certificate      *tls.Certificate
@@ -297,6 +302,7 @@ func (s *Session) GetAuthInfoList() ([]AuthInfo, error) {
 }
 
 func (s *Session) continueAuth(step authStep) error {
+	s.deviceUnbindSent, s.deviceApplySent = false, false
 	var taskID, actionType string
 	for attempt := 0; ; attempt++ {
 		diag.Printf(s.ctx, "atrust.step n=%d service=%s options=%d report_env=%t", attempt+1, diag.Endpoint(step.Service), len(step.Options), step.ReportEnv)
@@ -348,7 +354,7 @@ func (s *Session) continueAuth(step authStep) error {
 		}
 		switch step.Service {
 		case "auth/modifyPwd":
-			step, err = s.modifyPassword()
+			step, err = s.modifyPassword(step.PasswordPolicy)
 		case "auth/testDevice":
 			step, err = s.testDevice()
 		case "auth/alert":
@@ -487,24 +493,26 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	}
 	for _, authInfo := range authInfoList {
 		if authInfo.AuthType == method.AuthType() && authInfo.LoginDomain == method.LoginDomain() {
-			if opts.SelectedAuthID != "" && authInfo.AuthID != opts.SelectedAuthID {
+			if opts.SelectedAuthID != nil && authInfo.AuthID != *opts.SelectedAuthID {
 				continue
 			}
 			if err := authInfo.ExternalLoginError(); needsURL && err != nil {
 				entryErr = err
 				continue
 			}
+			if foundAuthInfo != nil {
+				return LoginResult{}, errors.New("aTrust 登录入口不唯一，请重新检测网关")
+			}
 			foundAuthInfo = &authInfo
-			break
+			if !needsURL {
+				break
+			}
 		}
 	}
 	if foundAuthInfo == nil {
-		if method.AuthType() == "auth/qywechat" {
-			if entryErr == nil {
-				diag.Printf(s.ctx, "atrust.qywechat selection=not_found by_id=%t", opts.SelectedAuthID != "")
-				return LoginResult{}, errors.New("未找到所选的企业微信登录入口，请重新检测网关并核对认证域")
-			}
-			diag.Printf(s.ctx, "atrust.qywechat selection=invalid_entry")
+		if needsURL && entryErr == nil {
+			diag.Printf(s.ctx, "atrust.selection method=%s result=not_found", diag.Endpoint(method.AuthType()))
+			return LoginResult{}, errors.New("未找到所选的 aTrust 登录入口，请重新检测网关并核对认证域")
 		}
 		if entryErr != nil {
 			return LoginResult{}, entryErr

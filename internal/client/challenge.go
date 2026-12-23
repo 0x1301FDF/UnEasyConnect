@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/term"
-	"uneasyconnect/internal/atrust/wecom"
+	"uneasyconnect/internal/atrustref/client/authchallenge"
 	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
@@ -92,6 +92,12 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	if ch.Kind == "domain" || ch.Kind == "secondary" || ch.Kind == "device" {
 		return promptSelection(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
 	}
+	if ch.Kind == "device-apply" {
+		if !term.IsTerminal(int(os.Stderr.Fd())) {
+			return "", errors.New("请在交互式终端查看可信设备申请提示")
+		}
+		return promptDeviceReason(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
+	}
 	if ch.Kind == "one_key" || ch.Kind == "portal" {
 		fmt.Fprintf(os.Stderr, "请确认本机官方客户端已登录 %s，核对账号后输入“确认”授权交接：", ch.LoginURL)
 		return prompt.read(ctx, fd)
@@ -100,18 +106,21 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		if !term.IsTerminal(int(os.Stderr.Fd())) {
 			return "", errors.New("请在交互式终端显示登录链接，不能重定向到文件")
 		}
-		if ch.WeCom && wecom.IsSDK(ch.LoginURL) && os.Getenv("SSH_CONNECTION") == "" {
-			if page, err := wecom.Start(ctx, ch.LoginURL); err == nil {
+		if ch.Scan.Automatic() && os.Getenv("SSH_CONNECTION") == "" {
+			if page, err := ch.Scan.Start(ctx); err == nil {
 				defer page.Close()
-				fmt.Fprintf(os.Stderr, "请在本机浏览器中打开以下链接，用企业微信扫码确认后将自动继续。请勿分享链接。\n%s\n", page.URL)
-				callback := <-page.Callback
+				fmt.Fprintf(os.Stderr, "请在本机浏览器中打开以下链接，用%s扫码确认后将自动继续。请勿分享链接。\n%s\n", ch.Scan.Name, page.URL)
+				result := <-page.Callback
 				if ctx.Err() != nil {
 					return "", ctx.Err()
 				}
-				if callback == "" {
-					return "", errors.New("企业微信扫码已超时，请重新登录")
+				if result.Err != nil {
+					return "", result.Err
 				}
-				return callback, nil
+				if result.Callback == "" {
+					return "", errors.New(ch.Scan.Name + "扫码已超时，请重新登录")
+				}
+				return result.Callback, nil
 			}
 		}
 		fmt.Fprintf(os.Stderr, "请核对登录站点并在浏览器中打开以下链接：\n%s\n粘贴本次登录的完整 HTTPS 网关回调地址（输入隐藏，留空取消，请勿分享）：", ch.LoginURL)
@@ -134,7 +143,7 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		}
 		defer fmt.Fprint(os.Stderr, "\033[?1049l")
 		if ch.Kind == "qrcode" {
-			fmt.Fprint(os.Stderr, "请扫码并在手机确认登录后输入“确认”：")
+			return waitForPhoneApproval(ch, os.Stderr)
 		} else {
 			fmt.Fprint(os.Stderr, "请用微信扫码并输入六位验证码：")
 		}
@@ -158,6 +167,19 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	}
 	answer, err = prompt.read(ctx, fd)
 	return challengeAnswer(ch, answer, err)
+}
+
+func waitForPhoneApproval(ch easyconnect.Challenge, out io.Writer) (string, error) {
+	if ch.WaitForQR == nil {
+		return "", errors.New("缺少扫码登录状态查询")
+	}
+	fmt.Fprintln(out, "请用手机扫码确认，Ctrl+C 取消")
+	if err := ch.WaitForQR(func() {
+		fmt.Fprintln(out, "扫码成功，请在手机上确认登录。")
+	}); err != nil {
+		return "", err
+	}
+	return "确认", nil
 }
 
 func challengeAnswer(ch easyconnect.Challenge, answer string, err error) (string, error) {
@@ -226,6 +248,25 @@ func (p *terminalPrompt) read(ctx context.Context, fd int) (string, error) {
 	}
 }
 
+func promptDeviceReason(ch easyconnect.Challenge, out io.Writer, read func() (string, error)) (string, error) {
+	fmt.Fprintln(out, policyText(ch.Message))
+	for {
+		fmt.Fprint(out, "申请理由（输入隐藏，回车提交，留空取消）：")
+		value, err := read()
+		if err != nil {
+			return "", err
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return "", context.Canceled
+		}
+		if authchallenge.ValidDeviceReason(value) {
+			return value, nil
+		}
+		fmt.Fprintln(out, "申请理由需为 5 至 1024 个字符，不能包含控制字符。")
+	}
+}
+
 func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (string, error)) (string, error) {
 	if ch.Required < 1 || ch.Required > len(ch.Choices) {
 		return "", errors.New("无效的选项数量")
@@ -233,7 +274,11 @@ func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (strin
 	if ch.Kind == "secondary" {
 		fmt.Fprintln(out, "请选择二次认证方式")
 	} else if ch.Kind == "domain" {
-		fmt.Fprintln(out, "请选择认证域")
+		if ch.Message != "" {
+			fmt.Fprintln(out, ch.Message)
+		} else {
+			fmt.Fprintln(out, "请选择认证域")
+		}
 	} else {
 		fmt.Fprintf(out, "可信设备数量已达上限，请选择 %d 台旧设备解绑。\n", ch.Required)
 	}

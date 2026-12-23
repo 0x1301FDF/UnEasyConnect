@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/png"
@@ -16,6 +17,24 @@ import (
 	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
+
+func TestPromptDeviceReason(t *testing.T) {
+	var out bytes.Buffer
+	inputs := []string{"短", " 办公终端申请 ", " "}
+	read := func() (string, error) {
+		value := inputs[0]
+		inputs = inputs[1:]
+		return value, nil
+	}
+	ch := easyconnect.Challenge{Kind: "device-apply", Message: "审批提示"}
+	got, err := promptDeviceReason(ch, &out, read)
+	if err != nil || got != "办公终端申请" || strings.Contains(out.String(), got) || !strings.Contains(out.String(), "审批提示") {
+		t.Fatal("bad application prompt", err)
+	}
+	if _, err := promptDeviceReason(ch, &out, read); err != context.Canceled {
+		t.Fatal("blank input submitted", err)
+	}
+}
 
 func TestTerminalRefresh(t *testing.T) {
 	for _, kind := range []string{"captcha", "click-captcha", "sms", "totp", "radius"} {

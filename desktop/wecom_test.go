@@ -9,14 +9,14 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"uneasyconnect/internal/atrust/wecom"
+	"uneasyconnect/internal/browserlogin"
 	"uneasyconnect/internal/easyconnect"
 )
 
 func TestWeComRequiresHTTPS(t *testing.T) {
 	var c controller
 	for _, address := range []string{"", "http://127.0.0.1/entry", "https://user@auth.example/entry"} {
-		ch := easyconnect.Challenge{Kind: "oauth2", WeCom: true, LoginURL: address}
+		ch := easyconnect.Challenge{Kind: "oauth2", Scan: &browserlogin.Scan{Name: "企业微信"}, LoginURL: address}
 		if _, err := c.PromptChallenge(t.Context(), "demo", ch); err == nil || err.Error() != "无效的登录地址" {
 			t.Fatal("expected an invalid login address error")
 		}
@@ -33,9 +33,9 @@ func TestWeComChallengeWindow(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			dir := t.TempDir()
-			ch := easyconnect.Challenge{Kind: "oauth2", WeCom: true, LoginURL: "https://auth.example/entry?state=private-state"}
-			callbacks := make(chan string, 1)
-			page := &wecom.Page{URL: "http://127.0.0.1:12345/private-page", Callback: callbacks}
+			ch := easyconnect.Challenge{Kind: "oauth2", Scan: &browserlogin.Scan{Name: "企业微信"}, LoginURL: "https://auth.example/entry?state=private-state"}
+			callbacks := make(chan browserlogin.Result, 1)
+			page := &browserlogin.Page{URL: "http://127.0.0.1:12345/private-page", Callback: callbacks}
 			type outcome struct {
 				answer string
 				err    error
@@ -86,7 +86,7 @@ func TestWeComChallengeWindow(t *testing.T) {
 			}
 			switch scenario {
 			case "automatic":
-				callbacks <- callback
+				callbacks <- browserlogin.Result{Callback: callback}
 			case "manual", "direct":
 				win.Type("id:完整回调地址", callback)
 				win.Press("验证")
@@ -95,7 +95,7 @@ func TestWeComChallengeWindow(t *testing.T) {
 				close(callbacks)
 			case "dismiss":
 				win.Close()
-				callbacks <- callback
+				callbacks <- browserlogin.Result{Callback: callback}
 			case "cancel":
 				cancel()
 				close(callbacks)

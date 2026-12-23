@@ -278,7 +278,9 @@ func (c *l3TunnelConn) readLoop() {
 						continue
 					}
 				}
-				c.refreshIncomingConntrack(pkt)
+				if !c.refreshIncomingConntrack(pkt) {
+					continue
+				}
 				if !c.deliverIncoming(pkt) {
 					return
 				}
@@ -299,18 +301,18 @@ func (c *l3TunnelConn) readLoop() {
 	}
 }
 
-func (c *l3TunnelConn) refreshIncomingConntrack(packet []byte) {
+func (c *l3TunnelConn) refreshIncomingConntrack(packet []byte) bool {
 	ipPacket := zctcpip.IPv4Packet(packet)
 	if !validTransportPacket(ipPacket) {
-		return
+		return false
 	}
 	meta, err := buildPacketMeta(ipPacket)
 	if err != nil {
-		return
+		return false
 	}
 	meta.srcIP, meta.dstIP = meta.dstIP, meta.srcIP
 	meta.srcPort, meta.dstPort = meta.dstPort, meta.srcPort
-	c.conntrackMgr.observePacket(connTrackKey(meta), packet, true)
+	return c.conntrackMgr.observePacket(connTrackKey(meta), packet, true)
 }
 
 func (c *l3TunnelConn) deliverIncoming(packet []byte) bool {
@@ -366,7 +368,7 @@ func (c *l3TunnelConn) heartbeatLoop() {
 }
 
 func (c *l3TunnelConn) sendHeartbeat() bool {
-	if err := c.writeFrame([]byte{l3Version, cmdHeartbeatReq, 0x00, 0x00}); err != nil {
+	if err := c.writeFrame([]byte{l3Version, cmdHeartbeatReq, 0x00, 0x00}, nil); err != nil {
 		log.DebugPrintf("l3-tunnel heartbeat write failed: %v", err)
 		_ = c.Close()
 		return false
@@ -435,10 +437,20 @@ func (c *l3TunnelConn) WritePacket(meta packetMeta, appID, nodeGroupID string, p
 		// Never use a token belonging to another application.
 		return nil
 	}
-	if meta.sourceID() != ct.authMeta.sourceID() {
-		meta = ct.authMeta
+	if meta.key != ct.key {
+		// The source VIP and the port (or echo ID) can both change. The
+		// authenticated tuple and the IP packet must agree on the wire.
+		if !validTransportPacket(pkt) {
+			return nil
+		}
 		pkt = bytes.Clone(pkt)
-		rewriteFlow(pkt, netip.Addr{}, false, meta.sourceID())
+		if !meta.srcIP.Equal(ct.authMeta.srcIP) {
+			rewriteIP(pkt, netip.AddrFrom4([4]byte(ct.authMeta.srcIP.To4())), true)
+		}
+		if meta.sourceID() != ct.authMeta.sourceID() {
+			rewriteFlow(pkt, netip.Addr{}, false, ct.authMeta.sourceID())
+		}
+		meta = ct.authMeta
 	}
 	c.conntrackMgr.observePacket(meta.key, pkt, false)
 	ct.sendMu.Lock()
@@ -446,6 +458,9 @@ func (c *l3TunnelConn) WritePacket(meta packetMeta, appID, nodeGroupID string, p
 
 	token, authErr, authenticated := c.conntrackMgr.authResult(ct)
 	if authenticated {
+		if errors.Is(authErr, errConntrackEvicted) {
+			return nil
+		}
 		if authErr != nil {
 			return authErr
 		}
@@ -453,6 +468,9 @@ func (c *l3TunnelConn) WritePacket(meta packetMeta, appID, nodeGroupID string, p
 	}
 
 	_, err := c.conntrackMgr.cachePacket(ct, pkt)
+	if errors.Is(err, errConntrackEvicted) {
+		return nil
+	}
 	if errors.Is(err, errPendingPacketCacheFull) {
 		log.DebugPrintf("l3-tunnel pending packet cache full for %s; dropping packet", ct.key)
 		return nil
@@ -474,8 +492,7 @@ func (c *l3TunnelConn) writeAuthenticatedPacket(ct *conntrack, meta packetMeta, 
 	if log.DebugEnabled() {
 		log.DebugPrintf("l3-tunnel send data meta=%s appID=%s group=%s authID=%d tokenLen=%d pktLen=%d payloadLen=%d", formatMeta(meta), appID, nodeGroupID, ct.authID, len(token), len(pkt), len(payload))
 	}
-	err := c.writeFrame(payload)
-	return err
+	return c.writeFrame(payload, ct)
 }
 
 func (c *l3TunnelConn) notifyAuth() {
@@ -538,7 +555,7 @@ func (c *l3TunnelConn) sendAuthRequest(ct *conntrack, meta packetMeta) error {
 	binary.BigEndian.PutUint16(lenBytes, uint16(len(req)))
 	payload = append(payload, lenBytes...)
 	payload = append(payload, req...)
-	return c.writeFrame(payload)
+	return c.writeFrame(payload, ct)
 }
 
 func (c *l3TunnelConn) handleAuthResp(status byte, payload []byte) {
@@ -548,7 +565,9 @@ func (c *l3TunnelConn) handleAuthResp(status byte, payload []byte) {
 		return
 	}
 	ct := c.conntrackMgr.getByID(resp.Data.ConntrackHash)
-	if ct == nil {
+	if ct == nil && resp.Data.ConntrackHash == 0 {
+		// Only hashless gateways need the tuple fallback. An explicit but
+		// expired hash may refer to a previous use of the same address.
 		ct = c.conntrackMgr.getByAuthResponseIP(resp.Data.IP)
 	}
 	if ct == nil {
@@ -594,13 +613,28 @@ func (c *l3TunnelConn) handleSecondVipResp(status byte, payload []byte) {
 		log.DebugPrintf("l3-tunnel second vip status %d", status)
 		return
 	}
-	ips := extractVIPs(payload)
-	if len(ips) == 0 {
+	c.reportVIP(extractVIPs(payload))
+}
+
+func (c *l3TunnelConn) reportVIP(ips []net.IP) {
+	if len(ips) == 0 || c.onVIP == nil {
 		return
 	}
-	if c.onVIP != nil {
-		c.onVIP(ips)
+	select {
+	case <-c.closeCh:
+		return
+	default:
 	}
+	// A line switch can invalidate this group during its TLS handshake.
+	if m := c.conntrackMgr; m != nil {
+		m.mu.Lock()
+		closed := m.closed
+		m.mu.Unlock()
+		if closed {
+			return
+		}
+	}
+	c.onVIP(ips)
 }
 
 func (c *l3TunnelConn) markAuthErrorFromPayload(payload []byte, err error) {
@@ -630,7 +664,14 @@ func (c *l3TunnelConn) completeAuthentication(authID uint64, token string, authE
 	}
 }
 
-func (c *l3TunnelConn) writeFrame(data []byte) error {
+func (c *l3TunnelConn) writeFrame(data []byte, ct *conntrack) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	// An authorization or data frame queued behind another writer may
+	// have been invalidated by a VIP change while it waited for the socket.
+	if ct != nil && c.conntrackMgr.getByID(ct.authID) != ct {
+		return nil
+	}
 	if c.writeFrameHook != nil {
 		err := c.writeFrameHook(data)
 		if err == nil {
@@ -638,8 +679,6 @@ func (c *l3TunnelConn) writeFrame(data []byte) error {
 		}
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	logFrame("send", data)
 	n, err := c.tlsConn.Write(data)
 	if err == nil && n != len(data) {
@@ -985,10 +1024,7 @@ func (c *l3TunnelConn) authTunnel() error {
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel vip data len=%d", len(vipData))
 	log.DebugDumpHex(vipData)
-	ips := parseVirtualIPData(vipData)
-	if len(ips) > 0 && c.onVIP != nil {
-		c.onVIP(ips)
-	}
+	c.reportVIP(parseVirtualIPData(vipData))
 	return nil
 }
 

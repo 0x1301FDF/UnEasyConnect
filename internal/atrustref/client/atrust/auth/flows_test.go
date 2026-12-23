@@ -43,7 +43,7 @@ func TestPasswordChangeFormOnce(t *testing.T) {
 		s.pubKey = key.N.Text(16)
 		s.pubKeyExp = strconv.Itoa(key.E)
 		saved := ""
-		s.passwordChange = &PasswordChange{Old: "old", Prompt: func() (string, error) { return "new", nil }, Saved: func(v string) { saved = v }}
+		s.passwordChange = &PasswordChange{Old: "old", Prompt: func(PasswordPolicy) (string, string, error) { return "", "new", nil }, Saved: func(_, v string) { saved = v }}
 		err = s.continueAuth(authStep{Service: "auth/modifyPwd", Nonce: "123"})
 		srv.Close()
 		if err == nil || calls.Load() != 1 || (saved == "new") != (code == 0) {

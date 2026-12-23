@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,10 @@ type stepResponse struct {
 }
 
 func (s *Session) passportJSON(path string, query url.Values, payload, result any) error {
+	return s.passportJSONContext(s.ctx, path, query, payload, result)
+}
+
+func (s *Session) passportJSONContext(ctx context.Context, path string, query url.Values, payload, result any) error {
 	method := http.MethodGet
 	var body io.Reader
 	if payload != nil {
@@ -41,7 +46,7 @@ func (s *Session) passportJSON(path string, query url.Values, payload, result an
 		}
 		method = http.MethodPost
 	}
-	req, err := http.NewRequestWithContext(s.ctx, method, s.baseURL+"/passport/v1/"+path+"?"+WithSharedParams(query).Encode(), body)
+	req, err := http.NewRequestWithContext(ctx, method, s.baseURL+"/passport/v1/"+path+"?"+WithSharedParams(query).Encode(), body)
 	if err != nil {
 		return err
 	}
@@ -50,7 +55,14 @@ func (s *Session) passportJSON(path string, query url.Values, payload, result an
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.Header.Set("x-sdp-env", s.env)
-	resp, err := s.request(req)
+	var resp *http.Response
+	if path == qrStatusPath {
+		// The polling context is already tied to the session. Per-request
+		// traces at 5 Hz would scroll the terminal QR code out of view.
+		resp, err = s.client.Do(req)
+	} else {
+		resp, err = s.request(req)
+	}
 	if err != nil {
 		return err
 	}
@@ -66,7 +78,7 @@ func (s *Session) passportJSON(path string, query url.Values, payload, result an
 		return fmt.Errorf("aTrust %s 返回的认证数据无效", path)
 	}
 	var meta struct{ Code *int }
-	if json.Unmarshal(data, &meta) == nil && meta.Code != nil {
+	if path != qrStatusPath && json.Unmarshal(data, &meta) == nil && meta.Code != nil {
 		diag.Printf(s.ctx, "atrust.response endpoint=%s code=%d", diag.Endpoint(path), *meta.Code)
 	}
 	return nil

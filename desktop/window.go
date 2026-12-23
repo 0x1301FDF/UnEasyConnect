@@ -129,13 +129,13 @@ func (c *controller) gateway() ui.FormSection {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
 		form.Children = append(form.Children, c.sourceField("vpn.username", "手机号", &v.Username, "手机号或区号-手机号", false))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
-		form.Children = append(form.Children, gatewayHint("连接时使用手机扫码并确认登录。"))
+		form.Children = append(form.Children, gatewayHint("用手机扫码并确认，客户端会自动继续登录。"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
 		form.Children = append(form.Children, gatewayHint("请在高级设置中填写证书及私钥路径。"))
 	case v.Protocol == "atrust" && (v.ATrust.LoginMethod == "one_key" || v.ATrust.LoginMethod == "portal"):
 		form.Children = append(form.Children, gatewayHint("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。"))
-	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qywechat":
-		form.Children = append(form.Children, gatewayHint("连接时在本机浏览器打开扫码页，用企业微信扫码确认登录。"))
+	case v.Protocol == "atrust" && v.ATrust.ScanLogin():
+		form.Children = append(form.Children, gatewayHint("连接时在本机浏览器扫码，确认后自动继续。自定义登录页按提示粘贴回调地址。"))
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
 		form.Children = append(form.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
 	default:

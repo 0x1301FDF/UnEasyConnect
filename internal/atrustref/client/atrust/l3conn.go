@@ -8,6 +8,8 @@ import (
 
 type L3Conn struct {
 	l3Tunnel  *L3Tunnel
+	proxy     *tunDomains
+	fragments fragments
 	recvLock  sync.Mutex
 	closeCh   chan struct{}
 	closeOnce sync.Once
@@ -39,7 +41,14 @@ func (c *L3Conn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	if err := c.processIPV4(p); err != nil {
+	packet := p
+	if c.proxy != nil {
+		packet = c.fragments.assemble(p)
+		if !validTransportPacket(packet) {
+			return len(p), nil
+		}
+	}
+	if err := c.processIPV4(packet); err != nil {
 		return 0, err
 	}
 	return len(p), nil

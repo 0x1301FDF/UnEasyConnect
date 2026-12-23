@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/term"
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -28,15 +29,28 @@ func policyText(s string) string {
 // PasswordUI is called on the connection goroutine. A desktop submission
 // explicitly requests saving this profile once the gateway confirms the change.
 type PasswordUI interface {
-	PromptPassword(context.Context, string, PasswordRequest) (string, error)
+	PromptPassword(context.Context, string, PasswordRequest) (PasswordAnswer, error)
 	PasswordSaved(string, ProfileFile, error)
+}
+
+type PasswordAnswer struct {
+	Username string
+	Password string
 }
 
 type PasswordRequest struct {
 	Username  string
+	Rename    bool
 	Message   string
 	MinLength int
 	old       string
+}
+
+func (r PasswordRequest) ValidateUsername(name string) error {
+	if !r.Rename {
+		return nil
+	}
+	return auth.ValidateNewUsername(strings.TrimSpace(name))
 }
 
 func (r PasswordRequest) Validate(next, confirm string) error {
@@ -56,47 +70,96 @@ func (r PasswordRequest) Validate(next, confirm string) error {
 }
 
 func (cfg *Config) requestPassword(ctx context.Context, policy easyconnect.PasswordPolicy, old string) (string, error) {
-	if cfg.passwordUI == nil {
-		return promptTerminalPassword(ctx, policy, old)
-	}
 	req := PasswordRequest{Username: cfg.Username, Message: policyText(policy.Message), MinLength: policy.MinLength, old: old}
-	next, err := cfg.passwordUI.PromptPassword(ctx, cfg.profilePath, req)
+	_, next, err := cfg.requestCredentials(ctx, req)
+	return next, err
+}
+
+func (cfg *Config) requestCredentials(ctx context.Context, req PasswordRequest) (string, string, error) {
+	var answer PasswordAnswer
+	var err error
+	if cfg.passwordUI == nil {
+		answer, err = promptTerminalPassword(ctx, req)
+	} else {
+		answer, err = cfg.passwordUI.PromptPassword(ctx, cfg.profilePath, req)
+	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return next, req.Validate(next, next)
+	if err := req.ValidateUsername(answer.Username); err != nil {
+		return "", "", err
+	}
+	return strings.TrimSpace(answer.Username), answer.Password, req.Validate(answer.Password, answer.Password)
 }
 
 var ErrExternalPassword = errors.New("密码已修改，请在外部来源中更新密码。配置引用保持不变。")
+var ErrExternalUsername = errors.New("账号名已修改，请在外部来源中更新账号名。配置引用保持不变。")
+var ErrSaveCredentials = errors.New("账号名和密码已修改，但未能保存到本地。请手动更新账号名和密码。")
 
 func (cfg *Config) passwordChanged(next string) {
+	cfg.credentialsChanged("", next)
+}
+
+func (cfg *Config) credentialsChanged(name, next string) {
+	var edits []profileEdit
+	var notice error
+	if name != "" {
+		cfg.Username = name
+		if cfg.sources["vpn.username"].present() {
+			cfg.externalUsername = true
+			notice = ErrExternalUsername
+		} else {
+			edits = append(edits, profileEdit{[]string{"vpn", "username"}, func(string) string { return name }})
+		}
+	}
 	cfg.Password = next
 	if cfg.sources["vpn.password"].present() {
 		cfg.externalPassword = true
-		if cfg.passwordUI != nil {
-			cfg.passwordUI.PasswordSaved(cfg.profilePath, ProfileFile{}, ErrExternalPassword)
+		if notice == nil {
+			notice = ErrExternalPassword
 		} else {
-			fmt.Fprintln(os.Stderr, ErrExternalPassword)
+			notice = errors.Join(notice, ErrExternalPassword)
 		}
-		return
+	} else {
+		edits = append(edits, profileEdit{[]string{"vpn", "password"}, func(string) string { return next }})
 	}
-	file, err := cfg.updateProfileField([]string{"vpn", "password"}, func(string) string {
-		return next
-	}, func(saved Config) error {
-		if saved.Password != next {
-			return errors.New("新密码无法原样保存")
+	var file ProfileFile
+	if len(edits) > 0 {
+		var err error
+		file, err = cfg.updateProfileFields(edits, func(saved Config) error {
+			if !cfg.externalPassword && saved.Password != next || name != "" && !cfg.externalUsername && saved.Username != name {
+				return errors.New("新登录信息无法原样保存")
+			}
+			return nil
+		})
+		if err != nil {
+			notice = err
+			if name != "" {
+				notice = errors.Join(ErrSaveCredentials, err)
+			}
 		}
-		return nil
-	})
+	}
 	if cfg.passwordUI != nil {
-		cfg.passwordUI.PasswordSaved(cfg.profilePath, file, err)
+		cfg.passwordUI.PasswordSaved(cfg.profilePath, file, notice)
 		return
 	}
-	if err != nil {
+	if errors.Is(notice, ErrExternalPassword) || errors.Is(notice, ErrExternalUsername) {
+		fmt.Fprintln(os.Stderr, notice)
+		return
+	}
+	if errors.Is(notice, ErrSaveCredentials) {
+		fmt.Fprintln(os.Stderr, ErrSaveCredentials)
+		return
+	}
+	if notice != nil {
 		fmt.Fprintf(os.Stderr, "网关密码已修改，但未能保存到 %q。请手动更新 vpn.password。正在使用新密码重新登录。\n", cfg.profilePath)
+		return
+	}
+	if name != "" {
+		fmt.Fprintf(os.Stderr, "账号名和密码已修改并保存到 %q。\n", cfg.profilePath)
 		return
 	}
 	fmt.Fprintf(os.Stderr, "密码已修改并保存到 %q，正在重新登录。\n", cfg.profilePath)
@@ -111,30 +174,34 @@ func promptNewPassword(policy easyconnect.PasswordPolicy, old string, read func(
 	if policy.Message != "" {
 		fmt.Fprintln(out, policyText(policy.Message))
 	}
+	return readCredentialPair("新密码", read, out, req.Validate)
+}
+
+func readCredentialPair(label string, read func(string) (string, error), out io.Writer, validate func(string, string) error) (string, error) {
 	for {
-		password, err := read("新密码：")
+		value, err := read(label + "：")
 		if err != nil {
 			return "", err
 		}
-		if password == "" {
-			return "", errors.New("已取消修改密码")
+		if value == "" {
+			return "", context.Canceled
 		}
-		if err := req.Validate(password, password); err != nil {
+		if err := validate(value, value); err != nil {
 			fmt.Fprintln(out, err)
 			continue
 		}
-		confirm, err := read("确认新密码：")
+		confirm, err := read("确认" + label + "：")
 		if err != nil {
 			return "", err
 		}
 		if confirm == "" {
-			return "", errors.New("已取消修改密码")
+			return "", context.Canceled
 		}
-		if err := req.Validate(password, confirm); err != nil {
+		if err := validate(value, confirm); err != nil {
 			fmt.Fprintln(out, err)
 			continue
 		}
-		return password, nil
+		return value, nil
 	}
 }
 
@@ -170,19 +237,19 @@ func loginInteractivePassword(ctx context.Context, c *easyconnect.Client, cfg *C
 	return nil
 }
 
-func promptTerminalPassword(ctx context.Context, policy easyconnect.PasswordPolicy, old string) (string, error) {
+func promptTerminalPassword(ctx context.Context, req PasswordRequest) (PasswordAnswer, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return "", errors.New("请在交互式终端运行以设置新密码")
+		return PasswordAnswer{}, errors.New("请在交互式终端运行以设置新密码")
 	}
 	terminal, err := beginPrompt(ctx)
 	if err != nil {
-		return "", err
+		return PasswordAnswer{}, err
 	}
 	defer terminal.close()
 	fd := int(os.Stdin.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
-		return "", err
+		return PasswordAnswer{}, err
 	}
 	defer term.Restore(fd, state)
 	read := func(prompt string) (string, error) {
@@ -192,5 +259,29 @@ func promptTerminalPassword(ctx context.Context, policy easyconnect.PasswordPoli
 		fmt.Fprint(os.Stderr, prompt)
 		return terminal.read(ctx, fd)
 	}
-	return promptNewPassword(policy, old, read, os.Stderr)
+	return promptCredentials(req, read, os.Stderr)
+}
+
+func promptCredentials(req PasswordRequest, read func(string) (string, error), out io.Writer) (PasswordAnswer, error) {
+	var answer PasswordAnswer
+	if req.Rename {
+		fmt.Fprintln(out, "网关要求同时修改账号名和密码。输入内容不会显示，留空可取消。")
+		name, err := readCredentialPair("新账号名", read, out, func(name, confirm string) error {
+			if strings.TrimSpace(name) != strings.TrimSpace(confirm) {
+				return errors.New("两次输入的账号名不一致")
+			}
+			return req.ValidateUsername(name)
+		})
+		if err != nil {
+			return PasswordAnswer{}, err
+		}
+		answer.Username = strings.TrimSpace(name)
+	}
+	policy := easyconnect.PasswordPolicy{Message: req.Message, MinLength: req.MinLength}
+	password, err := promptNewPassword(policy, req.old, read, out)
+	if err != nil {
+		return PasswordAnswer{}, err
+	}
+	answer.Password = password
+	return answer, nil
 }

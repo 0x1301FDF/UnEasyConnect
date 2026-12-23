@@ -104,6 +104,17 @@ func (f *ProfileFile) Save(path string) error {
 
 // Preserve comments, omitted fields and credentials in hand-written CLI profiles.
 func (cfg *Config) updateProfileField(keys []string, edit func(string) string, validate func(Config) error) (ProfileFile, error) {
+	return cfg.updateProfileFields([]profileEdit{{keys, edit}}, validate)
+}
+
+type profileEdit struct {
+	keys []string
+	edit func(string) string
+}
+
+// Apply related changes (such as a new username and password) to a single
+// revision. Never leave just one of them written after a conflict or failure.
+func (cfg *Config) updateProfileFields(edits []profileEdit, validate func(Config) error) (ProfileFile, error) {
 	var file ProfileFile
 	data, err := os.ReadFile(cfg.profilePath)
 	if err != nil {
@@ -116,27 +127,27 @@ func (cfg *Config) updateProfileField(keys []string, edit func(string) string, v
 	if err = yaml.Unmarshal(data, &doc); err != nil {
 		return file, err
 	}
-	for i := range keys {
-		if cfg.sources[strings.Join(keys[:i+1], ".")].present() {
-			return file, errors.New("不能覆盖外部配置来源")
-		}
-	}
-	node := doc.Content[0]
-	for _, key := range keys {
-		var child *yaml.Node
-		for i := 0; i < len(node.Content); i += 2 {
-			if node.Content[i].Value == key {
-				child = node.Content[i+1]
-				break
+	for _, change := range edits {
+		node := doc.Content[0]
+		for depth, key := range change.keys {
+			if cfg.sources[strings.Join(change.keys[:depth+1], ".")].present() {
+				return file, errors.New("不能覆盖外部配置来源")
 			}
+			var child *yaml.Node
+			for i := 0; i < len(node.Content); i += 2 {
+				if node.Content[i].Value == key {
+					child = node.Content[i+1]
+					break
+				}
+			}
+			if child == nil {
+				child = &yaml.Node{Kind: yaml.MappingNode}
+				node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, child)
+			}
+			node = child
 		}
-		if child == nil {
-			child = &yaml.Node{Kind: yaml.MappingNode}
-			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, child)
-		}
-		node = child
+		node.SetString(change.edit(node.Value))
 	}
-	node.SetString(edit(node.Value))
 	data, err = yaml.Marshal(&doc)
 	if err != nil {
 		return file, err

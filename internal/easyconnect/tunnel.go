@@ -131,7 +131,8 @@ func (c *Client) token(ctx context.Context) ([48]byte, error) {
 var ErrStreamUnhandled = errors.New("stream dialer declined")
 
 // StreamDialFunc can dial a domain directly or resolve it with the VPN resolver.
-type StreamDialFunc func(ctx context.Context, host string, port int, lookup func() (netip.Addr, error)) (net.Conn, error)
+// mapped lets an explicit host mapping take priority over remote resolution.
+type StreamDialFunc func(ctx context.Context, host string, port int, mapped bool, lookup func() (netip.Addr, error)) (net.Conn, error)
 
 type Tunnel struct {
 	Policy          *ResourcePolicy

@@ -42,5 +42,5 @@ type OAuthLogin struct{ Domain string }
 func (OAuthLogin) AuthType() string      { return "auth/oauth2" }
 func (m OAuthLogin) LoginDomain() string { return m.Domain }
 func (m OAuthLogin) login(s *Session, info AuthInfo) error {
-	return s.externalCallback(authchallenge.ExternalLoginOAuth2, info.LoginURL, m.Domain, "", "/passport/v1/auth/oauth2")
+	return s.externalCallback(authchallenge.ExternalLoginOAuth2, info, m.Domain, "", "/passport/v1/auth/oauth2")
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -16,7 +17,10 @@ import (
 type L3Tunnel struct {
 	client *Client
 
-	ip net.IP
+	// The SOCKS netstack and system TUN both keep their original address.
+	// Only the gateway-facing address can change during this session.
+	localIP netip.Addr
+	ip      net.IP
 
 	resourceIndex *ipresource.Index
 	reportMiss    func()
@@ -88,6 +92,10 @@ func NewL3Tunnel(aTrustClient *Client) (*L3Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client IP: %v", err)
 	}
+	if len(ip) != net.IPv4len {
+		return nil, errors.New("invalid client IPv4 address")
+	}
+	t.localIP = netip.AddrFrom4([4]byte(ip))
 	t.ip = ip
 
 	return t, nil
@@ -106,24 +114,42 @@ func (t *L3Tunnel) updateVIP(ips []net.IP) {
 			ipv4 = append(net.IP(nil), ip.To4()...)
 		}
 	}
+	// A handshake and a live update can arrive from different nodes at once.
 	t.vipMu.Lock()
-	changed := ipv4 != nil && !t.ip.Equal(ipv4)
-	t.vipList = updated
-	t.vipMu.Unlock()
-	if changed && t.client != nil {
-		if err := t.client.applyIPUpdate(ipv4); err != nil {
-			log.Printf("Failed to apply updated l3-tunnel virtual IP %s: %v", ipv4, err)
+	defer t.vipMu.Unlock()
+	select {
+	case <-t.closeCh:
+		return
+	default:
+	}
+	if !ipv4.IsGlobalUnicast() {
+		return
+	}
+	if !t.ip.Equal(ipv4) && t.client != nil {
+		rebound, err := t.client.applyIPUpdate(ipv4)
+		if err != nil {
+			log.Printf("Failed to apply updated l3-tunnel virtual IP: %v", err)
 			return
 		}
-		t.vipMu.Lock()
-		t.ip = append(net.IP(nil), ipv4...)
-		t.vipMu.Unlock()
-		t.client.setIP(ipv4)
-		if t.client.underlayDialer != nil {
-			t.client.underlayDialer.ExcludeIP(ipv4)
+		// A newly connected group must see either this change or the same
+		// address when it creates its first connection tracker.
+		t.connsMu.Lock()
+		t.ip = ipv4
+		wireIP := netip.AddrFrom4([4]byte(ipv4))
+		if rebound {
+			t.localIP = wireIP
 		}
-		log.Printf("Updated l3-tunnel virtual IP: %s", ipv4)
+		for _, mgr := range t.conntrackMgrs {
+			mgr.updateVIP(t.localIP, wireIP)
+		}
+		t.client.setIP(ipv4)
+		t.connsMu.Unlock()
+		if t.client.underlayDialer != nil {
+			t.client.underlayDialer.ExcludeIP(wireIP.AsSlice())
+		}
+		log.Printf("Updated l3-tunnel virtual IP")
 	}
+	t.vipList = updated
 }
 
 func (t *L3Tunnel) Close() {
@@ -229,6 +255,9 @@ func (t *L3Tunnel) getConntrackMgr(nodeGroupID string, line nodeLine) (*conntrac
 	}
 	manager := newConntrackMgr()
 	manager.line = line
+	if t.localIP.Is4() && !t.ip.Equal(t.localIP.AsSlice()) {
+		manager.updateVIP(t.localIP, netip.AddrFrom4([4]byte(t.ip)))
+	}
 	t.conntrackMgrs[nodeGroupID] = manager
 	return manager, nil
 }
