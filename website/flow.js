@@ -3,7 +3,7 @@ const nodes = flow.querySelectorAll(".steps button");
 const panel = flow.querySelector(".settings");
 const state = {
   local: "系统 TUN",
-  route: "自动获取",
+  route: "网关下发",
   dns: "自动",
   outbound: "直连",
   protocol: "EasyConnect",
@@ -37,14 +37,14 @@ function rulesSettings() {
   const tun = state.local === "系统 TUN";
   const fields = [];
   if (tun) {
-    if (state.route === "手动配置") fields.push(["包含网段", "10.20.0.0/16"]);
+    if (state.route === "自定义") fields.push(["包含网段", "10.20.0.0/16"]);
     fields.push(["排除地址", "10.20.0.9"]);
   }
   if (state.dns === "手动") fields.push(["DNS 服务器", "10.20.0.53"]);
   if (state.dns !== "禁用") fields.push(["分域后缀", "internal.example"]);
-  fields.push([tun ? "域名映射（macOS）" : "域名映射", "app.internal.example=10.20.0.8"]);
+  fields.push(["域名映射", "app.internal.example=10.20.0.8"]);
   return (
-    (tun ? choices("路由模式", "route", ["自动获取", "手动配置"]) : "") +
+    (tun ? choices("路由模式", "route", ["网关下发", "全局代理", "自定义"]) : "") +
     choices("DNS 模式", "dns", ["自动", "手动", "禁用"]) +
     examples(fields)
   );
@@ -88,7 +88,7 @@ function gatewaySettings() {
 
 function showStep() {
   const tun = state.local === "系统 TUN";
-  const rules = tun ? (state.route === "自动获取" ? "自动路由" : "手动路由") : "DNS 与映射";
+  const rules = tun ? (state.route === "自定义" ? "自定义路由" : state.route) : "DNS 与映射";
   nodes[1].querySelector("strong").textContent = tun ? "分流规则" : "域名解析";
   const summary = [state.local, rules, state.outbound, state.protocol];
   nodes.forEach((node, index) => {
