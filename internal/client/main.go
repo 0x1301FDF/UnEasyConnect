@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"uneasyconnect/internal/atrust"
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/socks5"
 	"uneasyconnect/internal/systemtun"
@@ -30,12 +31,12 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	diagnostic := ""
 	if len(args) > 0 && args[0] == "debug" {
 		if len(args) < 2 {
-			return errors.New("usage: uneasyconnect debug {probe|login|routes|check} -config FILE")
+			return errors.New("usage: uneasyconnect debug {probe|login|apps|routes|check} -config FILE")
 		}
 		diagnostic = args[1]
 		args = args[2:]
 		switch diagnostic {
-		case "probe", "login", "routes", "check":
+		case "probe", "login", "apps", "routes", "check":
 		default:
 			return errors.New("unknown debug command; use probe, login, routes or check")
 		}
@@ -43,7 +44,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	f := flag.NewFlagSet("uneasyconnect", flag.ContinueOnError)
 	f.SetOutput(out)
 	f.Usage = func() {
-		fmt.Fprintln(out, "Usage: uneasyconnect -config FILE [-config FILE ...]\n       uneasyconnect debug {probe|login|routes|check} -config FILE")
+		fmt.Fprintln(out, "Usage: uneasyconnect -config FILE [-config FILE ...]\n       uneasyconnect debug {probe|login|apps|routes|check} -config FILE")
 		f.PrintDefaults()
 	}
 	var summary bool
@@ -98,7 +99,7 @@ func Connect(ctx context.Context, path string, out io.Writer, observe func(bool)
 }
 
 func connect(ctx context.Context, cfg Config, path string, out io.Writer, observe func(bool)) error {
-	return superviseSessions(ctx, cfg.ATrustMethod == "" && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks"), out,
+	return superviseSessions(ctx, cfg.ATrustMethod == "" && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks" || cfg.Mode == "web"), out,
 		func(ctx context.Context, reconnecting bool, ready func()) error {
 			if reconnecting && cfg.session != nil {
 				cfg.session.beginRetry()
@@ -226,6 +227,11 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
 		if err == nil {
 			ac.SetLoginMethod(cfg.ATrustMethod)
+			if cfg.ATrustMethod == "" && !reconnecting && !opts.NonInteractive {
+				ac.PasswordChange = &auth.PasswordChange{Old: cfg.Password, Prompt: func() (string, error) {
+					return cfg.requestPassword(ctx, easyconnect.PasswordPolicy{}, cfg.Password)
+				}, Saved: cfg.passwordChanged}
+			}
 		}
 		c = ac
 	} else {
@@ -274,6 +280,9 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		loginErr = c.Login(ctx, *user, password)
 	}
 	if err := loginErr; err != nil {
+		if errors.Is(err, auth.ErrPasswordChange) {
+			return &stopReconnectError{err}
+		}
 		// A lost response to an authentication POST may hide a successful submission.
 		var requestErr *url.Error
 		if reconnecting && cfg.Protocol == "atrust" && errors.As(err, &requestErr) && strings.EqualFold(requestErr.Op, http.MethodPost) {
@@ -284,6 +293,36 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	if ac, ok := c.(*atrust.Client); ok {
 		// Reuse the selected domain only for the lifetime of this connection.
 		cfg.ATrustDomain = ac.LoginDomain()
+	}
+	if *mode == "apps" || *mode == "web" {
+		ac, ok := c.(*atrust.Client)
+		if !ok {
+			return errors.New("网页应用仅适用于 aTrust")
+		}
+		apps, err := ac.Applications()
+		if err != nil {
+			return err
+		}
+		if *mode == "apps" {
+			return json.NewEncoder(out).Encode(apps)
+		}
+		if showWebApps(cfg, apps, out, true) == 0 {
+			return errors.New("网关没有可用的 HTTPS 网页应用")
+		}
+		fmt.Fprintln(out, "网页应用会话已连接，未启动 TUN 或 SOCKS5。浏览器可能需要单独登录。")
+		ready()
+		ticks, stop := keepaliveTicks(c)
+		defer stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticks:
+				if err := c.KeepAlive(ctx); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if *mode == "login" {
 		fmt.Fprintln(out, "Authentication succeeded. No data tunnel has been established.")
@@ -308,6 +347,9 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		}
 	}
 	defer tunnel.Close()
+	if ac, ok := c.(*atrust.Client); ok {
+		showWebApps(cfg, ac.WebApplications(), out, false)
+	}
 	fmt.Fprintln(out, "VPN virtual IP:", tunnel.IP)
 	if *mode == "connect" || *mode == "plan" {
 		underlay := *proxy
@@ -381,8 +423,8 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		go func() { result <- socks5.Serve(runCtx, ln, network) }()
 		fmt.Fprintln(out, "VPN ready; local SOCKS5:", ln.Addr())
 		ready()
-		ticker := time.NewTicker(60 * time.Second)
-		defer ticker.Stop()
+		ticks, stopTicks := keepaliveTicks(c)
+		defer stopTicks()
 		for {
 			select {
 			case <-ctx.Done():
@@ -395,7 +437,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 				return fmt.Errorf("VPN data channel closed: %w", err)
 			case err := <-result:
 				return err
-			case <-ticker.C:
+			case <-ticks:
 				if err := c.KeepAlive(ctx); err != nil {
 					cancel()
 					<-result
@@ -436,4 +478,23 @@ type vpnClient interface {
 	OpenTunnel(context.Context) (*easyconnect.Tunnel, error)
 	Resources() (easyconnect.Resources, error)
 	KeepAlive(context.Context) error
+}
+
+func showWebApps(cfg *Config, entries []atrust.Application, out io.Writer, list bool) int {
+	var apps []WebApplication
+	for _, a := range entries {
+		if a.Address != "" {
+			apps = append(apps, WebApplication{a.Name, a.Address})
+		}
+	}
+	if cfg.session != nil && cfg.session.manager.OnWebApps != nil {
+		cfg.session.manager.OnWebApps(cfg.profilePath, apps)
+	} else if list {
+		for _, app := range apps {
+			fmt.Fprintf(out, "%s  %s\n", app.Name, app.Address)
+		}
+	} else if len(apps) > 0 {
+		fmt.Fprintf(out, "网关下发了 %d 个 HTTPS 应用，可通过 debug apps 查看。\n", len(apps))
+	}
+	return len(apps)
 }

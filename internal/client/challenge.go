@@ -1,10 +1,12 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"golang.org/x/term"
+	"image/png"
 	"io"
 	"os"
 	"strconv"
@@ -66,8 +68,12 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		return "", err
 	}
 	defer term.Restore(fd, state)
-	if ch.Kind == "domain" || ch.Kind == "device" {
+	if ch.Kind == "domain" || ch.Kind == "secondary" || ch.Kind == "device" {
 		return promptSelection(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
+	}
+	if ch.Kind == "one_key" || ch.Kind == "portal" {
+		fmt.Fprintf(os.Stderr, "请确认本机官方客户端已登录 %s，核对账号后输入“确认”授权交接：", ch.LoginURL)
+		return prompt.read(ctx, fd)
 	}
 	if ch.LoginURL != "" {
 		fmt.Fprintf(os.Stderr, "请核对登录站点并在浏览器中打开以下链接：\n%s\n粘贴本次登录的完整 HTTPS 网关回调地址（输入隐藏，留空取消，请勿分享）：", ch.LoginURL)
@@ -76,7 +82,36 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	if ch.Recipient != "" {
 		fmt.Fprintln(os.Stderr, "短信接收号码", ch.Recipient)
 	}
-	if ch.Kind == "click-captcha" {
+	if ch.Kind == "totp" && ch.CanRebindTOTP {
+		fmt.Fprintln(os.Stderr, "如需重新绑定身份验证器，请输入 /rebind。")
+	}
+	if ch.Kind == "alert" {
+		fmt.Fprintf(os.Stderr, "网关策略告警：%s\n同意继续请输入“确认”：", policyText(ch.Message))
+	} else if ch.Kind == "test-device" || ch.Kind == "qrcode" {
+		if !term.IsTerminal(int(os.Stderr.Fd())) {
+			return "", errors.New("不能重定向登录二维码")
+		}
+		if err := printGatewayQR(os.Stderr, ch.Image); err != nil {
+			return "", err
+		}
+		defer fmt.Fprint(os.Stderr, "\033[?1049l")
+		if ch.Kind == "qrcode" {
+			fmt.Fprint(os.Stderr, "请扫码并在手机确认登录后输入“确认”：")
+		} else {
+			fmt.Fprint(os.Stderr, "请用微信扫码并输入六位验证码：")
+		}
+	} else if ch.Kind == "bind-totp" {
+		if !term.IsTerminal(int(os.Stderr.Fd())) {
+			return "", errors.New("请在交互式终端显示绑定二维码，不能重定向到文件")
+		}
+		if err := printBindingQR(os.Stderr, ch.Image); err != nil {
+			return "", err
+		}
+		defer fmt.Fprint(os.Stderr, "\033[?1049l")
+		fmt.Fprint(os.Stderr, "请输入 6 位动态口令：")
+	} else if ch.Kind == "custom-token" {
+		fmt.Fprint(os.Stderr, "请输入令牌设备上的动态口令：")
+	} else if ch.Kind == "click-captcha" {
 		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
 	} else {
 		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
@@ -145,7 +180,9 @@ func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (strin
 	if ch.Required < 1 || ch.Required > len(ch.Choices) {
 		return "", errors.New("无效的选项数量")
 	}
-	if ch.Kind == "domain" {
+	if ch.Kind == "secondary" {
+		fmt.Fprintln(out, "请选择二次认证方式")
+	} else if ch.Kind == "domain" {
 		fmt.Fprintln(out, "请选择认证域")
 	} else {
 		fmt.Fprintf(out, "可信设备数量已达上限，请选择 %d 台旧设备解绑。\n", ch.Required)
@@ -190,4 +227,52 @@ func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (strin
 		}
 		return line, nil
 	}
+}
+
+// Render in the terminal's alternate screen. Never save the enrollment
+// image as a captcha file or print the otpauth URL in scrollback.
+func printBindingQR(out io.Writer, data []byte) error {
+	return printQR(out, data, "请用身份验证器扫码，请勿分享二维码。")
+}
+func printQR(out io.Writer, data []byte, title string) error {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return errors.New("无法显示动态口令二维码")
+	}
+	n := img.Bounds().Dx()
+	if n != img.Bounds().Dy() || n > 177 {
+		return errors.New("动态口令二维码尺寸无效")
+	}
+	if file, ok := out.(*os.File); ok {
+		if width, height, err := term.GetSize(int(file.Fd())); err == nil && (width < n+9 || height < (n+9)/2+3) {
+			return fmt.Errorf("请将终端放大到至少 %d 列、%d 行后重新连接，或使用桌面版绑定", n+9, (n+9)/2+3)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("\033[?1049h\033[2J\033[H" + title + "\n")
+	black := func(x, y int) bool {
+		if x < 0 || y < 0 || x >= n || y >= n {
+			return false
+		}
+		r, _, _, _ := img.At(x, y).RGBA()
+		return r < 32768
+	}
+	for y := -4; y < n+4; y += 2 {
+		b.WriteString("\033[30;107m")
+		for x := -4; x < n+4; x++ {
+			switch a, z := black(x, y), black(x, y+1); {
+			case a && z:
+				b.WriteRune('█')
+			case a:
+				b.WriteRune('▀')
+			case z:
+				b.WriteRune('▄')
+			default:
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString("\033[0m\n")
+	}
+	_, err = io.WriteString(out, b.String())
+	return err
 }

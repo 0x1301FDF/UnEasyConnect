@@ -6,64 +6,116 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
 
-	"uneasyconnect/internal/atrustref/log"
+	"uneasyconnect/internal/easyconnect"
 )
 
-var enhancedAuthServices = map[string]struct{}{
-	"auth/preEnhancedAuth": {},
-	"auth/enhancedConfirm": {},
-	"auth/enhancedDone":    {},
+const (
+	alreadyLoggedIn        = 75500006
+	previousEffectRequired = 73700001
+)
+
+// A business error is distinct from a transport error. Only the concurrency
+// response to authCheck is retryable; never replay a credential POST.
+type stepResponse struct {
+	Code    *int         `json:"code"`
+	Message string       `json:"message"`
+	Data    authStepData `json:"data"`
+}
+
+func (s *Session) passportJSON(path string, query url.Values, payload, result any) error {
+	method := http.MethodGet
+	var body io.Reader
+	if payload != nil {
+		if form, ok := payload.(url.Values); ok {
+			body = bytes.NewBufferString(form.Encode())
+		} else {
+			b, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			body = bytes.NewReader(b)
+		}
+		method = http.MethodPost
+	}
+	req, err := http.NewRequestWithContext(s.ctx, method, s.baseURL+"/passport/v1/"+path+"?"+WithSharedParams(query).Encode(), body)
+	if err != nil {
+		return err
+	}
+	s.setAuthJSONHeaders(req)
+	if _, ok := payload.(url.Values); ok {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	req.Header.Set("x-sdp-env", s.env)
+	resp, err := s.request(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("aTrust %s: %w", path, &easyconnect.HTTPStatusError{Status: resp.StatusCode})
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(data, result) != nil {
+		return fmt.Errorf("aTrust %s 返回的认证数据无效", path)
+	}
+	return nil
+}
+
+func (s *Session) requestStep(path string, query url.Values, payload any) (authStep, error) {
+	for attempt := 1; ; attempt++ {
+		var r stepResponse
+		if err := s.passportJSON(path, query, payload, &r); err != nil {
+			return authStep{}, err
+		}
+		if r.Code == nil {
+			return authStep{}, fmt.Errorf("aTrust %s 缺少结果码", path)
+		}
+		switch *r.Code {
+		case 0:
+			if r.Data.Message == "" {
+				r.Data.Message = r.Message
+			}
+			return authStepFromData(r.Data), nil
+		case alreadyLoggedIn:
+			return authStep{}, nil
+		case 75500000:
+			if path == "auth/authCheck" && r.Message == "failed in concurrency login" && attempt < 4 {
+				if err := s.ctx.Err(); err != nil {
+					return authStep{}, err
+				}
+				continue
+			}
+		}
+		return authStep{}, fmt.Errorf("aTrust %s failed with code %d", path, *r.Code)
+	}
+}
+
+func (s *Session) authCheck() (authStep, error) {
+	return s.requestStep("auth/authCheck", nil, nil)
+}
+func (s *Session) accessCheck() (authStep, error) {
+	return s.requestStep("auth/accessCheck", nil, map[string]int64{"rnd": time.Now().UnixMilli()})
 }
 
 func (s *Session) completeEnhancedAuth(step authStep) (authStep, error) {
-	if _, ok := enhancedAuthServices[step.Service]; !ok {
-		return authStep{}, fmt.Errorf("unsupported enhanced authentication service: %s", step.Service)
+	if step.TaskID == "" {
+		return authStep{}, fmt.Errorf("aTrust 增强认证缺少 taskId")
 	}
-	return s.requestAuthStep(http.MethodGet, step, nil)
-}
-
-func (s *Session) requestAuthStep(method string, step authStep, body []byte) (authStep, error) {
-	path := "/passport/v1/" + step.Service
-	log.Printf("Perform %s %s", method, path)
-	params := WithSharedParams(nil)
-	if step.AuthID != "" {
-		params.Set("authId", step.AuthID)
-	}
-
-	var requestBody io.Reader
-	if body != nil {
-		requestBody = bytes.NewReader(body)
-	}
-	req, err := http.NewRequest(method, s.baseURL+path+"?"+params.Encode(), requestBody)
+	next, err := s.requestStep("user/preEnhancedAuth", url.Values{"taskId": {step.TaskID}}, map[string]string{"taskId": step.TaskID})
 	if err != nil {
 		return authStep{}, err
 	}
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-env", s.env)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json;charset=utf-8")
+	if next.Service == "" {
+		return authStep{}, fmt.Errorf("aTrust 增强认证未返回下一步")
 	}
-
-	resp, err := s.request(req)
-	if err != nil {
-		return authStep{}, err
+	if next.TaskID == "" {
+		next.TaskID = step.TaskID
 	}
-	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return authStep{}, err
-	}
-	log.DebugPrintf("Received %s: %s", step.Service, string(responseBody))
-
-	var result tokenResponse
-	if err := json.Unmarshal(responseBody, &result); err != nil {
-		return authStep{}, err
-	}
-	if result.Code != 0 {
-		return authStep{}, fmt.Errorf("%s failed with code %d: %s", step.Service, result.Code, result.Message)
-	}
-	return authStepFromData(result.Data), nil
+	return next, nil
 }

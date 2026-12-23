@@ -7,12 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	ref "uneasyconnect/internal/atrustref/client/atrust"
@@ -30,16 +33,20 @@ func (d *transport) ExcludeIP(net.IP)       {}
 func (d *transport) TLSConfig() *tls.Config { return d.config }
 
 type Client struct {
-	opts    easyconnect.Options
-	method  string
-	domain  string
-	host    string
-	port    int
-	d       *transport
-	session *auth.Session
-	core    *ref.Client
-	device  string
-	login   auth.LoginResult
+	PasswordChange *auth.PasswordChange
+	webApps        []Application
+	sessionMu      sync.Mutex
+	closed         bool
+	opts           easyconnect.Options
+	method         string
+	domain         string
+	host           string
+	port           int
+	d              *transport
+	session        *auth.Session
+	core           *ref.Client
+	device         string
+	login          auth.LoginResult
 }
 
 func New(o easyconnect.Options, domain, device string) (*Client, error) {
@@ -79,7 +86,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 		},
 		Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
 			switch ch.Kind {
-			case authchallenge.CodeTOTP, authchallenge.CodeSMS, authchallenge.CodeRadius, authchallenge.CodeDevice:
+			case "alert", "test-device", "qrcode", authchallenge.CodeCustomToken, authchallenge.CodeBindTOTP, authchallenge.CodeSecondary, authchallenge.CodeTOTP, authchallenge.CodeSMS, authchallenge.CodeRadius, authchallenge.CodeDevice:
 			default:
 				return authchallenge.UnsupportedHandler{}.HandleCodeChallenge(ch)
 			}
@@ -89,7 +96,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			if err := ctx.Err(); err != nil {
 				return authchallenge.CodeResponse{}, err
 			}
-			prompt := easyconnect.Challenge{Recipient: ch.Recipient, Kind: string(ch.Kind), Required: ch.Required}
+			prompt := easyconnect.Challenge{Message: ch.Message, CanRebindTOTP: ch.CanRebindTOTP, Image: ch.Image, Recipient: ch.Recipient, Kind: string(ch.Kind), Required: ch.Required}
 			for _, item := range ch.Choices {
 				prompt.Choices = append(prompt.Choices, displayLabel(item))
 			}
@@ -118,6 +125,24 @@ func displayLabel(s string) string {
 
 func LoginMethodName(kind string) string {
 	switch kind {
+	case "portal":
+		return "官方浏览器交接"
+	case "auth/one_key":
+		return "官方一键登录"
+	case "auth/dingtalk":
+		return "钉钉（浏览器）"
+	case "auth/govDingtalk":
+		return "浙政钉（浏览器）"
+	case "auth/feishu":
+		return "飞书（浏览器）"
+	case "auth/qywechat":
+		return "企业微信（浏览器）"
+	case "auth/qrcode":
+		return "扫码登录"
+	case "auth/cert":
+		return "客户端证书"
+	case "auth/oauth2":
+		return "OAuth2（手动回调）"
 	case "auth/psw":
 		return "账号密码"
 	case "auth/smsCheckCode":
@@ -135,8 +160,13 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	kind := AuthType(c.method)
 	var domains, labels []string
 	seen := map[string]bool{}
+	var entryErr error
 	for _, item := range infos {
 		if item.AuthType != kind || seen[item.LoginDomain] {
+			continue
+		}
+		if err := item.ExternalLoginError(); err != nil {
+			entryErr = err
 			continue
 		}
 		seen[item.LoginDomain] = true
@@ -149,6 +179,9 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	}
 	switch len(domains) {
 	case 0:
+		if entryErr != nil {
+			return "", entryErr
+		}
 		var methods []string
 		for _, info := range infos {
 			name := LoginMethodName(info.AuthType)
@@ -185,6 +218,12 @@ func AuthType(method string) string {
 		return "auth/smsCheckCode"
 	case "cas":
 		return "auth/cas"
+	case "portal":
+		return "portal"
+	case "one_key":
+		return "auth/one_key"
+	case "dingtalk", "govDingtalk", "feishu", "qywechat", "cert", "qrcode", "oauth2":
+		return "auth/" + method
 	case "https_oauth2":
 		return "auth/httpsOauth2"
 	}
@@ -197,7 +236,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if c.session != nil {
 		return errors.New("aTrust client already used")
 	}
-	if c.method != "" && c.method != "password" && (c.opts.NonInteractive || c.opts.ChallengeHandler == nil) {
+	if c.method != "" && c.method != "password" && c.method != "cert" && (c.opts.NonInteractive || c.opts.ChallengeHandler == nil) {
 		return errors.New("aTrust " + LoginMethodName(AuthType(c.method)) + "登录需要桌面版或交互式终端")
 	}
 	if AuthType(c.method) == "" {
@@ -205,7 +244,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	}
 	c.session = c.newSession(ctx)
 	domain := c.domain
-	if domain == "" {
+	if domain == "" && c.method != "one_key" && c.method != "portal" {
 		infos, err := c.session.GetAuthInfoList()
 		if err != nil {
 			return err
@@ -224,6 +263,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		return err
 	}
 	result, err := c.session.Login(method, auth.LoginOptions{
+		PasswordChange: c.PasswordChange, Certificate: c.opts.Certificate,
 		DeviceID:         c.device,
 		MACAddresses:     []string{net.HardwareAddr{2, b[0], b[1], b[2], b[3], b[4]}.String()},
 		TOTPSecret:       c.opts.TOTPSecret,
@@ -248,11 +288,22 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(auth.ClientAuthData{DeviceID: c.device, Cookies: c.login.Cookies})
+	apps, _ := parseApplications(resource)
+	for _, app := range apps {
+		if app.Address != "" {
+			c.webApps = append(c.webApps, app)
+		}
+	}
+	// The resource response can rotate or revoke the SID before tunnel setup.
+	snapshot, err := c.session.Snapshot()
 	if err != nil {
 		return nil, err
 	}
-	c.core = ref.NewClient(ref.ClientOptions{TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: c.login.SID, DeviceID: c.device, Username: c.login.Username}})
+	data, err := json.Marshal(auth.ClientAuthData{DeviceID: c.device, Cookies: snapshot.Cookies})
+	if err != nil {
+		return nil, err
+	}
+	c.core = ref.NewClient(ref.ClientOptions{TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: snapshot.SID, DeviceID: c.device, Username: c.login.Username}})
 	_, err = c.core.SetupContext(ctx, ref.SetupOptions{ServerAddress: c.host, ServerPort: c.port, ClientData: data, ResourceData: resource})
 	if err != nil {
 		return nil, err
@@ -327,7 +378,9 @@ func staticHosts(mappings map[string][]net.IP) map[string][]netip.Addr {
 }
 
 func (c *Client) KeepAlive(ctx context.Context) error {
-	if c.session == nil {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.closed || c.session == nil {
 		return errors.New("not authenticated")
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
@@ -346,10 +399,23 @@ func (c *Client) KeepAlive(ctx context.Context) error {
 	return nil
 }
 func (c *Client) Close() {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed = true
 	if c.core != nil {
 		c.core.Close()
 	}
 	if c.session != nil {
+		if c.login.SID != "" && c.method != "portal" && c.method != "one_key" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := c.session.Logout(ctx); err != nil && !errors.Is(err, auth.ErrSessionInvalid) {
+				log.Print("aTrust 未能确认网关注销")
+			}
+		}
 		c.session.Close()
 	}
 }

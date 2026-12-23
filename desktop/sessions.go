@@ -16,6 +16,7 @@ import (
 
 // The app thread owns the map and all connection display state.
 type connection struct {
+	webApps           []client.WebApplication
 	state, listen     string
 	protocol, gateway string
 	connectedAt       time.Time

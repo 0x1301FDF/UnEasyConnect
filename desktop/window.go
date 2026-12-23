@@ -51,6 +51,9 @@ func (c *controller) choices(title string, current *string, options ...string) c
 			if value == "topsec" {
 				c.file.VPN.TOTPSecret = ""
 			}
+			if c.file.Network.Mode == "web" {
+				c.file.Network.Mode = "socks"
+			}
 			c.file.VPN.ATrust = nil
 			c.file.VPN.EasyConnect = nil
 			c.file.VPN.Topsec = nil
@@ -72,7 +75,7 @@ func (c *controller) gateway() ui.FormSection {
 		if method == "" {
 			method = "password"
 		}
-		form.Children = append(form.Children, choiceRow("登录方式", func() string { return method }, func(next string) {
+		setMethod := func(next string) {
 			if next == method {
 				return
 			}
@@ -80,11 +83,19 @@ func (c *controller) gateway() ui.FormSection {
 			v.ATrust.LoginMethod = next
 			c.changed()
 			c.redraw()
-		}, c.locked, "password", "账号密码", "sms", "手机号短信", "cas", "CAS", "https_oauth2", "HTTPS OAuth2"))
+		}
+		getMethod := func() string { return method }
+		form.Children = append(form.Children, choiceRow("登录方式", getMethod, setMethod, c.locked, "password", "账号密码", "sms", "手机号短信", "cert", "证书", "qrcode", "扫码"), choiceRow("浏览器登录", getMethod, setMethod, c.locked, "cas", "CAS", "oauth2", "OAuth2", "https_oauth2", "HTTPS OAuth2"), choiceRow("第三方登录", getMethod, setMethod, c.locked, "dingtalk", "钉钉", "govDingtalk", "浙政钉", "qywechat", "企业微信", "feishu", "飞书"), choiceRow("官方客户端", getMethod, setMethod, c.locked, "one_key", "一键登录", "portal", "浏览器交接"))
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
-		form.Children = append(form.Children, c.field("手机号", &v.Username, "短信接收号码", false))
+		form.Children = append(form.Children, c.field("手机号", &v.Username, "手机号或区号-手机号", false))
+	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
+		form.Children = append(form.Children, text("连接时使用手机扫码并确认登录。", "text-xs text-text-muted"))
+	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
+		form.Children = append(form.Children, text("请在高级设置中填写证书及私钥路径。", "text-xs text-text-muted"))
+	case v.Protocol == "atrust" && (v.ATrust.LoginMethod == "one_key" || v.ATrust.LoginMethod == "portal"):
+		form.Children = append(form.Children, text("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。", "text-xs text-text-muted"))
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
 		form.Children = append(form.Children, text("连接时在浏览器完成认证，再粘贴网关回调地址。", "text-xs text-text-muted"))
 	default:
@@ -143,6 +154,10 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 				c.redraw()
 			},
 		}})
+	if v.ATrust != nil {
+		cert := &v.ATrust.Certificate
+		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))
+	}
 	if v.EasyConnect != nil {
 		ec := v.EasyConnect
 		cert := &ec.Certificate
@@ -239,7 +254,15 @@ func (c *controller) editor() ui.FormSection {
 	n, conn := &c.file.Network, &c.file.Connection
 	switch c.tab.Get() {
 	case "本机接入":
-		form := section(c.choices("接入模式", &n.Mode, "socks", "SOCKS5", "tun", "系统 TUN"))
+		modes := []string{"socks", "SOCKS5", "tun", "系统 TUN"}
+		if c.file.VPN.Protocol == "atrust" {
+			modes = append(modes, "web", "网页应用")
+		}
+		form := section(c.choices("接入模式", &n.Mode, modes...))
+		if n.Mode == "web" {
+			form.Footer = "仅保持网页应用会话，不创建隧道。浏览器可能需要单独登录。"
+			return form
+		}
 		if n.Mode == "socks" {
 			if n.SocksListen == "" {
 				n.SocksListen = "127.0.0.1:1081"
@@ -251,13 +274,20 @@ func (c *controller) editor() ui.FormSection {
 		}
 		return form
 	case "分流规则", "域名解析":
+		if n.Mode == "web" {
+			return section(text("网页应用使用浏览器的网络与 DNS 设置。", "text-sm"))
+		}
 		return c.rules()
 	case "出站方式":
 		return c.outbound()
 	}
 	form := c.gateway()
 	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.BrowserLogin() {
-		form.Footer = "浏览器登录需要手动回调，断线后请重新连接。"
+		form.Footer = "断线后请手动重新连接。"
+		return form
+	}
+	if v := c.file.VPN; v.Protocol == "atrust" && (v.ATrust.LoginMethod == "cert" || v.ATrust.LoginMethod == "qrcode") {
+		form.Footer = "断线后请手动重新连接。"
 		return form
 	}
 	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
@@ -276,6 +306,9 @@ func protocolName(protocol string) string {
 func (c *controller) flow() core.Node {
 	n := &c.file.Network
 	mode, rules, summary := "SOCKS5", "域名解析", "DNS 与映射"
+	if n.Mode == "web" {
+		mode, summary = "网页应用", "浏览器设置"
+	}
 	if n.Mode == "tun" {
 		mode, rules, summary = "系统 TUN", "分流规则", "自动路由"
 		if n.Routes.Mode == "manual" {

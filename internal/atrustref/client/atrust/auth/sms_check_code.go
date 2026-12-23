@@ -1,11 +1,7 @@
 package auth
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
@@ -30,10 +26,14 @@ func (m SMSLogin) login(s *Session, _ AuthInfo) error {
 	if s.nonInteractive {
 		return fmt.Errorf("aTrust 手机号登录需要交互式终端或桌面版")
 	}
-	if err := s.loginAuthSmsCheckCode(m.Phone, m.Domain, m.GraphCodeFile); err != nil {
+	phone, err := SMSPhone(m.Phone)
+	if err != nil {
 		return err
 	}
-	s.username = smsUsername(m.Phone, m.Domain)
+	if err := s.loginAuthSmsCheckCode(phone, m.Domain, m.GraphCodeFile); err != nil {
+		return err
+	}
+	s.username = smsUsername(phone, m.Domain)
 	return nil
 }
 
@@ -73,48 +73,7 @@ func (s *Session) sendSms(phone, loginDomain, graphCheckCode string) (int, error
 		"graphCheckCode": graphCheckCode,
 	}
 
-	postBody, _ := json.Marshal(data)
-
-	u := s.baseURL + "/passport/v1/public/sendSms"
-	req, _ := http.NewRequest("POST", u+"?"+WithSharedParams(nil).Encode(), bytes.NewReader(postBody))
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Content-Type", "application/json;charset=utf-8")
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-env", s.env)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-
-	resp, err := s.request(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received sendSms: %s", string(body))
-
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			Tips                 string `json:"tips"`
-			Interval             string `json:"interval"`
-			GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
-		} `json:"data"`
-	}
-	err = json.Unmarshal(body, &re)
-	if err != nil {
-		return 0, err
-	}
-	log.DebugPrintf("Parsed sendSms: %+v", re)
-	if re.Code != 0 {
-		if re.Data.GraphCheckCodeEnable == 1 {
-			return re.Data.GraphCheckCodeEnable, nil
-		}
-		return 0, fmt.Errorf("sendSms failed with code %d: %s", re.Code, re.Message)
-	}
-
-	return re.Data.GraphCheckCodeEnable, nil
+	return s.primaryStep("public/sendSms", data)
 }
 
 func (s *Session) smsCheckCodeImpl(code, phone, loginDomain, graphCheckCode string) (int, error) {
@@ -128,52 +87,5 @@ func (s *Session) smsCheckCodeImpl(code, phone, loginDomain, graphCheckCode stri
 	if graphCheckCode != "" {
 		data["graphCheckCode"] = graphCheckCode
 	}
-	postBody, _ := json.Marshal(data)
-
-	u := s.baseURL + "/passport/v1/auth/smsCheckCode"
-	req, _ := http.NewRequest("POST", u+"?"+WithSharedParams(nil).Encode(), bytes.NewReader(postBody))
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Content-Type", "application/json;charset=utf-8")
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-env", s.env)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-
-	resp, err := s.request(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received smsCheckCode: %s", string(body))
-
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			authStepData
-			Ticket               string `json:"ticket"`
-			GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
-		} `json:"data"`
-	}
-	err = json.Unmarshal(body, &re)
-	if err != nil {
-		return 0, err
-	}
-	if re.Code != 0 {
-		if re.Data.GraphCheckCodeEnable == 1 {
-			return re.Data.GraphCheckCodeEnable, nil
-		}
-		return 0, fmt.Errorf("SMS authentication failed with code %d: %s", re.Code, re.Message)
-	}
-	log.DebugPrintf("Parsed smsCheckCode: %+v", re)
-
-	if re.Data.Ticket == "" && re.Data.GraphCheckCodeEnable == 0 {
-		return 0, fmt.Errorf("SMS authentication succeeded without a ticket")
-	}
-	s.ticket = re.Data.Ticket
-	s.nextStep = authStepFromData(re.Data.authStepData)
-
-	return re.Data.GraphCheckCodeEnable, nil
+	return s.primaryStep("auth/smsCheckCode", data)
 }

@@ -26,9 +26,12 @@ type TunnelInfo struct {
 	Routes    []netip.Prefix
 }
 
+type WebApplication struct{ Name, Address string }
+
 // Manager owns reservations for the full lifetime of each Connect call,
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
+	OnWebApps func(string, []WebApplication)
 	// PasswordUI handles interactive changes for desktop sessions. Set before use.
 	PasswordUI    PasswordUI
 	ChallengeUI   ChallengeUI

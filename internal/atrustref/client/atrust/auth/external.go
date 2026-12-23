@@ -30,9 +30,15 @@ func sameGateway(u *url.URL, host string) bool {
 // Validate the complete callback before attaching gateway cookies and CSRF headers.
 // Never log or return URLs carrying tickets or authorization codes.
 func (s *Session) externalLogin(kind authchallenge.ExternalLoginKind, loginURL, domain, callback string) error {
+	return s.externalCallback(kind, loginURL, domain, callback, "")
+}
+func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginURL, domain, callback, override string) error {
 	path, field := "/passport/v1/auth/cas", "ticket"
 	if kind == authchallenge.ExternalLoginOAuth2 {
 		path, field = "/passport/v1/auth/httpsOauth2", "code"
+	}
+	if override != "" {
+		path = override
 	}
 	var state string
 	if callback == "" {
@@ -88,11 +94,11 @@ func (s *Session) externalLogin(kind authchallenge.ExternalLoginKind, loginURL, 
 	if resp.StatusCode != http.StatusFound {
 		return fmt.Errorf("aTrust 未接受回调，授权可能已过期（HTTP %d），请重新登录", resp.StatusCode)
 	}
-	ticket, err := parsePortalTicketFromRedirect(resp.Header.Get("Location"), s.baseHost)
+	step, err := parsePortalStep(resp.Header.Get("Location"), s.baseHost)
 	if err != nil {
 		return errors.New("aTrust 未返回有效的登录票据，请重新登录")
 	}
-	s.ticket = ticket
+	s.nextStep = step
 	_, _, err = s.authConfig(true, false)
 	return err
 }
@@ -103,12 +109,15 @@ func (info AuthInfo) ExternalLoginError() error {
 	switch info.AuthType {
 	case "auth/cas":
 		kind = authchallenge.ExternalLoginCAS
-	case "auth/httpsOauth2":
+	case "auth/dingtalk", "auth/govDingtalk", "auth/feishu", "auth/qywechat", "auth/oauth2", "auth/httpsOauth2":
 		kind = authchallenge.ExternalLoginOAuth2
 	default:
 		return nil
 	}
-	_, err := browserState(kind, info.LoginURL)
+	state, err := browserState(kind, info.LoginURL)
+	if err == nil && info.AuthType != "auth/cas" && info.AuthType != "auth/httpsOauth2" && info.AuthType != "auth/oauth2" && strings.TrimSpace(state) == "" {
+		return errors.New("第三方登录缺少有效会话标识")
+	}
 	return err
 }
 

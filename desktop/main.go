@@ -119,6 +119,14 @@ func start(app *core.Scope, dir string) *controller {
 			}
 		})
 	}
+	c.manager.OnWebApps = func(path string, apps []client.WebApplication) {
+		app.Post(func() {
+			if s := c.sessions[path]; s != nil && s.state != "正在断开" {
+				s.webApps = apps
+				c.changes.Set(c.changes.GetUntracked() + 1)
+			}
+		})
+	}
 	c.manager.OnTunnel = func(path string, info client.TunnelInfo) {
 		app.Post(func() {
 			if s := c.sessions[path]; s != nil && s.state != "正在断开" {

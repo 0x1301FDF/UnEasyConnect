@@ -1,12 +1,16 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +37,10 @@ func TestATrustInteractiveLogin(t *testing.T) {
 		{"sms", `"nextService":"auth/sms"`, "sms"},
 		{"smsID", `"nextService":"auth/sendSms","nextServiceList":[{"authType":"auth/sms","authId":"phone"}]`, "sms"},
 		{"custom", `"nextService":"auth/customSms"`, "sms"},
-		{"radius", `"nextService":"auth/token","nextServiceList":[{"authType":"auth/token","subType":"radius"}]`, "radius"},
+		{"radius", `"nextService":"auth/token"`, "radius"},
+		{"customToken", `"nextService":"auth/token","subtype":"https","authId":"custom","taskId":"task"`, "custom-token"},
+		{"alias", `"nextService":"auth/token","subtype":"radiusToken","taskId":"t","authId":"r"`, "radius"},
+		{"choose", `"nextService":"auth/sms","taskId":"t","nextServiceList":[{"authType":"auth/sms","authId":"s"},{"authType":"auth/token","subType":"radiusToken","authId":"r"}]`, "radius"},
 		{"encrypted", `"nextService":"auth/challenge"`, "radius"},
 		{"unbind", `"nextService":"auth/bindAuthDevice"`, "device"},
 		{"cancel", `"nextService":"auth/bindAuthDevice"`, "device"},
@@ -51,13 +58,13 @@ func TestATrustInteractiveLogin(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/passport/v1/public/authConfig":
-					fmt.Fprintf(w, `{"code":0,"data":{"pubKey":"%x","pubKeyExp":"65537","authServerInfoList":[{"authType":"auth/psw","loginDomain":"a"},{"authType":"auth/cas"},{"authType":"auth/psw","loginDomain":"b","authName":"Office"}]}}`, key.N)
+					fmt.Fprintf(w, `{"code":0,"data":{"pubKey":"%x","pubKeyExp":"65537","antiReplayRand":"refreshed","authServerInfoList":[{"authType":"auth/psw","loginDomain":"a"},{"authType":"auth/cas"},{"authType":"auth/psw","loginDomain":"b","authName":"Office"}]}}`, key.N)
 					return
 				case "/passport/v1/auth/psw":
 					if body["username"] != "demo@b" {
 						t.Error("incorrect domain")
 					}
-					fmt.Fprintf(w, `{"code":0,"data":{"ticket":"ticket",%s}}`, tc.step)
+					fmt.Fprintf(w, `{"code":0,"data":{"env":{"need":true},"ticket":"ticket","antiReplayRand":"fresh",%s}}`, tc.step)
 					return
 				case "/controller/v1/public/reportEnv":
 					if body["deviceId"] != device {
@@ -87,11 +94,27 @@ func TestATrustInteractiveLogin(t *testing.T) {
 							t.Error("SMS resent during reconnect")
 						}
 					}
-				case "/passport/v1/auth/token":
-					verified.Store(body["radiusToken"] == "012345")
-				case "/passport/v1/auth/challenge":
+				case "/passport/v1/auth/token", "/passport/v1/auth/challenge":
+					if tc.name == "customToken" {
+						verified.Store(body["code"] == "012345" && body["taskId"] == "task" && body["authId"] == "custom" && body["skipSecondaryAuth"] == "0" && body["radiusToken"] == nil)
+						break
+					}
+					if (tc.name == "encrypted") != strings.HasSuffix(r.URL.Path, "/challenge") {
+						t.Error("wrong RADIUS endpoint")
+					}
+					if tc.name == "alias" || tc.name == "choose" {
+						if body["authId"] != "r" || body["taskId"] != "t" || sent.Load() {
+							t.Error("wrong secondary context")
+						}
+					}
 					token, _ := body["radiusToken"].(string)
-					verified.Store(len(token) > 32 && token != "012345")
+					raw, err := hex.DecodeString(token)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					msg, err := rsa.DecryptPKCS1v15(nil, key, raw)
+					verified.Store(err == nil && string(msg) == "012345_refreshed")
 				case "/passport/v1/auth/bindAuthDevice":
 					if body["unbindList"] == "[]" {
 						fmt.Fprint(w, `{"code":0,"data":{"bindStatus":1,"curBindNum":3,"bindNumLimit":2,"trustedDeviceList":[{"id":"first"},{"id":"second"},{"id":"third"}]}}`)
@@ -101,7 +124,11 @@ func TestATrustInteractiveLogin(t *testing.T) {
 						t.Error("unexpected device removal")
 					}
 					verified.Store(body["unbindList"] == `["first","third"]`)
+				case "/passport/v1/user/logout":
+					fmt.Fprint(w, `{"code":0}`)
+					return
 				case "/passport/v1/user/onlineInfo":
+					http.SetCookie(w, &http.Cookie{Name: "sid", Value: "verified", Path: "/"})
 					if !verified.Load() {
 						t.Error("verification not completed")
 					}
@@ -124,6 +151,12 @@ func TestATrustInteractiveLogin(t *testing.T) {
 				if prompts == 1 {
 					if ch.Kind != "domain" || len(ch.Choices) != 2 || ch.Choices[1] != "Office (b)" {
 						t.Fatal("domain choices")
+					}
+					return "2", nil
+				}
+				if tc.name == "choose" && prompts == 2 {
+					if ch.Kind != "secondary" || len(ch.Choices) != 2 || ch.Required != 1 {
+						t.Fatal(ch.Kind)
 					}
 					return "2", nil
 				}
@@ -165,13 +198,30 @@ func TestATrustInteractiveLogin(t *testing.T) {
 					t.Fatal("interactive challenge should stop reconnect", err)
 				}
 			}
-			if prompts != 2 {
+			want := 2
+			if tc.name == "choose" {
+				want++
+			}
+			if prompts != want {
 				t.Fatal("unexpected prompt count", prompts)
 			}
 			if _, err := os.Stat(path + ".atrust-device-id"); !os.IsNotExist(err) {
 				t.Fatal("explicit ID should not create sidecar")
 			}
 		})
+	}
+}
+
+func TestATrustTerminalQR(t *testing.T) {
+	var img, out bytes.Buffer
+	if err := png.Encode(&img, image.NewGray(image.Rect(0, 0, 41, 41))); err != nil {
+		t.Fatal(err)
+	}
+	if err := printBindingQR(&out, img.Bytes()); err != nil || !strings.Contains(out.String(), "█") || !strings.HasPrefix(out.String(), "\033[?1049h") {
+		t.Fatal("missing QR", err)
+	}
+	if err := printBindingQR(&out, []byte("bad")); err == nil {
+		t.Fatal("invalid QR accepted")
 	}
 }
 
@@ -182,12 +232,13 @@ func TestTerminalSelection(t *testing.T) {
 		want    string
 	}{
 		{"domain", []string{"0", "3", "2"}, "2"},
+		{"secondary", []string{"1,2", "1"}, "1"},
 		{"device", []string{"1,1", "2,1", "y"}, "2,1"},
 		{"device", []string{"1,2", ""}, ""},
 		{"device", []string{""}, ""},
 	} {
 		ch := easyconnect.Challenge{Kind: tc.kind, Choices: []string{"A", "B"}, Required: 2}
-		if tc.kind == "domain" {
+		if tc.kind == "domain" || tc.kind == "secondary" {
 			ch.Required = 1
 		}
 		var out strings.Builder
@@ -269,7 +320,7 @@ func TestATrustPrimarySMS(t *testing.T) {
 			return
 		case "/passport/v1/public/sendSms", "/passport/v1/auth/smsCheckCode":
 			var body map[string]any
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body["phone"] != "13812345678@mobile" {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["phone"] != "86-13812345678@mobile" {
 				t.Error("wrong phone/domain")
 			}
 			if strings.HasSuffix(r.URL.Path, "sendSms") {
@@ -284,6 +335,9 @@ func TestATrustPrimarySMS(t *testing.T) {
 				return
 			}
 		case "/controller/v1/public/reportEnv", "/passport/v1/auth/authCheck":
+		case "/passport/v1/user/logout":
+			fmt.Fprint(w, `{"code":0}`)
+			return
 		case "/passport/v1/user/onlineInfo":
 			fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
 			return

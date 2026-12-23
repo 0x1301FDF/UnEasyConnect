@@ -35,7 +35,7 @@ func TestBindAuthDeviceUsesStructuredChallengeResponse(t *testing.T) {
 			if payload.UnbindList != `["device-a"]` || payload.Reason != "" {
 				t.Errorf("unexpected second payload: %+v", payload)
 			}
-			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/enhancedConfirm"}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/authCheck"}}`)
 		default:
 			t.Errorf("unexpected extra request")
 		}
@@ -55,7 +55,7 @@ func TestBindAuthDeviceUsesStructuredChallengeResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if step.Service != "auth/enhancedConfirm" {
+	if step.Service != "auth/authCheck" {
 		t.Fatalf("unexpected next step: %+v", step)
 	}
 }

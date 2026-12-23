@@ -18,7 +18,7 @@ import (
 )
 
 func TestATrustBrowserLogin(t *testing.T) {
-	for _, method := range []string{"cas", "https_oauth2"} {
+	for _, method := range []string{"cas", "https_oauth2", "oauth2", "dingtalk", "govDingtalk", "qywechat", "feishu"} {
 		for _, scenario := range []string{"success", "mixed", "cancel", "expired", "wrong-host", "wrong-path", "wrong-domain", "duplicate", "wrong-state", "bad-redirect", "background", "wrong-scheme", "invalid-link", "unknown"} {
 			if scenario == "wrong-state" && method == "cas" {
 				continue
@@ -26,7 +26,7 @@ func TestATrustBrowserLogin(t *testing.T) {
 			t.Run(method+"/"+scenario, func(t *testing.T) {
 				kind := atrust.AuthType(method)
 				prompt, field := "cas", "ticket"
-				if method == "https_oauth2" {
+				if method != "cas" {
 					prompt, field = "oauth2", "code"
 				}
 				const loginURL = "https://auth.example/login?state=session-state"
@@ -36,7 +36,7 @@ func TestATrustBrowserLogin(t *testing.T) {
 					case "/passport/v1/public/authConfig":
 						infos := []map[string]string{{"authType": kind, "loginDomain": "office", "loginUrl": loginURL}}
 						if scenario == "mixed" {
-							infos = append([]map[string]string{{"authType": "auth/psw", "loginDomain": "office"}, {"authType": "auth/other", "loginDomain": "office"}, {"authType": kind, "loginDomain": "other", "loginUrl": "https://other.example"}}, infos...)
+							infos = append([]map[string]string{{"authType": "auth/psw", "loginDomain": "office"}, {"authType": "auth/other", "loginDomain": "office"}, {"authType": kind, "loginDomain": "other", "loginUrl": "https://other.example"}, {"authType": kind, "loginDomain": "office", "loginUrl": "http://invalid.example"}, {"authType": kind, "loginDomain": "invalid", "loginUrl": "http://invalid.example"}}, infos...)
 						}
 						if scenario == "invalid-link" {
 							infos[0]["loginUrl"] = "http://private-login/"
@@ -59,7 +59,7 @@ func TestATrustBrowserLogin(t *testing.T) {
 							host = "other.example"
 						}
 						http.SetCookie(w, &http.Cookie{Name: "sid", Value: "session", Path: "/"})
-						w.Header().Set("Location", "https://"+host+"/portal/shortcut.html?data="+url.QueryEscape(`{"ticket":"private-ticket"}`))
+						w.Header().Set("Location", "https://"+host+"/portal/shortcut.html?data="+url.QueryEscape(`{"ticket":"private-ticket","env":{"need":true},"nextService":"auth/authCheck"}`))
 						w.WriteHeader(http.StatusFound)
 					case "/controller/v1/public/reportEnv":
 						reports.Add(1)
@@ -70,6 +70,9 @@ func TestATrustBrowserLogin(t *testing.T) {
 						fmt.Fprint(w, `{"code":0}`)
 					case "/passport/v1/auth/authCheck":
 						fmt.Fprint(w, `{"code":0}`)
+					case "/passport/v1/user/logout":
+						fmt.Fprint(w, `{"code":0}`)
+						return
 					case "/passport/v1/user/onlineInfo":
 						fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
 					default:

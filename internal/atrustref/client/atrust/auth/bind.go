@@ -1,11 +1,8 @@
 package auth
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -14,7 +11,7 @@ import (
 )
 
 type bindAuthDeviceResponse struct {
-	Code    int                `json:"code"`
+	Code    *int               `json:"code"`
 	Message string             `json:"message"`
 	Data    bindAuthDeviceData `json:"data"`
 }
@@ -123,37 +120,25 @@ func (s *Session) bindAuthDevice() (authStep, error) {
 func (s *Session) requestBindAuthDevice(unbindList string) (bindAuthDeviceResponse, error) {
 	log.Println("Perform POST /passport/v1/auth/bindAuthDevice")
 
-	body, err := json.Marshal(map[string]string{
-		"unbindList": unbindList,
-		"reason":     "",
-	})
-	if err != nil {
-		return bindAuthDeviceResponse{}, err
-	}
-	u := s.baseURL + "/passport/v1/auth/bindAuthDevice?" + WithSharedParams(nil).Encode()
-	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		return bindAuthDeviceResponse{}, err
-	}
-	s.setAuthJSONHeaders(req)
-
-	resp, err := s.request(req)
-	if err != nil {
-		return bindAuthDeviceResponse{}, err
-	}
-	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return bindAuthDeviceResponse{}, err
-	}
-	log.DebugPrintf("Received bindAuthDevice: %s", string(responseBody))
-
 	var result bindAuthDeviceResponse
-	if err := json.Unmarshal(responseBody, &result); err != nil {
+	payload := map[string]string{"unbindList": unbindList, "reason": ""}
+	if err := s.passportJSON("auth/bindAuthDevice", nil, payload, &result); err != nil {
 		return bindAuthDeviceResponse{}, err
 	}
-	if result.Code != 0 {
-		return bindAuthDeviceResponse{}, fmt.Errorf("bindAuthDevice failed with code %d: %s", result.Code, result.Message)
+	if result.Code == nil {
+		return bindAuthDeviceResponse{}, fmt.Errorf("aTrust 设备绑定缺少结果码")
+	}
+	switch *result.Code {
+	case previousEffectRequired:
+		if result.Data.Params.TaskID == "" {
+			return bindAuthDeviceResponse{}, fmt.Errorf("aTrust 设备增强认证缺少 taskId")
+		}
+		result.Data.NextService = "user/preEnhancedAuth"
+		result.Data.TaskID = result.Data.Params.TaskID
+		result.Data.BindStatus = 0
+	case 0:
+	default:
+		return bindAuthDeviceResponse{}, fmt.Errorf("bindAuthDevice failed with code %d: %s", *result.Code, result.Message)
 	}
 	return result, nil
 }

@@ -36,3 +36,11 @@ func (s *Session) httpsOauth2CallbackFromCode(loginDomain, code string) string {
 	}
 	return s.baseURL + "/passport/v1/auth/httpsOauth2?" + params.Encode()
 }
+
+type OAuthLogin struct{ Domain string }
+
+func (OAuthLogin) AuthType() string      { return "auth/oauth2" }
+func (m OAuthLogin) LoginDomain() string { return m.Domain }
+func (m OAuthLogin) login(s *Session, info AuthInfo) error {
+	return s.externalCallback(authchallenge.ExternalLoginOAuth2, info.LoginURL, m.Domain, "", "/passport/v1/auth/oauth2")
+}

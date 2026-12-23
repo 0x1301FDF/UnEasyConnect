@@ -4,6 +4,8 @@ go 1.25.0
 
 require (
 	gitee.com/Trisia/gotlcp v1.3.24
+	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc
+	github.com/ebitengine/purego v0.11.3
 	github.com/emmansun/gmsm v0.29.2
 	github.com/pquerna/otp v1.5.0
 	github.com/refraction-networking/utls v1.8.2
@@ -18,7 +20,6 @@ require (
 
 require (
 	github.com/andybalholm/brotli v1.0.6 // indirect
-	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/klauspost/compress v1.17.4 // indirect
 	go4.org/intern v0.0.0-20211027215823-ae77deb06f29 // indirect

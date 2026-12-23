@@ -12,8 +12,8 @@ import (
 	"uneasyconnect/internal/atrustref/log"
 )
 
-func (s *Session) completeCustomSMS() (authStep, error) {
-	if err := s.sendCustomSMS(); err != nil {
+func (s *Session) completeCustomSMS(step authStep) (authStep, error) {
+	if err := s.sendCustomSMS(step); err != nil {
 		return authStep{}, err
 	}
 
@@ -26,10 +26,10 @@ func (s *Session) completeCustomSMS() (authStep, error) {
 	if err != nil {
 		return authStep{}, fmt.Errorf("complete custom SMS challenge: %w", err)
 	}
-	return s.customSMSCheckCode(response.Code, response.SkipSecondaryAuth)
+	return s.customSMSCheckCode(step, response.Code, response.SkipSecondaryAuth)
 }
 
-func (s *Session) sendCustomSMS() error {
+func (s *Session) sendCustomSMS(step authStep) error {
 	log.Println("Perform POST /passport/v1/auth/customSms")
 
 	payload := struct {
@@ -37,7 +37,10 @@ func (s *Session) sendCustomSMS() error {
 		TaskID       string `json:"taskId"`
 	}{
 		IsPrevEffect: "0",
-		TaskID:       "",
+		TaskID:       step.TaskID,
+	}
+	if step.ActionType == "prevEffect" {
+		payload.IsPrevEffect = "1"
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -84,7 +87,7 @@ func (s *Session) sendCustomSMS() error {
 	return nil
 }
 
-func (s *Session) customSMSCheckCode(code string, skipSecondaryAuth bool) (authStep, error) {
+func (s *Session) customSMSCheckCode(step authStep, code string, skipSecondaryAuth bool) (authStep, error) {
 	log.Println("Perform POST /passport/v1/auth/customSms")
 
 	skipSecondaryAuthStr := "0"
@@ -98,10 +101,10 @@ func (s *Session) customSMSCheckCode(code string, skipSecondaryAuth bool) (authS
 		SkipSecondaryAuth string `json:"skipSecondaryAuth"`
 		TaskID            string `json:"taskId"`
 	}{
-		IsPrevEffect:      false,
+		IsPrevEffect:      step.ActionType == "prevEffect",
 		CustomCode:        code,
 		SkipSecondaryAuth: skipSecondaryAuthStr,
-		TaskID:            "",
+		TaskID:            step.TaskID,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

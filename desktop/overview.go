@@ -131,6 +131,18 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 		}
 		details.Children = append(details.Children, box("flex-row gap-3", text("DNS", "text-xs text-text-muted"), core.Text{Content: strings.Join(dns, "    "), Class: "flex-1 font-mono text-xs", Selectable: core.SelectableOn}))
 	}
+	if len(s.webApps) > 0 && s.state == "已连接" {
+		show := core.NewSignal(cx, false)
+		details.Children = append(details.Children, core.Dynamic(func(cx *core.Scope) core.Node {
+			list := box("gap-1", ui.Button{Text: fmt.Sprintf("网页应用 · %d", len(s.webApps)), Variant: ui.ButtonGhost, OnPress: func() { show.Set(!show.GetUntracked()) }})
+			if show.Get() {
+				for _, app := range s.webApps {
+					list.Children = append(list.Children, box("flex-row items-center gap-2", text(app.Name, "text-sm font-semibold"), core.Text{Content: app.Address, Class: "flex-1 text-xs", MaxLines: 1, Selectable: core.SelectableOn}, button("浏览器打开", false, nil, func() { cx.OpenURL(app.Address, nil) })))
+				}
+			}
+			return list
+		}))
+	}
 	return details
 }
 

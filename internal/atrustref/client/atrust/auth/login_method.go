@@ -25,6 +25,16 @@ func NewLoginMethod(options LoginMethodOptions) (LoginMethod, error) {
 	}
 
 	switch authType {
+	case "portal", "auth/one_key":
+		return Handoff{Portal: options.AuthType == "portal"}, nil
+	case "auth/qrcode":
+		return QRLogin{options.Domain}, nil
+	case "auth/cert":
+		return CertificateLogin{options.Domain}, nil
+	case "auth/dingtalk", "auth/govDingtalk", "auth/feishu", "auth/qywechat":
+		return ProviderLogin{options.AuthType, options.Domain}, nil
+	case "auth/oauth2":
+		return OAuthLogin{options.Domain}, nil
 	case "auth/psw":
 		return PasswordLogin{
 			Username:      options.Username,

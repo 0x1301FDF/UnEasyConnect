@@ -117,8 +117,8 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 	if e := owner.reserve(t.IP, p); e != nil {
 		return &stopReconnectError{e}
 	}
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
+	ticks, stopTicks := keepaliveTicks(c)
+	defer stopTicks()
 	open := systemtun.Backend(systemtun.OpenLocal)
 	if owner != nil && owner.openTUN != nil {
 		open = owner.openTUN
@@ -146,7 +146,7 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 		addRoute: func(name string, ip netip.Addr) error {
 			return owner.addRoute(name, ip, func(_ string, dst netip.Addr) error { return link.AddRoute(dst) })
 		},
-		ticks: ticker.C,
+		ticks: ticks,
 	})
 }
 

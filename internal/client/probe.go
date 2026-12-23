@@ -79,6 +79,9 @@ func writeProbe(out io.Writer, cfg *Config, result any) error {
 		match := false
 		for _, item := range p {
 			name := atrust.LoginMethodName(item.AuthType)
+			if (item.AuthType == "auth/cas" || item.AuthType == "auth/httpsOauth2") && item.SubType != "" {
+				name += "（" + probeLabel(item.SubType) + "）"
+			}
 			if err := item.ExternalLoginError(); err != nil {
 				name += "（" + err.Error() + "）"
 			} else if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
@@ -86,7 +89,9 @@ func writeProbe(out io.Writer, cfg *Config, result any) error {
 			}
 			fmt.Fprintf(&b, "%s  %s  %s\n", name, probeLabel(item.AuthName), probeLabel(item.LoginDomain))
 		}
-		if match {
+		if selected == "portal" || selected == "auth/one_key" {
+			b.WriteString("需要同一网关的官方客户端会话，检测期间不会连接本机服务。\n")
+		} else if match {
 			b.WriteString("当前登录方式和认证域匹配\n")
 		} else {
 			b.WriteString("未找到匹配且可用的登录入口，请核对登录方式和认证域\n")

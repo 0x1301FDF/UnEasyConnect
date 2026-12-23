@@ -132,3 +132,37 @@ func TestRefreshCancellation(t *testing.T) {
 		t.Fatal("refresh did not cancel")
 	}
 }
+
+func TestLogoutAfterRefresh(t *testing.T) {
+	for _, status := range []int{200, 307, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/passport/v1/public/authConfig":
+					http.SetCookie(w, &http.Cookie{Name: "sid", Value: "new", Path: "/"})
+					fmt.Fprint(w, `{"code":0,"data":{"isLogin":1,"csrfToken":"latest"}}`)
+				case "/passport/v1/user/logout":
+					cookie, err := r.Cookie("sid")
+					if err != nil || cookie.Value != "new" || r.Header.Get("x-csrf-token") != "latest" || r.Method != "POST" {
+						t.Error("stale logout context")
+					}
+					w.Header().Set("Location", "/other")
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"code":0}`)
+				default:
+					t.Error("followed redirect")
+				}
+			}))
+			defer server.Close()
+			s := newTLSTestSession(server)
+			defer s.Close()
+			s.Restore("test", "old", nil)
+			if _, err := s.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Logout(t.Context()); (err == nil) != (status == 200) {
+				t.Fatal(status, err)
+			}
+		})
+	}
+}

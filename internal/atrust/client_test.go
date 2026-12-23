@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
@@ -50,6 +51,7 @@ func TestLoginTOTP(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, secret, step string }{
 		{"manual", "", `"nextService":"auth/totp"`},
+		{"top", "", `"nextService":"auth/token","subtype":"totp","taskId":"t","authId":"a"`},
 		{"listOnly", "", `"nextServiceList":[{"authType":"auth/token","subType":"totp"}]`},
 		{"automatic", "JBSWY3DPEHPK3PXP", `"nextService":"auth/token","nextServiceList":[{"authType":"auth/token","subType":"totp"}]`},
 	} {
@@ -63,19 +65,28 @@ func TestLoginTOTP(t *testing.T) {
 					fmt.Fprintf(w, `{"code":0,"data":{"ticket":"ticket",%s}}`, tc.step)
 				case "/controller/v1/public/reportEnv":
 					fmt.Fprint(w, `{"code":0}`)
+				case "/passport/v1/user/totpInfo":
+					fmt.Fprint(w, `{"code":0,"data":{"authPrepareConf":{"action":"auth"}}}`)
 				case "/passport/v1/auth/token":
 					var body struct {
+						AuthID, TaskID    string
 						TOTPToken         string
-						SkipSecondaryAuth int
+						SkipSecondaryAuth string
 					}
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Error(err)
 					}
-					if body.SkipSecondaryAuth != 0 || (tc.secret == "" && body.TOTPToken != "012345") || (tc.secret != "" && !totp.Validate(body.TOTPToken, tc.secret)) {
+					if tc.name == "top" && (body.AuthID != "a" || body.TaskID != "t") {
+						t.Error("missing context")
+					}
+					if body.SkipSecondaryAuth != "0" || (tc.secret == "" && body.TOTPToken != "012345") || (tc.secret != "" && !totp.Validate(body.TOTPToken, tc.secret)) {
 						t.Error("unexpected token submission")
 					}
 					http.SetCookie(w, &http.Cookie{Name: "sid", Value: "verified", Path: "/"})
 					fmt.Fprint(w, `{"code":0}`)
+				case "/passport/v1/user/logout":
+					fmt.Fprint(w, `{"code":0}`)
+					return
 				case "/passport/v1/user/onlineInfo":
 					fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
 				default:
@@ -149,5 +160,46 @@ func TestStaticHosts(t *testing.T) {
 	})
 	if len(got) != 1 || fmt.Sprint(got["intranet.example"]) != "[10.0.0.1 10.0.0.2]" {
 		t.Fatal(got)
+	}
+}
+
+func TestSessionRotationAndLogout(t *testing.T) {
+	var count atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/controller/v1/user/clientResource":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "rotated", Path: "/"})
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
+		case "/public/manifest":
+			http.Error(w, "stop before opening a tunnel", 503)
+		case "/passport/v1/user/logout":
+			count.Add(1)
+			cookie, err := r.Cookie("sid")
+			if err != nil || cookie.Value != "rotated" || r.Method != "POST" {
+				t.Error("logout did not use current session")
+			}
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			t.Error("unexpected path", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	c, err := New(easyconnect.Options{Server: srv.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true}, "test", "00112233445566778899aabbccddeeff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.session = c.newSession(ctx)
+	c.session.Restore(c.device, "original", nil)
+	c.login.SID = "original"
+	if _, err = c.OpenTunnel(ctx); err == nil || c.core == nil || c.core.SID != "rotated" {
+		t.Fatal("tunnel did not receive rotated session", err)
+	}
+	cancel()
+	c.Close()
+	c.Close()
+	if count.Load() != 1 {
+		t.Fatal("expected exactly one logout", count.Load())
 	}
 }

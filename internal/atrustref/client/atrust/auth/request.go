@@ -95,6 +95,9 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	var re struct {
 		Code *int `json:"code"`
 		Data struct {
+			ClientVerifyCode string
+			CertPort         json.RawMessage `json:"certPort"`
+			providerConfigs
 			AuthServerInfoList []AuthInfo `json:"authServerInfoList"`
 			IsLogin            *int       `json:"isLogin"`
 			CSRF               string     `json:"csrfToken"`
@@ -139,6 +142,13 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	}
 
 	s.csrfToken = responseCSRFToken
+	s.verifyCode = re.Data.ClientVerifyCode
+	s.certPort = ""
+	if len(re.Data.CertPort) != 0 && string(re.Data.CertPort) != "null" {
+		if json.Unmarshal(re.Data.CertPort, &s.certPort) != nil {
+			s.certPort = string(re.Data.CertPort)
+		}
+	}
 	s.pubKey = re.Data.PubKey
 	s.pubKeyExp = re.Data.PubKeyExp
 	s.antiReplayRand = re.Data.AntiReplayRand
@@ -147,6 +157,10 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	isLogin := 0
 	if re.Data.IsLogin != nil {
 		isLogin = *re.Data.IsLogin
+	}
+	for i := range re.Data.AuthServerInfoList {
+		info := &re.Data.AuthServerInfoList[i]
+		info.prepareProvider(s.baseHost, re.Data.providerConfigs)
 	}
 	return isLogin, re.Data.AuthServerInfoList, nil
 }
@@ -241,17 +255,17 @@ func (s *Session) performAntiMITMRequestContext(ctx context.Context, data antiMI
 	return nil
 }
 
-func (s *Session) reportEnv() error {
+func (s *Session) reportEnv(ticket string) error {
 	log.Println("Perform POST /controller/v1/public/reportEnv")
 
 	u := s.baseURL + "/controller/v1/public/reportEnv"
 
-	if s.ticket == "" {
+	if ticket == "" {
 		return fmt.Errorf("ticket is empty")
 	}
 
 	payload := map[string]interface{}{
-		"ticket":   s.ticket,
+		"ticket":   ticket,
 		"deviceId": s.deviceID,
 		"env": map[string]interface{}{
 			"endpoint": map[string]interface{}{
@@ -279,24 +293,16 @@ func (s *Session) reportEnv() error {
 	defer func(Body io.ReadCloser) {
 		_ = Body.Close()
 	}(resp.Body)
-	body, _ = io.ReadAll(resp.Body)
-	log.DebugPrintf("Received report env: %s", string(body))
-
-	var re struct {
-		Code int `json:"code"`
+	if resp.StatusCode != http.StatusOK {
+		return &easyconnect.HTTPStatusError{Status: resp.StatusCode}
 	}
-
-	err = json.Unmarshal(body, &re)
-	if err != nil {
-		return err
+	var re struct{ Code *int }
+	if err := json.NewDecoder(resp.Body).Decode(&re); err != nil || re.Code == nil {
+		return fmt.Errorf("aTrust 环境上报响应无效")
 	}
-	log.DebugPrintf("Parsed report env: %+v", re)
-
-	if re.Code != 0 {
-		log.Printf("reportEnv failed with code %d", re.Code)
-		return fmt.Errorf("reportEnv failed with code %d", re.Code)
+	if *re.Code != 0 {
+		return fmt.Errorf("reportEnv failed with code %d", *re.Code)
 	}
-
 	return nil
 }
 
@@ -309,127 +315,132 @@ const (
 )
 
 type authServiceInfo struct {
+	AuthName string `json:"authName"`
 	AuthID   string `json:"authId"`
 	AuthType string `json:"authType"`
 	SubType  string `json:"subType"`
 }
 
+type gatewayFlag bool
+
+func (v *gatewayFlag) UnmarshalJSON(b []byte) error {
+	switch string(b) {
+	case "1", "true", `"1"`:
+		*v = true
+	case "0", "false", "null", `"0"`:
+		*v = false
+	default:
+		return fmt.Errorf("invalid aTrust boolean flag")
+	}
+	return nil
+}
+
 type authStepData struct {
+	PolicyID             string `json:"policyId"`
+	Message              string
+	GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
+	ActionType           string `json:"actionType"`
+	Ticket               string `json:"ticket"`
+	Env                  struct {
+		Need gatewayFlag `json:"need"`
+	} `json:"env"`
+	Params struct {
+		TaskID string `json:"taskId"`
+	} `json:"params"`
+	SubType         string            `json:"subtype"`
+	AuthID          string            `json:"authId"`
+	TaskID          string            `json:"taskId"`
+	AntiReplayRand  string            `json:"antiReplayRand"`
 	NextService     string            `json:"nextService"`
 	NextServiceList []authServiceInfo `json:"nextServiceList"`
 }
 
 type authStep struct {
-	Service string
-	AuthID  string
-	SMSMode smsMode
+	PolicyID   string
+	Alert      string
+	Rebinding  bool
+	ActionType string
+	ReportEnv  bool
+	Ticket     string
+	TaskID     string
+	Nonce      string
+	Options    []authServiceInfo
+	Service    string
+	AuthID     string
+	SMSMode    smsMode
 }
 
+// Match by method and ID before considering older responses with only an ID.
+// A top-level token subtype takes precedence over a different list entry.
 func authStepFromData(data authStepData) authStep {
-	step := authStep{Service: data.NextService}
+	step := authStep{Service: data.NextService, AuthID: data.AuthID, TaskID: data.TaskID, Nonce: data.AntiReplayRand}
+	step.PolicyID = data.PolicyID
+	step.Alert = data.Message
 
-	var selected *authServiceInfo
-	for i := range data.NextServiceList {
-		service := &data.NextServiceList[i]
-		if step.Service != "" && service.AuthType == step.Service {
-			selected = service
-			break
-		}
+	step.ActionType = data.ActionType
+	step.ReportEnv = bool(data.Env.Need)
+	step.Ticket = data.Ticket
+	if step.TaskID == "" {
+		step.TaskID = data.Params.TaskID
 	}
-	if selected == nil {
-		// Prefer a matching service over an unrelated first entry. Older SMS
-		// gateways sometimes supply only an authId.
-		for i := range data.NextServiceList {
-			item := &data.NextServiceList[i]
-			if step.Service == "auth/sendSms" && item.AuthType == "auth/sms" ||
-				step.Service == "auth/token" && (item.AuthType == "auth/totp" || item.AuthType == "auth/radius" || item.AuthType == "auth/challenge") {
-				selected = item
-				break
-			}
-		}
-	}
-	if selected == nil && len(data.NextServiceList) > 0 {
-		first := &data.NextServiceList[0]
-		if step.Service == "" || first.AuthType == "" || step.Service != "auth/sendSms" && step.Service != "auth/sms" && step.Service != "auth/token" {
-			selected = first
-		}
-	}
-
-	if selected != nil {
-		step.AuthID = selected.AuthID
-		if step.Service == "" {
-			step.Service = selected.AuthType
-		}
-		if step.Service == "auth/token" {
-			switch selected.AuthType {
-			case "auth/totp", "auth/radius", "auth/challenge":
-				step.Service = selected.AuthType
-			case "auth/token":
-				if selected.SubType == "radius" {
-					step.Service = "auth/radius"
-				} else if selected.SubType == "totp" {
-					step.Service = "auth/totp"
-				}
-			}
-		}
-	}
-
 	if step.Service == "auth/sendSms" {
 		step.Service = "auth/sms"
 	}
-
-	// Some older gateways omit authType and only return an authId. This was
-	// historically the response shape for SMS secondary authentication.
-	if step.Service == "" && step.AuthID != "" {
-		step.Service = "auth/sms"
+	if step.Service == "auth/token" && data.SubType != "" {
+		step.Service = tokenService(data.SubType)
+		if step.Service == "auth/token" {
+			return step
+		}
 	}
-
+	var fallback *authServiceInfo
+	for i := range data.NextServiceList {
+		item := &data.NextServiceList[i]
+		if data.AuthID != "" && item.AuthID != data.AuthID {
+			continue
+		}
+		kind := item.AuthType
+		if kind == "auth/token" {
+			if item.SubType == "" && data.SubType != "" {
+				kind = tokenService(data.SubType)
+			} else {
+				kind = tokenService(item.SubType)
+			}
+		}
+		if kind == "auth/sendSms" {
+			kind = "auth/sms"
+		}
+		if kind == "" {
+			if fallback == nil {
+				fallback = item
+			}
+			continue
+		}
+		if step.Service == "" || step.Service == kind || step.Service == "auth/token" && (kind == "auth/https" || kind == "auth/totp" || kind == "auth/radius" || kind == "auth/challenge") {
+			step.Service = kind
+			step.AuthID = item.AuthID
+			fallback = nil
+			break
+		}
+	}
+	if fallback != nil && step.AuthID == "" {
+		step.AuthID = fallback.AuthID
+		if step.Service == "" && step.AuthID != "" {
+			step.Service = "auth/sms"
+		}
+	}
+	if step.Service == "auth/token" && len(data.NextServiceList) == 0 {
+		step.Service = tokenService(data.SubType)
+	}
 	if step.Service == "auth/sms" {
-		if step.AuthID == "" {
-			step.SMSMode = smsWithoutAuthID
-		} else {
+		step.SMSMode = smsWithoutAuthID
+		if step.AuthID != "" {
 			step.SMSMode = smsWithAuthID
 		}
 	}
-
+	if len(data.NextServiceList) > 1 && secondaryName(step.Service) != "" {
+		step.Options = data.NextServiceList
+	}
 	return step
-}
-
-func (s *Session) authCheck() (authStep, error) {
-	log.Println("Perform GET /passport/v1/auth/authCheck")
-
-	u := s.baseURL + "/passport/v1/auth/authCheck"
-	req, _ := http.NewRequest("GET", u+"?"+WithSharedParams(nil).Encode(), nil)
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-
-	resp, err := s.request(req)
-	if err != nil {
-		return authStep{}, err
-	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received auth check: %s", string(body))
-
-	var ac struct {
-		Code    int          `json:"code"`
-		Message string       `json:"message"`
-		Data    authStepData `json:"data"`
-	}
-	err = json.Unmarshal(body, &ac)
-	if err != nil {
-		return authStep{}, err
-	}
-	log.DebugPrintf("Parsed auth check: %+v", ac)
-
-	if ac.Code != 0 {
-		return authStep{}, fmt.Errorf("authCheck failed with code %d: %s", ac.Code, ac.Message)
-	}
-
-	return authStepFromData(ac.Data), nil
 }
 
 func (s *Session) phoneNumber(authID string) ([]string, error) {
@@ -515,7 +526,7 @@ func (s *Session) authSms(step authStep) error {
 			return fmt.Errorf("SMS authentication requires authId")
 		}
 		params.Set("isPrevEffect", "0")
-		params.Set("taskId", "")
+		params.Set("taskId", step.TaskID)
 		params.Set("authId", step.AuthID)
 	case smsWithoutAuthID:
 		// The stateful SMS flow does not use authId.
@@ -601,10 +612,10 @@ func (s *Session) secondarySMSCheckCodeImpl(step authStep, code string, skipSeco
 			return authStep{}, fmt.Errorf("SMS authentication requires authId")
 		}
 		payload := map[string]any{
-			"isPrevEffect":      false,
+			"isPrevEffect":      step.ActionType == "prevEffect",
 			"code":              code,
 			"skipSecondaryAuth": skipSecondaryAuthStr,
-			"taskId":            "",
+			"taskId":            step.TaskID,
 			"authId":            step.AuthID,
 		}
 		bdy, _ := json.Marshal(payload)
@@ -647,43 +658,20 @@ func (s *Session) secondarySMSCheckCodeImpl(step authStep, code string, skipSeco
 }
 
 func (s *Session) onlineInfo() (string, error) {
-	log.Println("Perform GET /passport/v1/user/onlineInfo")
-
-	u := s.baseURL + "/passport/v1/user/onlineInfo"
-	req, _ := http.NewRequest("GET", u+"?"+WithSharedParams(nil).Encode(), nil)
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-
-	resp, err := s.request(req)
-	if err != nil {
-		return "", err
-	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received online info: %s", string(body))
-
-	var re struct {
-		Code int `json:"code"`
+	var r struct {
+		Code *int
 		Data struct {
-			Username string `json:"username"`
+			Username string
+			IsOnline *gatewayFlag
 		}
 	}
-
-	err = json.Unmarshal(body, &re)
-	if err != nil {
+	if err := s.passportJSON("user/onlineInfo", nil, nil, &r); err != nil {
 		return "", err
 	}
-	log.DebugPrintf("Parsed online info: %+v", re)
-
-	if re.Code != 0 {
-		log.Printf("onlineInfo failed with code %d: %s", re.Code, string(body))
-		return "", fmt.Errorf("onlineInfo failed with code %d", re.Code)
+	if r.Code == nil || *r.Code != 0 || r.Data.IsOnline != nil && !*r.Data.IsOnline {
+		return "", ErrSessionInvalid
 	}
-
-	return re.Data.Username, nil
+	return r.Data.Username, nil
 }
 
 func (s *Session) ClientResource() ([]byte, error) {
@@ -715,10 +703,13 @@ func (s *Session) ClientResource() ([]byte, error) {
 	defer func(Body io.ReadCloser) {
 		_ = Body.Close()
 	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received client resource: %s", string(body))
-
-	return body, nil
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, ErrSessionInvalid
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &easyconnect.HTTPStatusError{Status: resp.StatusCode}
+	}
+	return io.ReadAll(resp.Body)
 }
 
 func (s *Session) checkCode() ([]byte, error) {
@@ -745,24 +736,21 @@ func (s *Session) checkCode() ([]byte, error) {
 	return body, nil
 }
 
-func parsePortalTicketFromRedirect(redirectLocation, baseHost string) (string, error) {
+func parsePortalStep(redirectLocation, baseHost string) (authStep, error) {
 	redirectURL, err := url.Parse(redirectLocation)
 	if err != nil || !sameGateway(redirectURL, baseHost) || redirectURL.EscapedPath() != "/portal/shortcut.html" {
-		return "", fmt.Errorf("aTrust 登录跳转地址与网关不匹配")
+		return authStep{}, fmt.Errorf("aTrust 登录跳转地址与网关不匹配")
 	}
 	queries, err := url.ParseQuery(redirectURL.RawQuery)
 	if err != nil || len(queries["data"]) != 1 {
-		return "", fmt.Errorf("aTrust 登录跳转缺少有效的认证结果")
+		return authStep{}, fmt.Errorf("aTrust 登录跳转缺少有效的认证结果")
 	}
-	var tk struct {
-		Ticket string `json:"ticket"`
+	var data authStepData
+	if err := json.Unmarshal([]byte(queries.Get("data")), &data); err != nil {
+		return authStep{}, err
 	}
-	if err := json.Unmarshal([]byte(queries.Get("data")), &tk); err != nil {
-		return "", err
+	if data.Ticket == "" && data.NextService == "" {
+		return authStep{}, fmt.Errorf("invalid portal data")
 	}
-
-	if tk.Ticket == "" {
-		return "", fmt.Errorf("invalid portal data: ticket not found")
-	}
-	return tk.Ticket, nil
+	return authStepFromData(data), nil
 }

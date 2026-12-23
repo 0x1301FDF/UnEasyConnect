@@ -92,6 +92,9 @@ func TestLoginClickCaptchaRetry(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"ticket"}}`)
 		case "/controller/v1/public/reportEnv", "/passport/v1/auth/authCheck":
 			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/user/logout":
+			fmt.Fprint(w, `{"code":0}`)
+			return
 		case "/passport/v1/user/onlineInfo":
 			fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
 		default:

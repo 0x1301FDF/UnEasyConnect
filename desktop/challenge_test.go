@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,7 +28,7 @@ func TestChallengeWindow(t *testing.T) {
 		t.Skip("uses in-process controller")
 	}
 	for _, tc := range []struct{ kind, label, want string }{
-		{"cas", "CAS 登录", "https://gateway.example/callback"}, {"oauth2", "HTTPS OAuth2 登录", "https://gateway.example/callback"}, {"captcha", "图形验证码", "Ab12"}, {"captcha", "图形验证码", "refresh"}, {"click-captcha", "点选验证码", "refresh"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
+		{"cas", "CAS 登录", "https://gateway.example/callback"}, {"oauth2", "HTTPS OAuth2 登录", "https://gateway.example/callback"}, {"captcha", "图形验证码", "Ab12"}, {"captcha", "图形验证码", "refresh"}, {"click-captcha", "点选验证码", "refresh"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"custom-token", "自定义令牌码", "654321"}, {"bind-totp", "绑定动态口令", "123456"}, {"totp", "动态口令", "/rebind"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"secondary", "选择二次认证方式", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -37,7 +40,12 @@ func TestChallengeWindow(t *testing.T) {
 				c = start(cx, dir)
 				c.sessions["demo"] = &connection{state: "连接中", cancel: cancel}
 				go func() {
-					ch := easyconnect.Challenge{Kind: tc.kind, Image: appIcon, Choices: []string{"first", "second"}, Required: 1}
+					ch := easyconnect.Challenge{CanRebindTOTP: tc.want == "/rebind", Kind: tc.kind, Image: appIcon, Choices: []string{"first", "second"}, Required: 1}
+					if tc.kind == "bind-totp" {
+						var buf bytes.Buffer
+						_ = png.Encode(&buf, image.NewGray(image.Rect(0, 0, 41, 41)))
+						ch.Image = buf.Bytes()
+					}
 					if tc.kind == "device" {
 						ch.Required = 2
 					}
@@ -61,9 +69,11 @@ func TestChallengeWindow(t *testing.T) {
 			}
 			if tc.want == "refresh" {
 				win.Press("换一张")
+			} else if tc.want == "/rebind" {
+				win.Press("重新绑定")
 			} else if tc.want == "" {
 				win.Close()
-			} else if tc.kind == "domain" {
+			} else if tc.kind == "domain" || tc.kind == "secondary" {
 				win.Press("id:option-2")
 				win.Press("继续登录")
 			} else if tc.kind == "device" {
@@ -74,9 +84,14 @@ func TestChallengeWindow(t *testing.T) {
 				if tc.kind == "cas" || tc.kind == "oauth2" {
 					win.Find("text:auth.example")
 					win.Find("text:复制登录链接")
+					win.Find("text:前往浏览器登录")
 					win.Type("id:完整回调地址", tc.want)
 				} else {
-					win.Type("id:"+tc.label, tc.want)
+					label := tc.label
+					if tc.kind == "bind-totp" {
+						label = "6 位动态口令"
+					}
+					win.Type("id:"+label, tc.want)
 				}
 				win.Press("验证")
 			}

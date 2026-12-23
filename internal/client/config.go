@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -181,19 +182,27 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			if c.Password != "" {
 				return c, errors.New("aTrust 手机号登录请留空 vpn.password")
 			}
-			phone := strings.TrimPrefix(c.Username, "+")
-			if c.Username != "" && (len(phone) < 5 || len(phone) > 15 || strings.Trim(phone, "0123456789") != "") {
-				return c, errors.New("请在 vpn.username 填写手机号（数字，可带 + 前缀）")
+			if c.Username != "" {
+				if _, err := auth.SMSPhone(c.Username); err != nil {
+					return c, err
+				}
 			}
-		case "cas", "https_oauth2":
+		case "one_key", "portal", "dingtalk", "govDingtalk", "feishu", "qywechat", "cas", "https_oauth2", "oauth2", "qrcode", "cert":
 			c.ATrustMethod = raw.VPN.ATrust.LoginMethod
 			if c.Username != "" || c.Password != "" {
-				return c, errors.New("aTrust 浏览器登录请留空 vpn.username 和 vpn.password")
+				return c, errors.New("该 aTrust 登录方式请留空 vpn.username 和 vpn.password")
 			}
 		default:
-			return c, errors.New("vpn.atrust.login_method must be password, sms, cas or https_oauth2")
+			return c, errors.New("vpn.atrust.login_method must be password, sms, cas, https_oauth2, oauth2, qrcode, cert, dingtalk, govDingtalk, feishu, qywechat, portal or one_key")
+		}
+		c.ClientCert, c.ClientKey = raw.VPN.ATrust.Certificate.Cert, raw.VPN.ATrust.Certificate.Key
+		if diagnostic != "probe" && c.ATrustMethod == "cert" && c.ClientCert == "" {
+			return c, errors.New("请配置 vpn.atrust.client_certificate")
 		}
 		c.ATrustDomain = raw.VPN.ATrust.AuthDomain
+		if (c.ATrustMethod == "portal" || c.ATrustMethod == "one_key") && c.ATrustDomain != "" {
+			return c, errors.New("官方会话交接沿用官方客户端的认证域，请清空 auth_domain")
+		}
 		c.ATrustDeviceID = raw.VPN.ATrust.DeviceID
 		if c.ATrustDeviceID != "" {
 			if _, err := validateDeviceID(c.ATrustDeviceID); err != nil {
@@ -289,6 +298,11 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	}
 	c.fingerprints = pins
 	switch raw.Network.Mode {
+	case "web":
+		if c.Protocol != "atrust" {
+			return c, errors.New("network.mode web requires aTrust")
+		}
+		c.Mode = "web"
 	case "tun":
 		c.Mode = "connect"
 	case "socks":
@@ -386,6 +400,11 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	c.DNSDomains = strings.Join(raw.Network.DNS.Domains, ",")
 	switch diagnostic {
 	case "":
+	case "apps":
+		if c.Protocol != "atrust" {
+			return c, errors.New("debug apps requires aTrust")
+		}
+		c.Mode = diagnostic
 	case "probe", "login":
 		c.Mode = diagnostic
 	case "routes":
@@ -521,13 +540,17 @@ type TopsecOptions struct {
 }
 
 type ATrustOptions struct {
+	Certificate struct {
+		Cert string `yaml:"cert"`
+		Key  string `yaml:"key"`
+	} `yaml:"client_certificate,omitempty"`
 	LoginMethod string `yaml:"login_method,omitempty"`
 	DeviceID    string `yaml:"device_id,omitempty"`
 	AuthDomain  string `yaml:"auth_domain"`
 }
 
 func (o *ATrustOptions) BrowserLogin() bool {
-	return o != nil && (o.LoginMethod == "cas" || o.LoginMethod == "https_oauth2")
+	return o != nil && (o.LoginMethod == "one_key" || o.LoginMethod == "portal" || o.LoginMethod == "dingtalk" || o.LoginMethod == "govDingtalk" || o.LoginMethod == "feishu" || o.LoginMethod == "qywechat" || o.LoginMethod == "oauth2" || o.LoginMethod == "cas" || o.LoginMethod == "https_oauth2")
 }
 
 type EasyConnectHIDOptions struct {

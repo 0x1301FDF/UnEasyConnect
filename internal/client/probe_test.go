@@ -75,7 +75,7 @@ func TestGatewaySummary(t *testing.T) {
 
 func TestATrustBrowserProbe(t *testing.T) {
 	entries := []auth.AuthInfo{
-		{AuthType: "auth/cas", LoginDomain: "office", LoginURL: "https://private-login/"},
+		{AuthType: "auth/cas", SubType: "default", LoginDomain: "office", LoginURL: "https://private-login/"},
 		{AuthType: "auth/cas", LoginDomain: "other", LoginURL: "http://private-login/"},
 		{AuthType: "auth/httpsOauth2", LoginDomain: "office"},
 		{AuthType: "auth/unknown", LoginDomain: "office"},
@@ -96,7 +96,7 @@ func TestATrustBrowserProbe(t *testing.T) {
 		}
 		summary := out.String()
 		if strings.Contains(summary, "当前登录方式和认证域匹配") != tc.match ||
-			!strings.Contains(summary, "auth/unknown（未接入）") ||
+			!strings.Contains(summary, "default") || !strings.Contains(summary, "auth/unknown（未接入）") ||
 			strings.Count(summary, "未提供有效的 HTTPS 登录地址") != 2 ||
 			strings.Contains(summary, "private-") {
 			t.Errorf("%s/%s: %s", tc.method, tc.domain, summary)

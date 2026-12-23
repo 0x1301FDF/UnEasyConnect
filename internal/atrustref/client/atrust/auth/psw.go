@@ -1,15 +1,11 @@
 package auth
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math/big"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -72,65 +68,40 @@ func (s *Session) pswImpl(username, password, loginDomain, graphCheckCode string
 	if graphCheckCode != "" {
 		data["graphCheckCode"] = graphCheckCode
 	}
-	postBody, _ := json.Marshal(data)
+	return s.primaryStep("auth/psw", data)
+}
 
-	u := s.baseURL + "/passport/v1/auth/psw"
-	req, _ := http.NewRequest("POST", u+"?"+WithSharedParams(nil).Encode(), bytes.NewReader(postBody))
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Content-Type", "application/json;charset=utf-8")
-	req.Header.Set("x-csrf-token", s.csrfToken)
-	req.Header.Set("x-sdp-env", s.env)
-	req.Header.Set("x-sdp-traceid", s.randSdpId())
-
-	resp, err := s.request(req)
-	if err != nil {
+func (s *Session) primaryStep(path string, payload map[string]any) (int, error) {
+	var r stepResponse
+	if err := s.passportJSON(path, nil, payload, &r); err != nil {
 		return 0, err
 	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received psw: %s", string(body))
-
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			Ticket               string `json:"ticket"`
-			GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
-			authStepData
-			AntiReplayRand string `json:"antiReplayRand"`
-		} `json:"data"`
+	if r.Code == nil {
+		return 0, fmt.Errorf("aTrust %s 缺少结果码", path)
 	}
-	err = json.Unmarshal(body, &re)
-	if err != nil {
-		return 0, err
+	if *r.Code == alreadyLoggedIn {
+		s.nextStep = authStep{}
+		return 0, nil
 	}
-	if re.Code != 0 {
-		if re.Data.GraphCheckCodeEnable == 1 {
-			return re.Data.GraphCheckCodeEnable, nil
+	if r.Data.GraphCheckCodeEnable == 1 {
+		if r.Data.AntiReplayRand != "" {
+			s.antiReplayRand = r.Data.AntiReplayRand
 		}
-		// The same code can also indicate a stale challenge. Require license context.
-		if re.Code == 75500000 && (strings.Contains(re.Message, "设备授权") || strings.Contains(re.Message, "接入授权") || strings.Contains(strings.ToLower(re.Message), "license")) {
+		return 1, nil
+	}
+	if *r.Code != 0 {
+		if path == "auth/psw" && *r.Code == 75500000 && (strings.Contains(r.Message, "设备授权") || strings.Contains(r.Message, "接入授权") || strings.Contains(strings.ToLower(r.Message), "license")) {
 			return 0, fmt.Errorf("aTrust 网关提示设备授权异常（75500000），请管理员核对接入授权状态及并发数")
 		}
-		return 0, fmt.Errorf("password authentication failed with code %d: %s", re.Code, re.Message)
+		return 0, fmt.Errorf("aTrust %s failed with code %d: %s", path, *r.Code, r.Message)
 	}
-	log.DebugPrintf("Parsed psw: %+v", re)
-
-	if re.Data.Ticket == "" && re.Data.GraphCheckCodeEnable == 0 {
-		return 0, fmt.Errorf("password authentication succeeded without a ticket")
+	if path != "public/sendSms" {
+		if r.Data.Message == "" {
+			r.Data.Message = r.Message
+		}
+		s.nextStep = authStepFromData(r.Data)
 	}
-	s.ticket = re.Data.Ticket
-
-	s.nextStep = authStepFromData(re.Data.authStepData)
-	// The server issues a fresh antiReplayRand; the challenge token must use it (stale -> 75500000).
-	if re.Data.AntiReplayRand != "" {
-		s.antiReplayRand = re.Data.AntiReplayRand
-	}
-	log.DebugPrintf("After psw: nextService=%s antiReplayRand=%s", s.nextStep.Service, s.antiReplayRand)
-
-	return re.Data.GraphCheckCodeEnable, nil
+	return 0, nil
 }
 
 func encryptPKCS1v15Chunks(pub *rsa.PublicKey, plaintext []byte) ([]byte, error) {

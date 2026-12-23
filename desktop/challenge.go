@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	_ "image/gif"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"net/url"
 	"slices"
 	"strconv"
@@ -22,7 +24,7 @@ import (
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	label := map[string]string{"cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "radius": "RADIUS 口令", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
+	label := map[string]string{"one_key": "一键登录", "portal": "浏览器会话交接", "alert": "网关策略告警", "qrcode": "扫码登录", "test-device": "设备验证", "cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "custom-token": "自定义令牌码", "bind-totp": "绑定动态口令", "radius": "RADIUS 口令", "secondary": "选择二次认证方式", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
 	if ch.LoginURL != "" {
 		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
 			return "", errors.New("无效的登录地址")
@@ -31,16 +33,23 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
 	}
-	selection := ch.Kind == "domain" || ch.Kind == "device"
+	selection := ch.Kind == "domain" || ch.Kind == "secondary" || ch.Kind == "device"
 	if selection && (ch.Required < 1 || ch.Required > len(ch.Choices)) {
 		return "", errors.New("无效的选项数量")
 	}
 	var cfg image.Config
-	if ch.Kind == "captcha" || ch.Kind == "click-captcha" {
+	if ch.Kind == "qrcode" || ch.Kind == "test-device" || ch.Kind == "captcha" || ch.Kind == "click-captcha" || ch.Kind == "bind-totp" {
 		var err error
 		cfg, _, err = image.DecodeConfig(bytes.NewReader(ch.Image))
 		if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 2048 || cfg.Height > 2048 {
 			return "", errors.New("验证码图片无效或尺寸过大")
+		}
+	}
+	if ch.Kind == "bind-totp" {
+		var err error
+		ch.Image, err = displayBindingQR(ch.Image)
+		if err != nil {
+			return "", err
 		}
 	}
 	result := make(chan string, 1)
@@ -57,11 +66,19 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		var win *core.Window
 		opts := desktop.WindowOptions{Title: label + " · " + c.name(path), Width: 440, Height: 300, Constraints: desktop.WindowConstraints{MinWidth: 380, MinHeight: 300}}
 		if ch.LoginURL != "" {
-			opts.Width, opts.Height = 520, 356
+			opts.Width, opts.Height = 520, 390
+		}
+		if ch.Kind == "alert" {
+			opts.Width, opts.Height = 560, 540
+			opts.Constraints = desktop.WindowConstraints{MinWidth: 560, MinHeight: 540}
 		}
 		if ch.Kind == "click-captcha" {
 			opts.Width, opts.Height = 500, 490
 			opts.Constraints = desktop.WindowConstraints{MinWidth: opts.Width, MinHeight: opts.Height}
+		}
+		if ch.Kind == "qrcode" || ch.Kind == "test-device" || ch.Kind == "bind-totp" {
+			opts.Width, opts.Height = 440, 540
+			opts.Constraints = desktop.WindowConstraints{MinWidth: 410, MinHeight: 520}
 		}
 		if selection {
 			opts.Width, opts.Height = 550, 420
@@ -120,13 +137,43 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				body.Children = append(body.Children, text("短信接收号码 "+ch.Recipient, "text-sm"))
 			}
 			field := label
-			if ch.LoginURL != "" {
+			if ch.Kind == "qrcode" || ch.Kind == "test-device" {
+				field = "微信扫码后输入六位验证码"
+				if ch.Kind == "qrcode" {
+					field = "手机扫码同意登录后输入“确认”"
+				}
+				body.Children = append(body.Children, core.Image{Class: "h-64 w-full", Source: core.ImageSource{Data: ch.Image}, ResizeMode: core.Contain})
+			}
+			if ch.Kind == "alert" {
+				body.Children = append(body.Children, text(ch.Message, "text-sm"))
+				field = "同意继续请输入“确认”"
+			}
+			if ch.Kind == "bind-totp" {
+				field = "6 位动态口令"
+				body.Children = append(body.Children, text("请用身份验证器扫码添加账号，再输入动态口令。二维码含密钥，请勿分享。", "text-sm"), core.Image{Class: "h-64 w-full", Source: core.ImageSource{Data: ch.Image}, ResizeMode: core.Contain})
+			}
+			if ch.Kind == "one_key" || ch.Kind == "portal" {
+				field = "同意交接请输入“确认”"
+				login, _ := url.Parse(ch.LoginURL)
+				body.Children = append(body.Children, text("确认使用本机官方客户端在 "+login.Host+" 上的当前账号登录。请先核对官方客户端显示的账号。", "text-sm"))
+				if ch.Kind == "portal" {
+					body.Children = append(body.Children, button("打开网关门户，登录并启动官方客户端", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }))
+				}
+			} else if ch.LoginURL != "" {
 				field = "完整回调地址"
 				login, _ := url.Parse(ch.LoginURL)
-				body.Children = append(body.Children, text("核对登录站点后复制链接到浏览器。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。", "text-sm"), text(login.Host, "text-sm font-semibold"), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) }))
+				body.Children = append(body.Children, text("核对登录站点后在浏览器中登录。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。", "text-sm"), text(login.Host, "text-sm font-semibold"), box("flex-row gap-2", button("前往浏览器登录", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) })))
 			}
 			body.Children = append(body.Children, ui.FormField{Title: field, Input: base.Input{TestID: field, AutoFocus: true, NoAutoCorrect: true, Masked: ch.Kind != "captcha", OnChange: input.Set, OnSubmit: func(v string) { input.Set(v); submit() }}})
 			actions := box("flex-row justify-end gap-2")
+			if ch.Kind == "totp" && ch.CanRebindTOTP {
+				actions.Children = append(actions.Children, button("重新绑定", false, nil, func() {
+					if ctx.Err() == nil {
+						answer = "/rebind"
+					}
+					win.Close()
+				}))
+			}
 			if ch.Kind == "captcha" {
 				actions.Children = append(actions.Children, button("换一张", false, nil, refresh))
 			}
@@ -149,9 +196,42 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 	}
 }
 
+// Give each module an integer number of pixels and a four-module quiet zone.
+func displayBindingQR(data []byte) ([]byte, error) {
+	src, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	n := src.Bounds().Dx()
+	if n <= 0 || n != src.Bounds().Dy() || n > 177 {
+		return nil, errors.New("无效的动态口令二维码")
+	}
+	const width = 512
+	scale := width / (n + 8)
+	offset := (width - scale*n) / 2
+	dst := image.NewGray(image.Rect(0, 0, width, width))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			if color.GrayModel.Convert(src.At(x, y)).(color.Gray).Y < 128 {
+				left, top := offset+x*scale, offset+y*scale
+				draw.Draw(dst, image.Rect(left, top, left+scale, top+scale), image.Black, image.Point{}, draw.Src)
+			}
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, dst); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 func selectionForm(cx *core.Scope, ch easyconnect.Challenge, cancel func(), submit func(string)) core.Node {
 	title, action := "请选择认证域", "继续登录"
 	variant := ui.ButtonPrimary
+	if ch.Kind == "secondary" {
+		title = "请选择二次认证方式"
+	}
 	if ch.Kind == "device" {
 		title = fmt.Sprintf("可信设备已达上限。请选择 %d 台旧设备，确认后将解除绑定。", ch.Required)
 		action = "确认解绑"
@@ -162,7 +242,7 @@ func selectionForm(cx *core.Scope, ch easyconnect.Challenge, cancel func(), subm
 	for i, label := range ch.Choices {
 		id := "option-" + strconv.Itoa(i+1)
 		checked := func() bool { return slices.Contains(selected.Get(), i) }
-		if ch.Kind == "domain" {
+		if ch.Kind == "domain" || ch.Kind == "secondary" {
 			rows.Children = append(rows.Children, ui.Radio{TestID: id, Text: label, Checked: checked, OnChange: func(on bool) {
 				if on {
 					selected.Set([]int{i})

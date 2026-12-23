@@ -52,12 +52,14 @@ func MaskPhone(phone string) string {
 }
 
 type Challenge struct {
-	LoginURL  string
-	Recipient string
-	Kind      string
-	Image     []byte
-	Choices   []string // Ordered labels. Return one-based indices separated by commas.
-	Required  int
+	Message       string
+	CanRebindTOTP bool
+	LoginURL      string
+	Recipient     string
+	Kind          string
+	Image         []byte
+	Choices       []string // Ordered labels. Return one-based indices separated by commas.
+	Required      int
 }
 type ChallengeHandler func(context.Context, Challenge) (string, error)
 type Options struct {

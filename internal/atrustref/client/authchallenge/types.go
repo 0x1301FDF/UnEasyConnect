@@ -8,13 +8,18 @@ import (
 type CodeKind string
 
 const (
-	CodeSMS    CodeKind = "sms"
-	CodeTOTP   CodeKind = "totp"
-	CodeRadius CodeKind = "radius"
-	CodeDevice CodeKind = "device"
+	CodeSecondary   CodeKind = "secondary"
+	CodeSMS         CodeKind = "sms"
+	CodeCustomToken CodeKind = "custom-token"
+	CodeBindTOTP    CodeKind = "bind-totp"
+	CodeTOTP        CodeKind = "totp"
+	CodeRadius      CodeKind = "radius"
+	CodeDevice      CodeKind = "device"
 )
 
 type CodeChallenge struct {
+	CanRebindTOTP        bool
+	Image                []byte
 	Recipient            string
 	Kind                 CodeKind
 	Choices              []string

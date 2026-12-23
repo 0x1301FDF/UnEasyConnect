@@ -112,8 +112,12 @@ type Session struct {
 	pubKey         string
 	pubKeyExp      string
 	antiReplayRand string
-	ticket         string
+
 	nextStep       authStep
+	passwordChange *PasswordChange
+	certificate    *tls.Certificate
+	verifyCode     string
+	certPort       string
 
 	response         map[string]json.RawMessage
 	challengeHandler authchallenge.Handler
@@ -177,6 +181,7 @@ func (b *releaseOnClose) Close() error {
 }
 
 type AuthInfo struct {
+	providerConfigs
 	LoginDomain string `json:"loginDomain"`
 	AuthID      string `json:"authId"`
 	AuthType    string `json:"authType"`
@@ -185,7 +190,14 @@ type AuthInfo struct {
 	LoginURL    string `json:"loginUrl"`
 }
 
+type PasswordChange struct {
+	Old    string
+	Prompt func() (string, error)
+	Saved  func(string)
+}
 type LoginOptions struct {
+	PasswordChange   *PasswordChange
+	Certificate      *tls.Certificate
 	DeviceID         string
 	MACAddresses     []string
 	Cookies          []Cookie
@@ -285,45 +297,83 @@ func (s *Session) GetAuthInfoList() ([]AuthInfo, error) {
 }
 
 func (s *Session) continueAuth(step authStep) error {
-	for attempt := 0; attempt < maxAuthSteps; attempt++ {
+	var taskID, actionType string
+	for attempt := 0; ; attempt++ {
 		log.DebugPrintf("Continue authentication: service=%s smsMode=%d", step.Service, step.SMSMode)
 
+		if step.ReportEnv {
+			if err := s.reportEnv(step.Ticket); err != nil {
+				return err
+			}
+		}
+		if step.Service == "" {
+			return nil
+		}
+		if attempt >= maxAuthSteps {
+			return fmt.Errorf("authentication chain exceeded %d steps", maxAuthSteps)
+		}
+		if step.TaskID != "" && step.TaskID != taskID {
+			actionType = ""
+		}
+		if step.ActionType != "" {
+			actionType = step.ActionType
+		} else {
+			step.ActionType = actionType
+		}
+		if step.TaskID != "" {
+			taskID = step.TaskID
+		} else {
+			step.TaskID = taskID
+		}
+		if step.Nonce != "" {
+			s.antiReplayRand = step.Nonce
+		}
 		var err error
+		if len(step.Options) > 1 {
+			step, err = s.chooseSecondary(step)
+			if err != nil {
+				return err
+			}
+		}
 		if s.nonInteractive {
 			switch step.Service {
 			case "auth/sms", "auth/customSms":
 				return fmt.Errorf("aTrust 短信验证需要交互式终端或桌面版")
 			case "auth/radius", "auth/challenge":
 				return fmt.Errorf("aTrust 需要 RADIUS 口令，请手动连接")
-			case "auth/totp":
-				if s.totpSecret == "" {
-					return fmt.Errorf("aTrust 需要动态口令，请手动连接或配置 vpn.totp_secret")
-				}
+			case "auth/https":
+				return fmt.Errorf("aTrust 需要自定义令牌，请手动连接")
 			}
 		}
 		switch step.Service {
-		case "":
-			return nil
+		case "auth/modifyPwd":
+			step, err = s.modifyPassword()
+		case "auth/testDevice":
+			step, err = s.testDevice()
+		case "auth/alert":
+			step, err = s.confirmAlert(step)
+		case "auth/secondaryCert":
+			step, err = s.authenticateCertificate("", true)
 		case "auth/authCheck":
 			step, err = s.authCheck()
 		case "auth/sms":
 			step, err = s.completeSMS(step)
 		case "auth/customSms":
-			step, err = s.completeCustomSMS()
+			step, err = s.completeCustomSMS(step)
 		case "auth/totp":
-			step, err = s.completeTOTP()
-		case "auth/radius":
-			step, err = s.completeRadius("auth/token")
-		case "auth/challenge":
-			step, err = s.completeRadius("auth/challenge")
+			step, err = s.completeTOTP(step)
+		case "auth/radius", "auth/challenge":
+			step, err = s.completeRadius(step)
+		case "auth/https":
+			step, err = s.completeCustomToken(step)
 		case "auth/accessCheck":
 			step, err = s.accessCheck()
-		case "auth/preEnhancedAuth", "auth/enhancedConfirm", "auth/enhancedDone":
+		case "user/preEnhancedAuth":
 			step, err = s.completeEnhancedAuth(step)
 		case "auth/bindAuthDevice":
 			step, err = s.bindAuthDevice()
 		case "auth/token":
-			return fmt.Errorf("token authentication type is missing")
+			return fmt.Errorf("unsupported or ambiguous aTrust token authentication type")
 		default:
 			return fmt.Errorf("unsupported next authentication service: %s", step.Service)
 		}
@@ -332,7 +382,6 @@ func (s *Session) continueAuth(step authStep) error {
 		}
 	}
 
-	return fmt.Errorf("authentication chain exceeded %d steps", maxAuthSteps)
 }
 
 func (s *Session) completeSMS(step authStep) (authStep, error) {
@@ -385,6 +434,9 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	s.macAddresses = opts.MACAddresses
 	s.totpSecret = opts.TOTPSecret
 	s.nonInteractive = opts.NonInteractive
+	s.passwordChange = opts.PasswordChange
+	defer func() { s.passwordChange = nil }()
+	s.certificate = opts.Certificate
 	s.challengeHandler = opts.ChallengeHandler
 	if s.challengeHandler == nil {
 		s.challengeHandler = authchallenge.NewCLIHandler(authchallenge.CLIOptions{})
@@ -402,6 +454,9 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 			return LoginResult{}, err
 		}
 		sid, cookies := sessionCookies(s)
+		if sid == "" {
+			return LoginResult{}, ErrSessionInvalid
+		}
 		return LoginResult{
 			Username: username,
 			SID:      sid,
@@ -412,14 +467,35 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	if method == nil {
 		return LoginResult{}, fmt.Errorf("login method is nil, but user is not logged in")
 	}
+	if _, ok := method.(Handoff); ok {
+		authInfoList = []AuthInfo{{AuthType: method.AuthType()}}
+	}
 	var foundAuthInfo *AuthInfo
+	var entryErr error
+	// Explicit callbacks from library callers do not require an entry URL.
+	needsURL := false
+	switch m := method.(type) {
+	case CASLogin:
+		needsURL = m.Ticket == ""
+	case OAuthLogin, ProviderLogin:
+		needsURL = true
+	case HTTPSOauth2Login:
+		needsURL = m.Code == "" && m.Callback == ""
+	}
 	for _, authInfo := range authInfoList {
 		if authInfo.AuthType == method.AuthType() && authInfo.LoginDomain == method.LoginDomain() {
+			if err := authInfo.ExternalLoginError(); needsURL && err != nil {
+				entryErr = err
+				continue
+			}
 			foundAuthInfo = &authInfo
 			break
 		}
 	}
 	if foundAuthInfo == nil {
+		if entryErr != nil {
+			return LoginResult{}, entryErr
+		}
 
 		return LoginResult{}, fmt.Errorf("auth type/login domain combination not found: auth type: %s, login domain: %s", method.AuthType(), method.LoginDomain())
 	}
@@ -430,16 +506,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 		return LoginResult{}, err
 	}
 
-	err = s.reportEnv()
-	if err != nil {
-		return LoginResult{}, err
-	}
-
-	step := s.nextStep
-	if step.Service == "" {
-		step.Service = "auth/authCheck"
-	}
-	err = s.continueAuth(step)
+	err = s.continueAuth(s.nextStep)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -450,6 +517,9 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	}
 
 	sid, cookies := sessionCookies(s)
+	if sid == "" {
+		return LoginResult{}, ErrSessionInvalid
+	}
 	return LoginResult{
 		Username: username,
 		SID:      sid,
