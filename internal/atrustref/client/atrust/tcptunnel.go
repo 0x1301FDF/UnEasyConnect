@@ -451,6 +451,12 @@ func calcXRequestSig(key []byte, data []byte) string {
 	return strings.ToUpper(hex.EncodeToString(sum))
 }
 
+// HasL3TCP applies the same protocol, range and port checks as packet writes.
+func (c *Client) HasL3TCP(ip net.IP, port int) bool {
+	_, ok := matchL3IPResource(c.resourceIndex, ip, "tcp", port)
+	return ok
+}
+
 func matchTCPIPResource(index *ipresource.Index, addr *net.TCPAddr, ignoreTCPPrefL3 bool) (client.IPResource, bool) {
 	if resource, ok := index.MatchLastWhere(addr.IP, "tcp", addr.Port, func(resource client.IPResource) bool {
 		return !resource.EnableTCPPrefL3

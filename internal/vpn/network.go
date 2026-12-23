@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -92,7 +93,32 @@ func (n *Network) DialContext(ctx context.Context, network, address string) (net
 	if err != nil {
 		return nil, err
 	}
-	if _, err := netip.ParseAddr(host); err != nil {
+	if (network == "tcp" || network == "tcp4") && n.tunnel.StreamDial != nil {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return nil, errors.New("invalid TCP port")
+		}
+		// A stream dialer can use a domain directly. If it requests L3, keep
+		// the exact address it checked, including for rotating host mappings.
+		lookup := sync.OnceValues(func() (netip.Addr, error) {
+			if ip, err := netip.ParseAddr(host); err == nil {
+				if !ip.Is4() {
+					return netip.Addr{}, errors.New("only IPv4 TCP supported by local proxy")
+				}
+				return ip, nil
+			}
+			return n.resolver.Lookup(ctx, host)
+		})
+		conn, err := n.tunnel.StreamDial(ctx, host, int(number), lookup)
+		if !errors.Is(err, easyconnect.ErrStreamUnhandled) {
+			return conn, err
+		}
+		ip, err := lookup()
+		if err != nil {
+			return nil, err
+		}
+		address = net.JoinHostPort(ip.String(), port)
+	} else if _, err := netip.ParseAddr(host); err != nil {
 		ip, err := n.resolver.Lookup(ctx, host)
 		if err != nil {
 			return nil, err

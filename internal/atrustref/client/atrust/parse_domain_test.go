@@ -3,7 +3,7 @@ package atrust
 import "testing"
 
 func TestNormalizePolicyDomainPreservesWildcardBoundary(t *testing.T) {
-	if got := normalizePolicyDomain("*.example.com"); got != ".example.com" {
+	if got := normalizePolicyDomain("*.Example.COM."); got != ".example.com" {
 		t.Fatalf("wildcard domain = %q", got)
 	}
 	if got := normalizePolicyDomain("api.*.example.com"); got != "" {

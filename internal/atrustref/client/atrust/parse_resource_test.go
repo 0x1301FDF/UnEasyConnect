@@ -119,6 +119,9 @@ func TestParseResourcePreservesTCPPrefL3ForDomainAndResolvedIP(t *testing.T) {
 	if err != nil || len(hosts["internal.example"]) != 1 || hosts["internal.example"][0].String() != "10.0.0.42" {
 		t.Fatal("missing static mapping", hosts, err)
 	}
+	if !c.HasL3TCP(net.ParseIP("10.0.0.42"), 443) || c.HasL3TCP(net.ParseIP("10.0.0.42"), 80) {
+		t.Fatal("L3 TCP selection must respect the granted port")
+	}
 	ipResource, ok := c.resourceIndex.Match(net.ParseIP("10.0.0.42"), "tcp", 443)
 	if !ok || !ipResource.EnableTCPPrefL3 || ipResource.AppID != "l3-app" {
 		t.Fatalf("resolved IP resource = (%#v, %t), want l3-app TCP-prefers-L3", ipResource, ok)

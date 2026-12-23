@@ -336,7 +336,7 @@ func (c *Client) parseResource(resource []byte) error {
 }
 
 func normalizePolicyDomain(domain string) string {
-	domain = strings.TrimSpace(domain)
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	if strings.HasPrefix(domain, "*.") {
 		return domain[1:]
 	}

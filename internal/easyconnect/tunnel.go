@@ -127,9 +127,16 @@ func (c *Client) token(ctx context.Context) ([48]byte, error) {
 	return token, nil
 }
 
+// ErrStreamUnhandled requests packet transport for the same resolved target.
+var ErrStreamUnhandled = errors.New("stream dialer declined")
+
+// StreamDialFunc can dial a domain directly or resolve it with the VPN resolver.
+type StreamDialFunc func(ctx context.Context, host string, port int, lookup func() (netip.Addr, error)) (net.Conn, error)
+
 type Tunnel struct {
 	Policy          *ResourcePolicy
 	PacketConn      io.ReadWriteCloser // Packet-oriented transport supplied by other VPN protocols.
+	StreamDial      StreamDialFunc
 	IP              netip.Addr
 	control, tx, rx net.Conn
 	once            sync.Once
