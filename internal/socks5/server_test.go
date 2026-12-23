@@ -2,6 +2,7 @@ package socks5
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -54,6 +55,42 @@ func TestServerRelayAndShutdown(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not close active sessions")
+	}
+}
+
+type blockingDialer struct {
+	delay time.Duration
+}
+
+func (d blockingDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+	time.Sleep(d.delay)
+	return nil, errors.New("upstream unavailable")
+}
+
+func TestSlowDialStillReplies(t *testing.T) {
+	c, server := net.Pipe()
+	defer c.Close()
+	go func() {
+		defer server.Close()
+		serveConn(context.Background(), server, blockingDialer{delay: 150 * time.Millisecond}, 75*time.Millisecond)
+	}()
+	c.SetDeadline(time.Now().Add(time.Second))
+	if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	greet := make([]byte, 2)
+	if _, err := io.ReadFull(c, greet); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte{5, 1, 0, 1, 127, 0, 0, 1, 0, 80}); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 10)
+	if _, err := io.ReadFull(c, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[1] != 5 {
+		t.Fatalf("reply code %d", reply[1])
 	}
 }
 

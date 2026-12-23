@@ -41,12 +41,13 @@ func Serve(ctx context.Context, ln net.Listener, d ContextDialer) error {
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
-			serveConn(ctx, conn, d)
+			serveConn(ctx, conn, d, 15*time.Second)
 		}()
 	}
 }
-func serveConn(ctx context.Context, c net.Conn, d ContextDialer) {
-	c.SetDeadline(time.Now().Add(15 * time.Second))
+
+func serveConn(ctx context.Context, c net.Conn, d ContextDialer, socksHandshakeTimeout time.Duration) {
+	c.SetDeadline(time.Now().Add(socksHandshakeTimeout))
 	hello := make([]byte, 2)
 	if _, err := io.ReadFull(c, hello); err != nil || hello[0] != 5 || hello[1] == 0 {
 		return
@@ -112,9 +113,14 @@ func serveConn(ctx context.Context, c net.Conn, d ContextDialer) {
 		reply(1)
 		return
 	}
+	// The handshake deadline must not still be running when the dial returns.
+	// A tunnel that takes longer than that deadline otherwise closes the client
+	// before the success or failure reply can be written.
+	c.SetDeadline(time.Time{})
 	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	upstream, err := d.DialContext(dialCtx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(p))))
 	cancel()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if err != nil {
 		reply(5)
 		return
