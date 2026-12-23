@@ -60,12 +60,12 @@ func TestTraySettings(t *testing.T) {
 	window.Press("高级设置")
 	checkAdvancedHeight()
 	ignoreY := window.Find("id:忽略网关证书错误").Bounds().Origin.Y
-	pinY := window.Find("id:网关证书指纹").Bounds().Origin.Y
+	pinY := window.Find("id:网关证书指纹1").Bounds().Origin.Y
 	caY := window.Find("id:CA 证书路径").Bounds().Origin.Y
 	if ignoreY >= pinY || pinY >= caY {
 		t.Fatalf("expected ignore switch above fingerprint above CA, got y = %v, %v, %v", ignoreY, pinY, caY)
 	}
-	window.Type("id:网关证书指纹", strings.Repeat("af", 32))
+	window.Type("id:网关证书指纹1", strings.Repeat("af", 32))
 	window.Find("text:有未保存的修改")
 	if window.Enabled("id:CA 证书路径") || !window.Enabled("id:忽略网关证书错误") {
 		t.Fatal("fingerprint should disable only the CA field")
@@ -76,7 +76,7 @@ func TestTraySettings(t *testing.T) {
 		t.Fatal("fingerprint did not round-trip", err)
 	}
 	window.Press("id:忽略网关证书错误")
-	if window.Enabled("id:网关证书指纹") || window.Enabled("id:CA 证书路径") {
+	if window.Enabled("id:网关证书指纹1") || window.Enabled("id:CA 证书路径") {
 		t.Fatal("ignoring errors should disable both verification fields")
 	}
 	if nsgotest.Target() != "" {
@@ -88,10 +88,10 @@ func TestTraySettings(t *testing.T) {
 		t.Fatal("ignored fingerprint persisted", err)
 	}
 	window.Press("id:忽略网关证书错误")
-	if !window.Enabled("id:网关证书指纹") || window.Enabled("id:CA 证书路径") {
+	if !window.Enabled("id:网关证书指纹1") || window.Enabled("id:CA 证书路径") {
 		t.Fatal("switching back should restore the fingerprint")
 	}
-	window.Clear("id:网关证书指纹")
+	window.Clear("id:网关证书指纹1")
 	server := httptest.NewTLSServer(nil)
 	defer server.Close()
 	if err := os.WriteFile(filepath.Join(dir, "office.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {

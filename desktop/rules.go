@@ -14,8 +14,8 @@ import (
 
 type hostRow struct{ name, ip string }
 type networkDraft struct {
-	include, exclude, servers, domains []string
-	hosts                              []hostRow
+	include, exclude, servers, domains, pins []string
+	hosts                                    []hostRow
 }
 
 func (c *controller) resetRules() {
@@ -23,6 +23,7 @@ func (c *controller) resetRules() {
 	d := networkDraft{
 		include: slices.Clone(n.Routes.Include), exclude: slices.Clone(n.Routes.Exclude),
 		servers: slices.Clone(n.DNS.Servers), domains: slices.Clone(n.DNS.Domains),
+		pins: splitList(c.file.Connection.TLS.Fingerprint),
 	}
 	for name, ip := range n.Hosts {
 		d.hosts = append(d.hosts, hostRow{name, ip})

@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -110,6 +111,10 @@ func TestListPaste(t *testing.T) {
 	w.Type("id:网关地址", "https://vpn.example.com")
 	w.Type("id:用户名", "demo")
 	w.Type("id:密码", "example")
+	w.Press("高级设置")
+	first, second := strings.Repeat("af", 32), strings.Repeat("bc", 32)
+	w.Paste("id:网关证书指纹1", core.PasteEvent{Text: first + "，" + second})
+	w.Find("id:网关证书指纹2")
 	w.Press("本机接入")
 	w.Press("系统 TUN")
 	w.Press("分流规则")
@@ -128,7 +133,7 @@ func TestListPaste(t *testing.T) {
 	w.Press("保存配置")
 	w.Find("text:配置已保存")
 	f, err := client.OpenProfile(filepath.Join(dir, "batch.yaml"))
-	if err != nil || len(f.Network.Routes.Include) != 2 || len(f.Network.DNS.Domains) != 2 || len(f.Network.DNS.Servers) != 2 || len(f.Network.Hosts) != 2 {
+	if err != nil || len(f.Network.Routes.Include) != 2 || len(f.Network.DNS.Domains) != 2 || len(f.Network.DNS.Servers) != 2 || len(f.Network.Hosts) != 2 || f.Connection.TLS.Fingerprint != first+","+second {
 		t.Fatal("batch settings", err)
 	}
 }

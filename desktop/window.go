@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -193,14 +195,10 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 		c.refresh.Get()
 		return tls.Verify != nil && !*tls.Verify
 	}
-	pin := c.field("网关证书指纹", &tls.Fingerprint, "SHA-256，多个指纹用英文逗号分隔", false)
-	if ignoreErrors() {
-		pin.Input.DefaultValue = c.suspendedFingerprint
-	}
-	pin.Input.Disabled = func() bool { return c.locked() || ignoreErrors() }
-	pin.Input.OnChange = func(s string) {
-		tls.Fingerprint = s
-		c.changed()
+	pins := c.list("网关证书指纹")
+	pins.disabled = func() bool { return c.locked() || ignoreErrors() }
+	pins.onEdit = func() {
+		tls.Fingerprint = strings.Join(splitList(strings.Join(c.rulesDraft.pins, ",")), ",")
 		c.pinChanged.Set(c.pinChanged.GetUntracked() + 1)
 	}
 	pinned := func() bool { c.pinChanged.Get(); return tls.Fingerprint != "" }
@@ -227,7 +225,9 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 				c.redraw()
 			},
 		}},
-		certificateField(pin, "填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。"),
+	)
+	pins.rows(&form, "SHA-256 指纹，64 位十六进制字符", &c.rulesDraft.pins, true)
+	form.Children = append(form.Children, gatewayHint("填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。"),
 		certificateField(ca, ""),
 	)
 	if v.ATrust != nil {
