@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,79 @@ import (
 
 	"uneasyconnect/internal/easyconnect"
 )
+
+func TestEasyConnectPasswordRetryBoundary(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"preauth unavailable", "password dial failed", "lost response", "truncated response", "gateway timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			var posts atomic.Int32
+			gateway := httptest.NewUnstartedServer(nil)
+			gateway.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/por/login_auth.csp":
+					if scenario == "preauth unavailable" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					if scenario == "password dial failed" {
+						// Force a fresh connection for the POST, then refuse it.
+						w.Header().Set("Connection", "close")
+						gateway.Listener.Close()
+					}
+					fmt.Fprintf(w, "<Auth><TwfID>test-session-123</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY></Auth>", key.N)
+				case "/por/login_psw.csp":
+					if r.FormValue("svpn_password") == "" {
+						t.Error("expected password submission")
+					}
+					if posts.Add(1) > 1 {
+						t.Error("repeated a password submission with unknown outcome")
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					switch scenario {
+					case "lost response":
+						panic(http.ErrAbortHandler)
+					case "truncated response":
+						w.Header().Set("Content-Length", "100")
+						fmt.Fprint(w, "<Auth>")
+					case "gateway timeout":
+						w.WriteHeader(http.StatusGatewayTimeout)
+					}
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			})
+			gateway.StartTLS()
+			defer gateway.Close()
+			path := writeConfig(t, fmt.Sprintf("vpn: {protocol: easyconnect, server: '%s', username: demo, password: secret}\nconnection: {tls: {verify: false}}\nnetwork: {mode: socks, socks_listen: '127.0.0.1:0'}\n", gateway.URL))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if scenario == "lost response" {
+				// Exercise the initial interactive attempt with default reconnect.
+				err := Run(ctx, []string{"-config", path}, io.Discard)
+				if posts.Load() != 1 || !errors.Is(err, easyconnect.ErrLoginUnconfirmed) || retrySession(err) {
+					t.Fatalf("unexpected initial login result: posts=%d err=%v", posts.Load(), err)
+				}
+				return
+			}
+			cfg, err := loadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = runConfigured(ctx, &cfg, path, io.Discard, true, func() {})
+			if scenario == "preauth unavailable" || scenario == "password dial failed" {
+				if posts.Load() != 0 || !retrySession(err) || errors.Is(err, easyconnect.ErrLoginUnconfirmed) {
+					t.Fatalf("expected retry before submission: posts=%d err=%v", posts.Load(), err)
+				}
+			} else if posts.Load() != 1 || !errors.Is(err, easyconnect.ErrLoginUnconfirmed) || retrySession(err) {
+				t.Fatalf("unexpected background login result: posts=%d err=%v", posts.Load(), err)
+			}
+		})
+	}
+}
 
 func TestReauthenticationUsesFreshHTTPSState(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)

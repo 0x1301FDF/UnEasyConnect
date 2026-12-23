@@ -17,11 +17,13 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	diag "uneasyconnect/internal/diagnostic"
@@ -29,6 +31,9 @@ import (
 
 // ErrSessionExpired signals that HTTPS keepalive no longer accepts this session.
 var ErrSessionExpired = errors.New("VPN session keepalive rejected")
+
+// ErrLoginUnconfirmed prevents replay when the gateway may have received the password.
+var ErrLoginUnconfirmed = errors.New("EasyConnect 登录结果未确认，请手动连接")
 
 // HTTPStatusError carries only the status, never the response body or URL.
 type HTTPStatusError struct{ Status int }
@@ -343,8 +348,18 @@ func (c *Client) login(ctx context.Context, username, password string, verifyOnl
 		return errors.New("cannot encrypt password using gateway key")
 	}
 	c.session = auth["TwfID"]
-	reply, err := c.request(ctx, "POST", "/por/login_psw.csp?anti_replay=1&encrypt=1&type=cs&dev="+clientDevice(), url.Values{"svpn_name": {username}, "svpn_password": {hex.EncodeToString(encrypted)}, "svpn_rand_code": {captcha}, "svpn_req_randcode": {auth["CSRF_RAND_CODE"]}, "mitm": {""}})
+	// Headers are written before the form body. Once that starts, a failed
+	// write or a lost reply cannot prove the gateway did not process the form.
+	// Dial and TLS errors before this point retain their usual handling.
+	var started atomic.Bool
+	postCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { started.Store(true) },
+	})
+	reply, err := c.request(postCtx, "POST", "/por/login_psw.csp?anti_replay=1&encrypt=1&type=cs&dev="+clientDevice(), url.Values{"svpn_name": {username}, "svpn_password": {hex.EncodeToString(encrypted)}, "svpn_rand_code": {captcha}, "svpn_req_randcode": {auth["CSRF_RAND_CODE"]}, "mitm": {""}})
 	if err != nil {
+		if started.Load() {
+			return fmt.Errorf("%w: %w", ErrLoginUnconfirmed, err)
+		}
 		return err
 	}
 	if err := deviceAuthError(reply); err != nil {

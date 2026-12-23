@@ -325,7 +325,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	}
 	diag.Printf(ctx, "login.end elapsed_ms=%d result=%s", time.Since(loginStart).Milliseconds(), diag.Result(loginErr))
 	if err := loginErr; err != nil {
-		if errors.Is(err, auth.ErrPasswordChange) {
+		if errors.Is(err, auth.ErrPasswordChange) || errors.Is(err, easyconnect.ErrLoginUnconfirmed) {
 			return &stopReconnectError{err}
 		}
 		// A lost response to an authentication POST may hide a successful submission.

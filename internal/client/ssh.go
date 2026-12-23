@@ -319,7 +319,8 @@ func sshForward(ctx, setup context.Context, opts SSHOptions, addr string, connec
 	select {
 	case <-done:
 		var cleanup *cleanupError
-		if ctx.Err() == nil && !errors.As(err, &cleanup) {
+		var stop *stopReconnectError
+		if ctx.Err() == nil && !errors.As(err, &cleanup) && !errors.As(err, &stop) {
 			return sshFailure(log.buf.String())
 		}
 	default:
