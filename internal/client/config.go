@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"gopkg.in/yaml.v3"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"time"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/easyconnect"
+	"uneasyconnect/internal/systemtun"
 )
 
 type SSHOptions struct {
@@ -318,93 +320,9 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		return c, errors.New("network.mode must be tun or socks; diagnostics use debug subcommands")
 	}
 	c.Listen = raw.Network.SocksListen
-	routeMode := raw.Network.Routes.Mode
-	if routeMode == "" {
-		routeMode = "auto"
+	if err := c.applyNetworkRules(raw, diagnostic); err != nil {
+		return c, &NetworkRuleError{err}
 	}
-	switch routeMode {
-	case "auto":
-		c.Routes = "auto"
-		if len(raw.Network.Routes.Include) > 0 {
-			return c, errors.New("tun_routes.include requires mode manual")
-		}
-	case "manual":
-		if len(raw.Network.Routes.Include) == 0 {
-			return c, errors.New("manual tun_routes requires include")
-		}
-		for _, s := range raw.Network.Routes.Include {
-			p, e := netip.ParsePrefix(s)
-			if e != nil || !p.Addr().Is4() || p.Bits() == 0 {
-				return c, errors.New("tun_routes.include requires IPv4 split CIDRs")
-			}
-		}
-		c.Routes = strings.Join(raw.Network.Routes.Include, ",")
-	default:
-		return c, errors.New("tun_routes.mode must be auto or manual")
-	}
-	for _, s := range raw.Network.Routes.Exclude {
-		ip, e := netip.ParseAddr(s)
-		if e != nil || !ip.Is4() {
-			return c, errors.New("tun_routes.exclude requires IPv4 addresses")
-		}
-	}
-	c.Exclude = strings.Join(raw.Network.Routes.Exclude, ",")
-	dnsMode := raw.Network.DNS.Mode
-	if dnsMode == "" {
-		dnsMode = "disabled"
-	}
-	switch dnsMode {
-	case "auto":
-		c.DNS = "auto"
-		if len(raw.Network.DNS.Servers) > 0 {
-			return c, errors.New("dns.servers requires mode manual")
-		}
-	case "disabled":
-		if len(raw.Network.DNS.Servers) > 0 || len(raw.Network.DNS.Domains) > 0 {
-			return c, errors.New("disabled DNS cannot specify servers or domains")
-		}
-	case "manual":
-		if len(raw.Network.DNS.Servers) == 0 {
-			return c, errors.New("manual DNS requires servers")
-		}
-		for _, s := range raw.Network.DNS.Servers {
-			ip, e := netip.ParseAddr(s)
-			if e != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() {
-				return c, errors.New("dns.servers requires unicast IPv4 addresses")
-			}
-		}
-		c.DNS = strings.Join(raw.Network.DNS.Servers, ",")
-	default:
-		return c, errors.New("dns.mode must be auto, manual or disabled")
-	}
-	for _, domain := range raw.Network.DNS.Domains {
-		if len(domain) == 0 || len(domain) > 253 {
-			return c, errors.New("invalid DNS domain")
-		}
-		for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
-			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				return c, errors.New("invalid DNS domain")
-			}
-			for _, r := range label {
-				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
-					return c, errors.New("invalid DNS domain")
-				}
-			}
-		}
-	}
-	c.Hosts = make(map[string][]netip.Addr)
-	for name, value := range raw.Network.Hosts {
-		host, err := easyconnect.NormalizeHost(name)
-		ip, ipErr := netip.ParseAddr(value)
-		if err != nil || ipErr != nil || !easyconnect.ValidHostIP(ip) {
-			return c, errors.New("network.hosts requires exact hostnames mapped to unicast IPv4 addresses")
-		}
-		if _, exists := c.Hosts[host]; exists {
-			return c, errors.New("network.hosts contains duplicate normalized hostnames")
-		}
-		c.Hosts[host] = []netip.Addr{ip}
-	}
-	c.DNSDomains = strings.Join(raw.Network.DNS.Domains, ",")
 	switch diagnostic {
 	case "":
 	case "apps":
@@ -456,6 +374,97 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 
 // Reject aliases, nulls, duplicates and non-string list elements before decoding.
 // Validation errors deliberately do not echo values that may contain credentials.
+// NetworkRuleError directs the desktop editor to the routing or DNS pane.
+type NetworkRuleError struct{ error }
+
+func (c *Config) applyNetworkRules(raw Profile, diagnostic string) error {
+	// Keep inactive editor values in the profile, never in the running configuration.
+	if raw.Network.Mode == "tun" || diagnostic == "routes" {
+		r := raw.Network.Routes
+		switch r.Mode {
+		case "", "auto":
+			c.Routes = "auto"
+		case "global":
+			c.Routes = "0.0.0.0/0"
+		case "manual":
+			if len(r.Include) == 0 {
+				return errors.New("自定义路由至少需要一个包含网段，例如 10.0.0.0/8")
+			}
+			for _, v := range r.Include {
+				p, e := netip.ParsePrefix(v)
+				if e != nil || !p.Addr().Is4() {
+					return fmt.Errorf("包含网段「%s」格式错误，请填写 IPv4 网段，例如 10.0.0.0/8", v)
+				}
+			}
+			c.Routes = strings.Join(r.Include, ",")
+		default:
+			return errors.New("tun_routes.mode must be auto, global or manual")
+		}
+		for _, v := range r.Exclude {
+			if _, err := parseExclusion(v); err != nil {
+				return fmt.Errorf("排除地址「%s」格式错误，请填写 IPv4 地址或网段", v)
+			}
+		}
+		c.Exclude = strings.Join(r.Exclude, ",")
+	}
+	if raw.Network.Mode == "web" && diagnostic != "routes" && diagnostic != "check" {
+		raw.Network.DNS.Mode = "disabled"
+		raw.Network.Hosts = nil
+	}
+	dnsMode := raw.Network.DNS.Mode
+	if dnsMode == "" {
+		dnsMode = "disabled"
+	}
+	switch dnsMode {
+	case "auto":
+		c.DNS = "auto"
+	case "disabled":
+		raw.Network.DNS.Domains = nil
+	case "manual":
+		if len(raw.Network.DNS.Servers) == 0 {
+			return errors.New("手动 DNS 至少需要一个服务器地址")
+		}
+		for _, s := range raw.Network.DNS.Servers {
+			ip, e := netip.ParseAddr(s)
+			if e != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() || (c.Mode == "connect" && systemtun.IsReserved(ip)) {
+				return fmt.Errorf("DNS 服务器「%s」不可用，请填写有效的单播 IPv4 地址", s)
+			}
+		}
+		c.DNS = strings.Join(raw.Network.DNS.Servers, ",")
+	default:
+		return errors.New("dns.mode must be auto, manual or disabled")
+	}
+	for _, domain := range raw.Network.DNS.Domains {
+		if len(domain) == 0 || len(domain) > 253 {
+			return fmt.Errorf("分域后缀「%s」格式错误，例如 corp.example", domain)
+		}
+		for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return fmt.Errorf("分域后缀「%s」格式错误，例如 corp.example", domain)
+			}
+			for _, r := range label {
+				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+					return fmt.Errorf("分域后缀「%s」格式错误，例如 corp.example", domain)
+				}
+			}
+		}
+	}
+	c.Hosts = make(map[string][]netip.Addr)
+	for name, value := range raw.Network.Hosts {
+		host, err := easyconnect.NormalizeHost(name)
+		ip, ipErr := netip.ParseAddr(value)
+		if err != nil || ipErr != nil || !easyconnect.ValidHostIP(ip) {
+			return errors.New("network.hosts requires exact hostnames mapped to unicast IPv4 addresses")
+		}
+		if _, exists := c.Hosts[host]; exists {
+			return errors.New("network.hosts contains duplicate normalized hostnames")
+		}
+		c.Hosts[host] = []netip.Addr{ip}
+	}
+	c.DNSDomains = strings.Join(raw.Network.DNS.Domains, ",")
+	return nil
+}
+
 func validateConfigNode(n *yaml.Node) error {
 	return validateConfigNodeValues(n, false)
 }

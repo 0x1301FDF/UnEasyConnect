@@ -136,3 +136,49 @@ func TestDNSIndependentOfAutomaticRoutes(t *testing.T) {
 		t.Fatal("SOCKS DNS", r, err)
 	}
 }
+
+func TestTUNRouteSources(t *testing.T) {
+	c := &reconnectClient{resources: easyconnect.Resources{
+		Routes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+		Bypass: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")},
+		DNS:    []netip.Addr{netip.MustParseAddr("169.254.1.1"), netip.MustParseAddr("10.0.0.53")},
+	}}
+	for _, source := range []string{"auto", "10.0.0.0/8", "0.0.0.0/0"} {
+		p, err := tunPlan(t.Context(), c, source, "auto", "", "10.2.0.0/16,10.3.0.1", "https://10.4.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Manual != (source != "auto") || len(p.DNS) != 1 || p.DNS[0].String() != "10.0.0.53" {
+			t.Fatal(source, p)
+		}
+		for ip, want := range map[string]bool{
+			"8.8.8.8": source != "10.0.0.0/8", "10.1.0.1": source != "auto", "10.2.0.1": false, "10.3.0.1": false, "10.4.0.1": false, "10.4.0.2": true,
+			"0.1.2.3": false, "127.0.0.1": false, "169.254.1.1": false, "224.0.0.1": false, "255.255.255.255": false,
+		} {
+			if p.Contains(netip.MustParseAddr(ip)) != want {
+				t.Errorf("%s coverage %s want %t", source, ip, want)
+			}
+		}
+		again, err := systemtun.Normalize(p)
+		if err != nil || !reflect.DeepEqual(again, p) {
+			t.Fatalf("unstable plan %s: %v", source, err)
+		}
+	}
+}
+
+func TestCustomGlobalConfig(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, minimalConfig+"  tun_routes:\n    mode: manual\n    include: [0.0.0.0/0]\n    exclude: [192.168.0.0/16, 10.0.0.8]\n"))
+	if err != nil || cfg.Routes != "0.0.0.0/0" || cfg.Exclude != "192.168.0.0/16,10.0.0.8" {
+		t.Fatal(err, cfg.Routes, cfg.Exclude)
+	}
+}
+
+func TestGatewayMappingUsesEffectiveRoutes(t *testing.T) {
+	p := systemtun.Plan{Manual: true, Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}}
+	self := netip.MustParseAddr("10.0.0.1")
+	in, out := netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("10.1.0.2")
+	got := routedGatewayHosts(p, self, map[string][]netip.Addr{"a.test": {self, in, out}, "b.test": {out}})
+	if !reflect.DeepEqual(got, map[string][]netip.Addr{"a.test": {in}}) {
+		t.Fatal(got)
+	}
+}

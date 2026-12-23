@@ -42,13 +42,28 @@ func networkResources(c vpnClient, autoRoutes bool) (easyconnect.Resources, erro
 	return c.Resources()
 }
 
+func parseExclusion(s string) (netip.Prefix, error) {
+	if ip, err := netip.ParseAddr(s); err == nil && ip.Is4() {
+		return netip.PrefixFrom(ip, 32), nil
+	}
+	if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is4() {
+		return p.Masked(), nil
+	}
+	return netip.Prefix{}, fmt.Errorf("tun_routes.exclude requires IPv4 addresses or CIDRs")
+}
+
 func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, underlay string) (systemtun.Plan, error) {
 	var p systemtun.Plan
-	resources, resourceErr := networkResources(c, routes == "auto")
-	if routes == "auto" {
-		if resourceErr != nil {
-			return p, resourceErr
+	p.Manual = routes != "auto"
+	var resources easyconnect.Resources
+	if !p.Manual || dns == "auto" {
+		var err error
+		resources, err = networkResources(c, !p.Manual)
+		if err != nil {
+			return p, err
 		}
+	}
+	if !p.Manual {
 		p.Routes = resources.Routes
 		p.Bypass = resources.Bypass
 	} else {
@@ -59,10 +74,11 @@ func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, un
 		}
 	}
 	if dns == "auto" {
-		if resourceErr != nil {
-			return p, resourceErr
+		for _, ip := range resources.DNS {
+			if !systemtun.IsReserved(ip) {
+				p.DNS = append(p.DNS, ip)
+			}
 		}
-		p.DNS = resources.DNS
 	} else {
 		for _, v := range strings.Split(dns, ",") {
 			if v == "" {
@@ -87,11 +103,15 @@ func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, un
 		if strings.TrimSpace(v) == "" {
 			continue
 		}
-		ip, err := netip.ParseAddr(strings.TrimSpace(v))
+		prefix, err := parseExclusion(strings.TrimSpace(v))
 		if err != nil {
-			return p, fmt.Errorf("-exclude needs literal IP addresses: %w", err)
+			return p, err
 		}
-		p.Exclude = append(p.Exclude, ip)
+		if prefix.Bits() == 32 {
+			p.Exclude = append(p.Exclude, prefix.Addr())
+		} else {
+			p.Bypass = append(p.Bypass, prefix)
+		}
 	}
 	return systemtun.Normalize(p)
 }
@@ -110,7 +130,7 @@ type tunRuntime struct {
 
 func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, hosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
 	resources, _ := c.Resources()
-	hosts, domains, e := prepareTUNHosts(p, t.IP, resources.Hosts, hosts)
+	hosts, domains, e := prepareTUNHosts(p, t.IP, routedGatewayHosts(p, t.IP, resources.Hosts), hosts)
 	if e != nil {
 		return &stopReconnectError{e}
 	}
@@ -160,18 +180,24 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 	if err != nil {
 		return &stopReconnectError{err}
 	}
-	if t.Policy != nil {
+	if t.Policy != nil && !p.Manual {
 		added := map[netip.Addr]bool{}
 		t.Policy.SetRouteHandler(func(ip netip.Addr) error {
+			if systemtun.IsReserved(ip) {
+				return nil
+			}
+			for _, b := range p.Bypass {
+				if b.Contains(ip) {
+					return nil
+				}
+			}
 			for _, e := range p.Exclude {
 				if ip == e {
 					return fmt.Errorf("domain resolves to excluded VPN underlay")
 				}
 			}
-			for _, r := range p.Routes {
-				if r.Contains(ip) {
-					return nil
-				}
+			if p.Contains(ip) {
+				return nil
 			}
 			if added[ip] {
 				return nil

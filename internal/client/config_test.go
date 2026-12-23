@@ -54,7 +54,7 @@ func TestConfigRejectsInvalidInput(t *testing.T) {
 		"bool string":          minimalConfig + "connection:\n  use_proxy: 'true'\n",
 		"manual routes empty":  minimalConfig + "  tun_routes:\n    mode: manual\n",
 		"CIDR list required":   minimalConfig + "  tun_routes:\n    include: 10.0.0.0/8\n",
-		"DNS disabled":         minimalConfig + "  dns:\n    mode: disabled\n    servers: ['10.0.0.53']\n",
+		"invalid DNS":          minimalConfig + "  dns:\n    mode: manual\n    servers: ['bad']\n",
 		"socks public":         strings.Replace(minimalConfig, "mode: tun", "mode: socks\n  socks_listen: 0.0.0.0:1080", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -301,5 +301,14 @@ func TestTopsecDeviceValidation(t *testing.T) {
 	path := writeConfig(t, strings.Replace(minimalConfig, "easyconnect", "topsec\n  topsec: {device_id: invalid}", 1))
 	if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "vpn.topsec.device_id") {
 		t.Fatal(err)
+	}
+}
+
+func TestNetworkModeRetainsInactiveFields(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{{"auto", "auto"}, {"global", "0.0.0.0/0"}, {"manual", "10.0.0.0/8"}} {
+		cfg, err := loadConfig(writeConfig(t, minimalConfig+"  tun_routes:\n    mode: "+tc.mode+"\n    include: [10.0.0.0/8]\n    exclude: [192.168.0.0/16]\n  dns:\n    mode: disabled\n    servers: [10.0.0.53]\n    domains: [corp.example]\n"))
+		if err != nil || cfg.Routes != tc.want || cfg.Exclude != "192.168.0.0/16" || cfg.DNS != "" || cfg.DNSDomains != "" {
+			t.Fatalf("mode %s: %v %s", tc.mode, err, cfg.Routes)
+		}
 	}
 }

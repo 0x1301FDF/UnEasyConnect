@@ -12,6 +12,19 @@ import (
 	"uneasyconnect/internal/systemtun"
 )
 
+// Only gateway mappings are optional. Explicit user mappings are validated below.
+func routedGatewayHosts(p systemtun.Plan, self netip.Addr, source map[string][]netip.Addr) map[string][]netip.Addr {
+	result := make(map[string][]netip.Addr)
+	for name, ips := range source {
+		for _, ip := range ips {
+			if ip != self && p.Contains(ip) {
+				result[name] = append(result[name], ip)
+			}
+		}
+	}
+	return result
+}
+
 func prepareTUNHosts(p systemtun.Plan, self netip.Addr, sources ...map[string][]netip.Addr) (map[string][]netip.Addr, []string, error) {
 	hosts := make(map[string][]netip.Addr)
 	for _, source := range sources {
@@ -26,10 +39,7 @@ func prepareTUNHosts(p systemtun.Plan, self netip.Addr, sources ...map[string][]
 	domains := make([]string, 0, len(hosts))
 	for host, ips := range hosts {
 		for _, ip := range ips {
-			allowed := false
-			for _, route := range p.Routes {
-				allowed = allowed || route.Contains(ip)
-			}
+			allowed := p.Contains(ip)
 			if !easyconnect.ValidHostIP(ip) || ip == self {
 				allowed = false
 			}

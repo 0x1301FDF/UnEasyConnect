@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -167,11 +166,14 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 	// Custom SSH ProxyCommands may only expose the first hop via manual exclusions.
 	if cfg.Exclude != "" {
 		for _, addr := range strings.Split(cfg.Exclude, ",") {
-			ip, err := netip.ParseAddr(addr)
+			prefix, err := parseExclusion(addr)
 			if err != nil {
 				return err
 			}
-			if err := cfg.session.protect(ip); err != nil {
+			if prefix.Bits() != 32 {
+				continue
+			}
+			if err := cfg.session.protect(prefix.Addr()); err != nil {
 				return err
 			}
 		}
