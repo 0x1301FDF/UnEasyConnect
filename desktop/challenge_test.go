@@ -135,14 +135,21 @@ network: {mode: socks, socks_listen: '127.0.0.1:0'}
 	if err != nil || f.VPN.ATrust == nil || f.VPN.ATrust.LoginMethod != "sms" || f.VPN.Username != "13812345678" || f.VPN.Password != "" || f.VPN.ATrust.AuthDomain != "" {
 		t.Fatal("invalid phone profile", err)
 	}
-	for label, method := range map[string]string{"CAS": "cas", "HTTPS OAuth2": "https_oauth2"} {
-		w.Press(label)
+	if w.Exists("CAS") {
+		t.Fatal("browser methods should be hidden for SMS login")
+	}
+	for _, step := range []struct{ label, method string }{
+		{"浏览器登录", "cas"}, {"HTTPS OAuth2", "https_oauth2"},
+		{"第三方登录", "dingtalk"}, {"企业微信", "qywechat"},
+		{"官方客户端", "one_key"}, {"浏览器交接", "portal"},
+	} {
+		w.Press(step.label)
 		if w.Exists("id:用户名") || w.Exists("id:密码") || w.Exists("id:手机号") || w.Exists("id:自动重连") {
 			t.Fatal("unexpected browser login fields")
 		}
 		w.Press("保存配置")
 		f, err = client.OpenProfile(path)
-		if err != nil || f.VPN.Username != "" || f.VPN.Password != "" || f.VPN.ATrust.LoginMethod != method {
+		if err != nil || f.VPN.Username != "" || f.VPN.Password != "" || f.VPN.ATrust.LoginMethod != step.method {
 			t.Fatal("browser profile", err)
 		}
 	}

@@ -93,14 +93,34 @@ func TestTraySettings(t *testing.T) {
 	window.Press("office")
 	window.Press("aTrust")
 	window.Find("text:认证域")
+	if nsgotest.Target() != "" {
+		window.Screenshot("atrust-default")
+	}
+	window.Press("浏览器登录")
+	window.Find("text:CAS")
+	if nsgotest.Target() != "" {
+		window.Screenshot("atrust-browser")
+	}
+	window.Press("常规")
+	window.Type("id:用户名", "demo")
+	window.Type("id:密码", "example")
 	window.Press("本机接入")
 	window.Find("text:本地监听地址")
+	if nsgotest.Target() != "" {
+		window.Screenshot("access-default")
+	}
 	window.Press("系统 TUN")
 	window.Find("text:连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。")
 	window.Press("分流规则")
 	window.Find("text:路由模式")
+	if nsgotest.Target() != "" {
+		window.Screenshot("routing-default")
+	}
 	window.Press("出站方式")
 	window.Find("text:秒")
+	if nsgotest.Target() != "" {
+		window.Screenshot("outbound-default")
+	}
 	window.Clear("id:连接超时")
 	window.Type("id:连接超时", "30")
 	window.Press("SOCKS5 代理")

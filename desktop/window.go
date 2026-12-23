@@ -63,6 +63,20 @@ func (c *controller) choices(title string, current *string, options ...string) c
 	}, c.locked, options...)
 }
 
+func gatewayHint(message string) core.Node {
+	return box("px-3 py-2", text(message, "text-xs text-text-muted"))
+}
+
+var aTrustLoginGroups = []struct {
+	label   string
+	methods []string
+}{
+	{"常规", []string{"password", "账号密码", "sms", "手机号短信", "cert", "证书", "qrcode", "扫码"}},
+	{"浏览器登录", []string{"cas", "CAS", "oauth2", "OAuth2", "https_oauth2", "HTTPS OAuth2"}},
+	{"第三方登录", []string{"dingtalk", "钉钉", "govDingtalk", "浙政钉", "qywechat", "企业微信", "feishu", "飞书"}},
+	{"官方客户端", []string{"one_key", "一键登录", "portal", "浏览器交接"}},
+}
+
 func (c *controller) gateway() ui.FormSection {
 	v := &c.file.VPN
 	form := section(c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
@@ -84,20 +98,34 @@ func (c *controller) gateway() ui.FormSection {
 			c.changed()
 			c.redraw()
 		}
-		getMethod := func() string { return method }
-		form.Children = append(form.Children, choiceRow("登录方式", getMethod, setMethod, c.locked, "password", "账号密码", "sms", "手机号短信", "cert", "证书", "qrcode", "扫码"), choiceRow("浏览器登录", getMethod, setMethod, c.locked, "cas", "CAS", "oauth2", "OAuth2", "https_oauth2", "HTTPS OAuth2"), choiceRow("第三方登录", getMethod, setMethod, c.locked, "dingtalk", "钉钉", "govDingtalk", "浙政钉", "qywechat", "企业微信", "feishu", "飞书"), choiceRow("官方客户端", getMethod, setMethod, c.locked, "one_key", "一键登录", "portal", "浏览器交接"))
+		// A category's value is its default login method. Derive the active
+		// category from the profile so both rows always reflect the same choice.
+		var categories, methods []string
+		var category string
+		for _, group := range aTrustLoginGroups {
+			categories = append(categories, group.methods[0], group.label)
+			for i := 0; i < len(group.methods); i += 2 {
+				if group.methods[i] == method {
+					category, methods = group.methods[0], group.methods
+					break
+				}
+			}
+		}
+		form.Children = append(form.Children,
+			choiceRow("登录类别", func() string { return category }, setMethod, c.locked, categories...),
+			choiceRow("登录方式", func() string { return method }, setMethod, c.locked, methods...))
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
 		form.Children = append(form.Children, c.field("手机号", &v.Username, "手机号或区号-手机号", false))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
-		form.Children = append(form.Children, text("连接时使用手机扫码并确认登录。", "text-xs text-text-muted"))
+		form.Children = append(form.Children, gatewayHint("连接时使用手机扫码并确认登录。"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
-		form.Children = append(form.Children, text("请在高级设置中填写证书及私钥路径。", "text-xs text-text-muted"))
+		form.Children = append(form.Children, gatewayHint("请在高级设置中填写证书及私钥路径。"))
 	case v.Protocol == "atrust" && (v.ATrust.LoginMethod == "one_key" || v.ATrust.LoginMethod == "portal"):
-		form.Children = append(form.Children, text("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。", "text-xs text-text-muted"))
+		form.Children = append(form.Children, gatewayHint("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。"))
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
-		form.Children = append(form.Children, text("连接时在浏览器完成认证，再粘贴网关回调地址。", "text-xs text-text-muted"))
+		form.Children = append(form.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
 	default:
 		form.Children = append(form.Children, c.field("用户名", &v.Username, "VPN 账号", false), c.field("密码", &v.Password, "输入密码", true))
 	}
