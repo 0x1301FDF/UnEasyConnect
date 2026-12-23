@@ -18,3 +18,6 @@
 
 # Private reference documentation
 /docs/
+
+/tools/__pycache__/
+/.local-release/
