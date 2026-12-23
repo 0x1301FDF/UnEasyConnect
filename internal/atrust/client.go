@@ -444,14 +444,25 @@ func (c *Client) Resources() (easyconnect.Resources, error) {
 		r.Domains = append(r.Domains, name)
 	}
 	slices.Sort(r.Domains)
+	r.DNS, _ = c.AssignedDNS()
+	return r, nil
+}
+
+// SOCKS receives only the DNS servers. Gateway host mappings are scoped
+// to the selected service, while explicit user overrides apply to all ports.
+func (c *Client) AssignedDNS() ([]netip.Addr, error) {
+	if c.core == nil {
+		return nil, errors.New("aTrust tunnel not initialized")
+	}
+	var dns []netip.Addr
 	servers, _ := c.core.DNSServers()
 	for _, s := range servers {
 		a, err := netip.ParseAddr(s)
 		if err == nil && a.Is4() {
-			r.DNS = append(r.DNS, a)
+			dns = append(dns, a)
 		}
 	}
-	return r, nil
+	return dns, nil
 }
 func staticHosts(mappings map[string][]net.IP) map[string][]netip.Addr {
 	var hosts map[string][]netip.Addr

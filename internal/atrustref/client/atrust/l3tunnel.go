@@ -79,7 +79,7 @@ func NewL3Tunnel(aTrustClient *Client) (*L3Tunnel, error) {
 		if err != nil {
 			return nil, err
 		}
-		return newL3TunnelConn(ctx, conn, line, info, aTrustClient.SignKey, conntrackMgr, t.updateVIP)
+		return newL3TunnelConn(ctx, conn, line, info, aTrustClient.SignKey, conntrackMgr)
 	}
 
 	ipResources, err := aTrustClient.IPResources()
@@ -101,7 +101,14 @@ func NewL3Tunnel(aTrustClient *Client) (*L3Tunnel, error) {
 	return t, nil
 }
 
-func (t *L3Tunnel) updateVIP(ips []net.IP) {
+// Called with connsMu held. A switch away and back can leave the same
+// address active but invalidate the tracker used during authentication.
+func (t *L3Tunnel) currentLineLocked(group string, conn *l3TunnelConn) bool {
+	route := t.client.route(group)
+	return t.conntrackMgrs[group] == conn.conntrackMgr && (route == nil || route.active() == conn.line)
+}
+
+func (t *L3Tunnel) updateVIP(group string, source *l3TunnelConn, handshake *l3TunnelConnectCall, ips []net.IP) {
 	updated := make([]net.IP, 0, len(ips))
 	var ipv4 net.IP
 	for _, ip := range ips {
@@ -114,42 +121,64 @@ func (t *L3Tunnel) updateVIP(ips []net.IP) {
 			ipv4 = append(net.IP(nil), ip.To4()...)
 		}
 	}
-	// A handshake and a live update can arrive from different nodes at once.
-	t.vipMu.Lock()
-	defer t.vipMu.Unlock()
-	select {
-	case <-t.closeCh:
-		return
-	default:
-	}
 	if !ipv4.IsGlobalUnicast() {
 		return
 	}
-	if !t.ip.Equal(ipv4) && t.client != nil {
-		rebound, err := t.client.applyIPUpdate(ipv4)
-		if err != nil {
-			log.Printf("Failed to apply updated l3-tunnel virtual IP: %v", err)
-			return
+	// Reconnecting to the same line reuses its tracker. Only the exact
+	// connection (or the dial still waiting to publish it) owns the event.
+	current := func() bool {
+		select {
+		case <-t.closeCh:
+			return false
+		case <-source.closeCh:
+			return false
+		default:
 		}
-		// A newly connected group must see either this change or the same
-		// address when it creates its first connection tracker.
-		t.connsMu.Lock()
-		t.ip = ipv4
-		wireIP := netip.AddrFrom4([4]byte(ipv4))
-		if rebound {
-			t.localIP = wireIP
+		if handshake != nil {
+			return t.connecting[group] == handshake && t.currentLineLocked(group, source)
 		}
-		for _, mgr := range t.conntrackMgrs {
-			mgr.updateVIP(t.localIP, wireIP)
-		}
-		t.client.setIP(ipv4)
-		t.connsMu.Unlock()
-		if t.client.underlayDialer != nil {
-			t.client.underlayDialer.ExcludeIP(wireIP.AsSlice())
-		}
-		log.Printf("Updated l3-tunnel virtual IP")
+		return t.conns[group] == source && t.currentLineLocked(group, source)
 	}
+	t.vipMu.Lock()
+	defer t.vipMu.Unlock()
+	t.connsMu.Lock()
+	if !current() {
+		t.connsMu.Unlock()
+		return
+	}
+	if t.ip.Equal(ipv4) {
+		t.vipList = updated
+		t.connsMu.Unlock()
+		return
+	}
+	// Do not call an external interface handler with connsMu held. Check
+	// ownership again under the same lock as eviction and the VIP commit.
+	t.connsMu.Unlock()
+	rebound, err := t.client.applyIPUpdate(ipv4)
+	if err != nil {
+		log.Printf("Failed to apply updated l3-tunnel virtual IP: %v", err)
+		return
+	}
+	t.connsMu.Lock()
+	if !current() {
+		t.connsMu.Unlock()
+		return
+	}
+	t.ip = ipv4
+	wireIP := netip.AddrFrom4([4]byte(ipv4))
+	if rebound {
+		t.localIP = wireIP
+	}
+	for _, mgr := range t.conntrackMgrs {
+		mgr.updateVIP(t.localIP, wireIP)
+	}
+	t.client.setIP(ipv4)
 	t.vipList = updated
+	t.connsMu.Unlock()
+	if t.client.underlayDialer != nil {
+		t.client.underlayDialer.ExcludeIP(wireIP.AsSlice())
+	}
+	log.Printf("Updated l3-tunnel virtual IP")
 }
 
 func (t *L3Tunnel) Close() {
@@ -381,6 +410,9 @@ func (t *L3Tunnel) connectWithRetry(nodeGroupID string, call *l3TunnelConnectCal
 }
 
 func (t *L3Tunnel) finishConnect(nodeGroupID string, call *l3TunnelConnectCall, conn *l3TunnelConn, err error) {
+	if err == nil {
+		t.updateVIP(nodeGroupID, conn, call, conn.initialVIP)
+	}
 	t.connsMu.Lock()
 	if t.connecting[nodeGroupID] != call {
 		t.connsMu.Unlock()
@@ -394,7 +426,7 @@ func (t *L3Tunnel) finishConnect(nodeGroupID string, call *l3TunnelConnectCall, 
 		case <-t.closeCh:
 			err = net.ErrClosed
 		default:
-			if route := t.client.route(nodeGroupID); route != nil && route.active() != conn.line {
+			if !t.currentLineLocked(nodeGroupID, conn) {
 				// A switch won the race with the handshake. Retry on the new
 				// line with the same waiters, without shutting down the TUN.
 				t.connsMu.Unlock()
@@ -402,7 +434,11 @@ func (t *L3Tunnel) finishConnect(nodeGroupID string, call *l3TunnelConnectCall, 
 				go t.connectWithRetry(nodeGroupID, call, true)
 				return
 			}
+			conn.onVIP = func(ips []net.IP) { t.updateVIP(nodeGroupID, conn, nil, ips) }
 			t.conns[nodeGroupID] = conn
+			go conn.authLoop()
+			go conn.readLoop()
+			go conn.heartbeatLoop()
 		}
 	}
 	delete(t.connecting, nodeGroupID)

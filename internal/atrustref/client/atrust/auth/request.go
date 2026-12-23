@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -348,6 +349,7 @@ func (v *gatewayFlag) UnmarshalJSON(b []byte) error {
 
 type authStepData struct {
 	passwordPolicyData
+	Username             string `json:"username"`
 	PolicyID             string `json:"policyId"`
 	Message              string
 	GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
@@ -368,6 +370,7 @@ type authStepData struct {
 }
 
 type authStep struct {
+	Username       string
 	PasswordPolicy PasswordPolicy
 	PolicyID       string
 	Alert          string
@@ -387,6 +390,7 @@ type authStep struct {
 // A top-level token subtype takes precedence over a different list entry.
 func authStepFromData(data authStepData) authStep {
 	step := authStep{Service: data.NextService, AuthID: data.AuthID, TaskID: data.TaskID, Nonce: data.AntiReplayRand}
+	step.Username = data.Username
 	step.PolicyID = data.PolicyID
 	step.Alert = data.Message
 
@@ -787,12 +791,21 @@ func parsePortalStep(redirectLocation, baseHost string, scan bool) (authStep, er
 	if len(queries["type"]) > 1 || queries.Get("type") == "common_error" || queries.Has("error") {
 		return authStep{}, fmt.Errorf("aTrust 浏览器认证失败")
 	}
-	// shortcut.html reads nextService separately. qrcode_middle.html also
-	// accepts scan metadata next to data. Never overwrite conflicting values.
-	fields := map[string]*string{"nextService": &data.NextService}
+	// Both portal pages can carry the next challenge alongside data.
+	// Canonicalize the two spellings before choosing a token method.
+	if queries.Has("subType") {
+		if queries.Has("subtype") && !slices.Equal(queries["subtype"], queries["subType"]) {
+			return authStep{}, fmt.Errorf("aTrust 浏览器认证结果冲突")
+		}
+		queries["subtype"] = queries["subType"]
+	}
+	fields := map[string]*string{
+		"nextService": &data.NextService, "subtype": &data.SubType,
+		"authId": &data.AuthID, "taskId": &data.TaskID,
+		"actionType": &data.ActionType, "policyId": &data.PolicyID,
+	}
 	if middle {
-		fields["ticket"], fields["authId"], fields["taskId"] = &data.Ticket, &data.AuthID, &data.TaskID
-		fields["actionType"], fields["subType"], fields["policyId"] = &data.ActionType, &data.SubType, &data.PolicyID
+		fields["ticket"] = &data.Ticket
 	}
 	for name, dst := range fields {
 		if !queries.Has(name) {
@@ -802,6 +815,19 @@ func parsePortalStep(redirectLocation, baseHost string, scan bool) (authStep, er
 			return authStep{}, fmt.Errorf("aTrust 浏览器认证结果冲突")
 		}
 		*dst = queries.Get(name)
+	}
+	if data.Params.TaskID != "" && data.TaskID != "" && data.Params.TaskID != data.TaskID {
+		return authStep{}, fmt.Errorf("aTrust 浏览器认证结果冲突")
+	}
+	if queries.Has("nextServiceList") {
+		var options []authServiceInfo
+		if len(queries["nextServiceList"]) != 1 || json.Unmarshal([]byte(queries.Get("nextServiceList")), &options) != nil || options == nil {
+			return authStep{}, fmt.Errorf("aTrust 浏览器二次认证列表无效")
+		}
+		if data.NextServiceList != nil && !slices.Equal(data.NextServiceList, options) {
+			return authStep{}, fmt.Errorf("aTrust 浏览器认证结果冲突")
+		}
+		data.NextServiceList = options
 	}
 	if data.Ticket == "" && data.NextService == "" {
 		return authStep{}, fmt.Errorf("invalid portal data")

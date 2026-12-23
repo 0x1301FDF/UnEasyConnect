@@ -2,6 +2,7 @@ package atrust
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -83,19 +84,105 @@ func TestVIPChangeOnActiveSocket(t *testing.T) {
 	}
 }
 
+func TestVIPDelayedAfterReconnect(t *testing.T) {
+	for _, mode := range []string{"switch", "reconnect"} {
+		t.Run(mode, func(t *testing.T) {
+			bridge, _, backup := tunFixture(t)
+			tunnel := bridge.l3.l3Tunnel
+			tunnel.reconnectInterval = time.Millisecond
+			old, err := bridge.l3.getConn("g")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Pause a notification immediately after reportVIP's initial
+			// checks. Even a reconnect to the same line can reuse the tracker.
+			delayed := old.onVIP
+			if mode == "switch" {
+				bridge.client.switchLine(bridge.client.route("g"), nodeLine{backup.addr, backup.addr})
+			} else {
+				tunnel.evictConn("g", old)
+			}
+			current, err := bridge.l3.getConn("g")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current == old || (current.conntrackMgr == old.conntrackMgr) != (mode == "reconnect") {
+				t.Fatal("unexpected connection or tracker after reconnect")
+			}
+			current.handleSecondVipResp(0, []byte(`{"vip":"192.0.2.9"}`))
+			meta, err := buildPacketMeta(tunSYN(443))
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta.key = connTrackKey(meta)
+			mgr := current.conntrackMgr
+			ct := mgr.getOrCreate(meta, "app", "g")
+			if ct == nil || ct.authMeta.srcIP.String() != "192.0.2.9" {
+				t.Fatal("current VIP was not applied")
+			}
+			mgr.markAuth(ct.authID, "current", nil)
+			bridge.client.SetIPUpdateHandler(func(net.IP) error {
+				t.Error("delayed update reached the interface handler")
+				return nil
+			})
+			delayed([]net.IP{net.ParseIP("192.0.2.8")})
+			ip, err := bridge.client.IP()
+			token, authErr, ok := mgr.authResult(ct)
+			if err != nil || ip.String() != "192.0.2.9" || mgr.getByID(ct.authID) != ct || !ok || authErr != nil || token != "current" {
+				t.Fatalf("delayed notification changed the VIP or cleared the active flow: %v", ip)
+			}
+		})
+	}
+}
+
+func TestVIPSwitchBackDuringHandshake(t *testing.T) {
+	bridge, _, backup := tunFixture(t)
+	tunnel := bridge.l3.l3Tunnel
+	route := bridge.client.route("g")
+	dial := tunnel.connect
+	var first *conntrackMgr
+	tunnel.connect = func(ctx context.Context, line nodeLine, mgr *conntrackMgr) (*l3TunnelConn, error) {
+		conn, err := dial(ctx, line, mgr)
+		if err == nil && first == nil {
+			first = mgr
+			// The address matches again when the dial finishes, but the
+			// intermediate switch invalidated this handshake's tracker.
+			conn.initialVIP = []net.IP{net.ParseIP("192.0.2.99")}
+			bridge.client.switchLine(route, nodeLine{backup.addr, backup.addr})
+			bridge.client.switchLine(route, line)
+		}
+		return conn, err
+	}
+	bridge.client.SetIPUpdateHandler(func(net.IP) error {
+		t.Error("discarded handshake reached the interface handler")
+		return nil
+	})
+	conn, err := bridge.l3.getConn("g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == nil || conn.conntrackMgr == first || len(tunnel.vipList) == 0 || tunnel.vipList[0].String() != "192.0.2.8" {
+		t.Fatal("failed to discard and retry obsolete handshake")
+	}
+}
+
 func TestVIPChangeInvalidatesPendingFrames(t *testing.T) {
 	bridge, _, _ := tunFixture(t)
 	tunnel := bridge.l3.l3Tunnel
-	mgr, err := tunnel.getConntrackMgr("g", nodeLine{})
+	active := bridge.client.route("g").active()
+	mgr, err := tunnel.getConntrackMgr("g", active)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var sent [][]byte
-	line := &l3TunnelConn{conntrackMgr: mgr, onVIP: tunnel.updateVIP, writeFrameHook: func(frame []byte) error {
+	line := &l3TunnelConn{line: active, conntrackMgr: mgr, writeFrameHook: func(frame []byte) error {
 		packets, err := parseDataPayload(frame[2:])
 		sent = append(sent, packets...)
 		return err
 	}}
+	tunnel.conns["g"] = line
+	defer delete(tunnel.conns, "g")
+	line.onVIP = func(ips []net.IP) { tunnel.updateVIP("g", line, nil, ips) }
 	p := tunSYN(8443)
 	original := bytes.Clone(p)
 	meta, err := buildPacketMeta(p)
@@ -156,18 +243,16 @@ func TestVIPChangeInvalidatesPendingFrames(t *testing.T) {
 }
 
 func TestVIPChangeExplicitRebind(t *testing.T) {
-	core := NewClient(ClientOptions{})
-	defer core.Close()
+	bridge, _, _ := tunFixture(t)
+	core := bridge.client
+	tunnel := bridge.l3.l3Tunnel
 	old, next := net.ParseIP("192.0.2.8"), net.ParseIP("192.0.2.9")
-	core.setIP(old)
-	tunnel, err := NewL3Tunnel(core)
+	line, err := bridge.l3.getConn("g")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tunnel.Close()
-	tunnel.updateVIP([]net.IP{old})
 	core.SetIPUpdateHandler(func(net.IP) error { return net.ErrClosed })
-	tunnel.updateVIP([]net.IP{next})
+	line.reportVIP([]net.IP{next})
 	if current, _ := core.IP(); !current.Equal(old) || !tunnel.ip.Equal(old) || !tunnel.vipList[0].Equal(old) {
 		t.Fatal("partially committed a failed interface rebind")
 	}
@@ -178,7 +263,7 @@ func TestVIPChangeExplicitRebind(t *testing.T) {
 		ip[0] = 0
 		return nil
 	})
-	tunnel.updateVIP([]net.IP{next})
+	line.reportVIP([]net.IP{next})
 	if current, _ := core.IP(); !current.Equal(next) || tunnel.localIP.String() != next.String() {
 		t.Fatal("did not respect an explicit interface rebind")
 	}
@@ -187,11 +272,15 @@ func TestVIPChangeExplicitRebind(t *testing.T) {
 func TestConcurrentVIPUpdates(t *testing.T) {
 	bridge, _, _ := tunFixture(t)
 	tunnel := bridge.l3.l3Tunnel
+	line, err := bridge.l3.getConn("g")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Go(func() {
-			tunnel.updateVIP([]net.IP{net.IPv4(192, 0, 2, byte(i+10))})
-			if _, err := tunnel.getConntrackMgr("g", nodeLine{}); err != nil {
+			line.reportVIP([]net.IP{net.IPv4(192, 0, 2, byte(i+10))})
+			if _, err := tunnel.getConntrackMgr("g", line.line); err != nil {
 				t.Error(err)
 			}
 		})
@@ -202,7 +291,7 @@ func TestConcurrentVIPUpdates(t *testing.T) {
 		t.Fatal(ip, tunnel.ip, tunnel.vipList, err)
 	}
 	for _, group := range []string{"g", "late"} {
-		m, err := tunnel.getConntrackMgr(group, nodeLine{})
+		m, err := tunnel.getConntrackMgr(group, line.line)
 		if err != nil || m.wireIP.String() != ip.String() || m.localIP != tunnel.localIP {
 			t.Fatal(group, ip, err)
 		}

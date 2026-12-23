@@ -79,6 +79,54 @@ func TestStreamDomainSelection(t *testing.T) {
 	}
 }
 
+func TestStreamStaticMappingPerGrant(t *testing.T) {
+	const host = "api.example"
+	ip := netip.MustParseAddr
+	core := fakeStream{domains: refclient.DomainResources{host: {
+		{AppID: "a", Protocol: "tcp", PortMin: 443, PortMax: 443, AddrPretend: true,
+			Mapping: &refclient.DomainMapping{IPs: []netip.Addr{ip("10.0.0.1"), ip("10.0.0.2")}}},
+		{AppID: "b", Protocol: "tcp", PortMin: 8443, PortMax: 8443, AddrPretend: true,
+			Mapping: &refclient.DomainMapping{IPs: []netip.Addr{ip("10.0.0.3"), ip("10.0.0.4")}}},
+	}}}
+	var rule refclient.DomainResource
+	var dst *net.TCPAddr
+	core.dial = func(ctx context.Context, addr *net.TCPAddr) (net.Conn, error) {
+		rule, _ = ctx.Value(resolve.ContextKeyDomainResource).(refclient.DomainResource)
+		dst = addr
+		left, right := net.Pipe()
+		right.Close()
+		return left, nil
+	}
+	dial := newStreamDial(core)
+	for _, tc := range []struct {
+		port      int
+		app, want string
+		manual    bool
+	}{
+		{443, "a", "10.0.0.1", false},
+		{8443, "b", "10.0.0.3", false},
+		{443, "a", "10.0.0.9", true}, // A manual override must not advance the gateway rotation.
+		{443, "a", "10.0.0.2", false},
+		{443, "a", "10.0.0.1", false},
+		{8443, "b", "10.0.0.4", false},
+		{8443, "b", "10.0.0.3", false},
+	} {
+		conn, err := dial(t.Context(), host, tc.port, tc.manual, func() (netip.Addr, error) {
+			if !tc.manual {
+				t.Fatal("static grant fell back to shared host lookup")
+			}
+			return ip("10.0.0.9"), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if rule.AppID != tc.app || rule.AddrPretend || dst.IP.String() != tc.want || dst.Port != tc.port {
+			t.Fatalf("want app %s at %s:%d, got %s at %v, addrPretend=%t", tc.app, tc.want, tc.port, rule.AppID, dst, rule.AddrPretend)
+		}
+	}
+}
+
 func TestStreamPrefersShortTunnelAndRespectsExclusions(t *testing.T) {
 	short := refclient.DomainResource{AppID: "short", Protocol: "tcp", PortMin: 80, PortMax: 80, AddrPretend: true}
 	long := refclient.DomainResource{AppID: "long", Protocol: "tcp", PortMin: 80, PortMax: 80, EnableTCPPrefL3: true}

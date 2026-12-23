@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 
 	"inet.af/netaddr"
 )
@@ -43,6 +45,21 @@ type DomainResource struct {
 	NodeGroupID     string
 	EnableTCPPrefL3 bool
 	AddrPretend     bool
+	Mapping         *DomainMapping
+}
+
+// A static address list belongs to a particular grant, not the whole name.
+// Copies of the selected rule share the same SOCKS rotation counter.
+type DomainMapping struct {
+	IPs  []netip.Addr
+	next atomic.Uint64
+}
+
+func (m *DomainMapping) Next() netip.Addr {
+	if len(m.IPs) == 0 {
+		return netip.Addr{}
+	}
+	return m.IPs[(m.next.Add(1)-1)%uint64(len(m.IPs))]
 }
 
 type DomainResources map[string][]DomainResource

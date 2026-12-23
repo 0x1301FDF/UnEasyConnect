@@ -102,6 +102,7 @@ type Session struct {
 	macAddresses   []string
 	signKey        []byte
 	username       string
+	qrLogin        bool
 	totpSecret     string
 	totpProvider   func(context.Context) (string, error)
 	nonInteractive bool
@@ -444,7 +445,14 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	s.captchaType = opts.CaptchaType
 	s.nonInteractive = opts.NonInteractive
 	s.passwordChange = opts.PasswordChange
-	defer func() { s.passwordChange = nil }()
+	defer func() {
+		s.passwordChange = nil
+		if s.qrLogin {
+			s.qrLogin = false
+			s.username = ""
+			s.nextStep = authStep{}
+		}
+	}()
 	s.certificate = opts.Certificate
 	s.challengeHandler = opts.ChallengeHandler
 	if s.challengeHandler == nil {

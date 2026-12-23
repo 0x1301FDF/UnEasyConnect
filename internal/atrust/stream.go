@@ -45,14 +45,16 @@ func newStreamDial(core streamCore) easyconnect.StreamDialFunc {
 				l3.Do(func() { diagnostic.Printf(ctx, "atrust.stream channel=l3") })
 				return nil, easyconnect.ErrStreamUnhandled
 			}
-			if mapped {
+			if mapped || domain.Mapping != nil {
 				domain.AddrPretend = false
 			}
 			ctx = context.WithValue(ctx, resolve.ContextKeyResolveHost, host)
 		}
 		addr := &net.TCPAddr{IP: net.IPv4zero, Port: port}
 		// Only a node-resolved TCP domain can be dialed without an IPv4 address.
-		if domain.AppID == "" || !domain.AddrPretend {
+		if !mapped && domain.Mapping != nil {
+			addr.IP = domain.Mapping.Next().AsSlice()
+		} else if domain.AppID == "" || !domain.AddrPretend {
 			ip, err := lookup()
 			if err != nil {
 				dns.Do(func() { diagnostic.Printf(ctx, "atrust.stream result=resolve_failed") })

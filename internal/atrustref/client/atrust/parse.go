@@ -238,7 +238,7 @@ func (c *Client) parseResource(resource []byte) error {
 							log.DebugPrintf("Ignore unsupported domain pattern: %s", hostStr)
 							continue
 						}
-						c.domainResources[domain] = append(c.domainResources[domain], client.DomainResource{
+						c.addDomainResource(domain, address, client.DomainResource{
 							PortMin:         portMin,
 							PortMax:         portMax,
 							Protocol:        address.Protocol,
@@ -246,37 +246,7 @@ func (c *Client) parseResource(resource []byte) error {
 							NodeGroupID:     appItem.NodeGroupID,
 							EnableTCPPrefL3: appItem.EnableTCPPrefL3,
 							AddrPretend:     resourceAddrPretend(appItem.AddrPretend),
-						})
-
-						log.DebugPrintf("Add domain: %s, Port range: %d ~ %d, [%s]", hostStr, portMin, portMax, address.Protocol)
-					}
-
-					// Handle DNS rules
-					if address.IP != nil {
-						if !isDomain {
-							log.DebugPrintln("IP address found, but no domain name, skipping")
-							continue
-						}
-
-						for _, ipStr := range address.IP {
-							ip := net.ParseIP(ipStr)
-							if ip != nil {
-								if ip.To4() != nil {
-									ipSetBuilder.Add(netaddr.MustParseIP(ip.String()))
-									c.dnsResource[hostStr] = append(c.dnsResource[hostStr], ip)
-									c.ipResources = append(c.ipResources, client.IPResource{
-										IPMin: ip, IPMax: ip, PortMin: portMin, PortMax: portMax,
-										Protocol: address.Protocol, AppID: appItem.ID, NodeGroupID: appItem.NodeGroupID,
-										EnableTCPPrefL3: appItem.EnableTCPPrefL3,
-									})
-									log.DebugPrintf("Add DNS rule: %s -> %s", hostStr, ipStr)
-								} else {
-									log.DebugPrintf("IPv6 address found: %s, skipping", ip)
-								}
-							} else {
-								log.DebugPrintf("Invalid IP: %s", ipStr)
-							}
-						}
+						}, &ipSetBuilder)
 					}
 				}
 			}
@@ -343,6 +313,46 @@ func (c *Client) parseResource(resource []byte) error {
 	c.resourceIndex = ipresource.New(c.ipResources)
 
 	return nil
+}
+
+// Keep the combined host list for resource reporting and IP routes, but
+// never use it as a backend list across different applications or ports.
+func (c *Client) addDomainResource(domain string, address resourceAddress, rule client.DomainResource, set *netaddr.IPSetBuilder) {
+	// Gateways can split one service's addresses across multiple entries.
+	grants := c.domainResources[domain]
+	i := slices.IndexFunc(grants, func(prior client.DomainResource) bool {
+		prior.Mapping = nil
+		return prior == rule
+	})
+	if i < 0 {
+		i = len(grants)
+		grants = append(grants, rule)
+		c.domainResources[domain] = grants
+	}
+	for _, raw := range address.IP {
+		ip := net.ParseIP(raw)
+		if ip.To4() == nil {
+			continue
+		}
+		addr := netip.AddrFrom4([4]byte(ip.To4()))
+		set.Add(netaddr.IPFrom4(addr.As4()))
+		c.dnsResource[address.Host] = append(c.dnsResource[address.Host], ip)
+		c.ipResources = append(c.ipResources, client.IPResource{
+			IPMin: ip, IPMax: ip, PortMin: rule.PortMin, PortMax: rule.PortMax,
+			Protocol: rule.Protocol, AppID: rule.AppID, NodeGroupID: rule.NodeGroupID,
+			EnableTCPPrefL3: rule.EnableTCPPrefL3,
+		})
+		if strings.HasPrefix(domain, ".") || !addr.IsGlobalUnicast() {
+			continue
+		}
+		if grants[i].Mapping == nil {
+			grants[i].Mapping = &client.DomainMapping{}
+		}
+		m := grants[i].Mapping
+		if !slices.Contains(m.IPs, addr) {
+			m.IPs = append(m.IPs, addr)
+		}
+	}
 }
 
 func normalizePolicyDomain(domain string) string {

@@ -22,6 +22,11 @@ func (s *Session) completeCustomToken(step authStep) (authStep, error) {
 }
 
 func (s *Session) completeRadius(step authStep) (authStep, error) {
+	// A QR login may go through other steps before reaching this challenge.
+	// Only the standalone challenge sends a username with the RADIUS token.
+	if s.qrLogin && step.Service == "auth/challenge" && strings.TrimSpace(s.username) == "" {
+		return authStep{}, fmt.Errorf("网关返回的扫码账号缺失或不一致，无法继续 RADIUS 验证，请重新连接")
+	}
 	response, err := s.challengeHandler.HandleCodeChallenge(authchallenge.CodeChallenge{Kind: authchallenge.CodeRadius, Message: "请输入 RADIUS 口令"})
 	if err != nil {
 		return authStep{}, fmt.Errorf("complete RADIUS challenge: %w", err)

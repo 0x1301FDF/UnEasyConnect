@@ -21,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
 
+	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/internal/zctcpip"
 )
 
@@ -142,7 +143,7 @@ func (b *TUNConn) routePacket(packet zctcpip.IPv4Packet) error {
 		if alias.name == "" || (protocol == zctcpip.ICMP && packet.Payload()[0] != zctcpip.ICMPTypePingRequest) {
 			return nil
 		}
-		return b.l3.routeAlias(packet, alias, dest, b.injectTCP)
+		return b.l3.routeAlias(packet, alias, dest, b)
 	}
 	if protocol == zctcpip.TCP {
 		addr := net.TCPAddr{IP: packet.DestinationIP(), Port: port}
@@ -157,19 +158,24 @@ func (b *TUNConn) routePacket(packet zctcpip.IPv4Packet) error {
 	return err
 }
 
-func (c *L3Conn) routeAlias(packet zctcpip.IPv4Packet, alias tunTarget, dest netip.Addr, short func([]byte) error) error {
+func (c *L3Conn) routeAlias(packet zctcpip.IPv4Packet, alias tunTarget, dest netip.Addr, bridge *TUNConn) error {
 	proto := protoName(int(packet.Protocol()))
 	port := int(binary.BigEndian.Uint16(packet.Payload()[2:]))
-	client := c.l3Tunnel.client
-	rule, _ := client.domainResources.Select(alias.name, proto, port)
-	if rule.AppID == "" || client.Excluded(rule.AppID, alias.name, alias.real, proto, port) {
+	var rule client.DomainResource
+	if bridge != nil {
+		alias, rule = bridge.domains.service(alias, proto, port)
+	} else {
+		// SOCKS already resolved this individual service in ProxyTarget.
+		rule, _ = c.proxy.rules.Select(alias.name, proto, port)
+	}
+	if rule.AppID == "" || c.l3Tunnel.client.Excluded(rule.AppID, alias.name, alias.real, proto, port) {
 		return nil
 	}
 	if proto == "tcp" && !rule.EnableTCPPrefL3 {
-		if short == nil {
+		if bridge == nil {
 			return nil
 		}
-		return short(packet)
+		return bridge.injectTCP(packet)
 	}
 	if !alias.real.Is4() {
 		return nil

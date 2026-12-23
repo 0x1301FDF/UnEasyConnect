@@ -18,7 +18,7 @@ import (
 // two hostnames on a shared IPv4 address distinct after the socket is opened.
 type packetRouter interface {
 	PrepareProxy(local netip.Addr, dns []netip.Addr)
-	ProxyTarget(protocol, host string, port int, lookup func() (netip.Addr, error)) (netip.Addr, error)
+	ProxyTarget(protocol, host string, port int, mapped bool, lookup func() (netip.Addr, error)) (netip.Addr, error)
 }
 
 type Network struct {
@@ -142,15 +142,16 @@ func (n *Network) DialContext(ctx context.Context, network, address string) (net
 			}
 			return n.resolver.Lookup(ctx, host)
 		})
+		mapped := len(n.resolver.hosts[host]) > 0
 		if protocol == "tcp" && n.tunnel.StreamDial != nil {
-			conn, err := n.tunnel.StreamDial(ctx, host, int(number), len(n.resolver.hosts[host]) > 0, lookup)
+			conn, err := n.tunnel.StreamDial(ctx, host, int(number), mapped, lookup)
 			if !errors.Is(err, easyconnect.ErrStreamUnhandled) {
 				return conn, err
 			}
 		}
 		var ip netip.Addr
 		if n.router != nil {
-			ip, err = n.router.ProxyTarget(protocol, host, int(number), lookup)
+			ip, err = n.router.ProxyTarget(protocol, host, int(number), mapped, lookup)
 		} else {
 			ip, err = lookup()
 		}

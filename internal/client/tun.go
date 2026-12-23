@@ -162,14 +162,14 @@ func (r tunRuntime) domainRouteHandler(name string, p systemtun.Plan) func(netip
 	}
 }
 
-func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, hosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
+func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, manualHosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
 	resources, _ := c.Resources()
-	hosts, domains, e := prepareTUNHosts(p, t.IP, routedGatewayHosts(p, t.IP, resources.Hosts), hosts)
+	hosts, domains, e := prepareTUNHosts(p, t.IP, routedGatewayHosts(p, t.IP, resources.Hosts), manualHosts)
 	if e != nil {
 		return &stopReconnectError{e}
 	}
 	if ac, ok := c.(*atrust.Client); ok {
-		if err := ac.EnableTUN(ctx, t, p, hosts); err != nil {
+		if err := ac.EnableTUN(ctx, t, p, manualHosts); err != nil {
 			return &stopReconnectError{err}
 		}
 		defer t.Close()

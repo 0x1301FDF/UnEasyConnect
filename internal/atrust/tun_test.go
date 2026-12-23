@@ -3,11 +3,34 @@ package atrust
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 
 	refclient "uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/systemtun"
 )
+
+func TestTUNServiceNamesWithoutVPNDNS(t *testing.T) {
+	mapping := func(ip string) *refclient.DomainMapping {
+		return &refclient.DomainMapping{IPs: []netip.Addr{netip.MustParseAddr(ip)}}
+	}
+	a, b := mapping("10.0.0.1"), mapping("10.0.0.2")
+	rules := refclient.DomainResources{
+		"split.test":  {{Mapping: a}, {Mapping: b}},
+		"mixed.test":  {{}, {Mapping: a}},
+		"single.test": {{Mapping: b}},
+		"shared.test": {{Mapping: a}, {Mapping: mapping("10.0.0.1")}},
+		".wild.test":  {{}},
+	}
+	names, wildcard := tunDomainNames(rules, false)
+	if wildcard || !slices.Equal(names, []string{"mixed.test", "split.test"}) {
+		t.Fatal("unexpected local mappings", names)
+	}
+	names, wildcard = tunDomainNames(rules, true)
+	if !wildcard || len(names) != len(rules) {
+		t.Fatal("missing VPN DNS names", names)
+	}
+}
 
 func TestTUNDomainPool(t *testing.T) {
 	prefix := netip.MustParsePrefix

@@ -85,6 +85,7 @@ type l3TunnelConn struct {
 	conntrackMgr       *conntrackMgr
 	signKey            []byte
 	info               clientInfo
+	initialVIP         []net.IP
 	onVIP              func([]net.IP)
 	heartbeatInterval  time.Duration
 	heartbeatMissLimit int32
@@ -187,7 +188,7 @@ type frame struct {
 	payload []byte
 }
 
-func newL3TunnelConn(ctx context.Context, tlsConn *tls.Conn, line nodeLine, info clientInfo, signKeyHex string, conntrackMgr *conntrackMgr, onVIP func([]net.IP)) (*l3TunnelConn, error) {
+func newL3TunnelConn(ctx context.Context, tlsConn *tls.Conn, line nodeLine, info clientInfo, signKeyHex string, conntrackMgr *conntrackMgr) (*l3TunnelConn, error) {
 	signKey, err := hex.DecodeString(signKeyHex)
 	if err != nil {
 		_ = tlsConn.Close()
@@ -203,7 +204,6 @@ func newL3TunnelConn(ctx context.Context, tlsConn *tls.Conn, line nodeLine, info
 		conntrackMgr:       conntrackMgr,
 		signKey:            signKey,
 		info:               info,
-		onVIP:              onVIP,
 		heartbeatInterval:  defaultHeartbeatInterval,
 		heartbeatMissLimit: defaultHeartbeatMissLimit,
 		authWake:           make(chan struct{}, 1),
@@ -218,9 +218,6 @@ func newL3TunnelConn(ctx context.Context, tlsConn *tls.Conn, line nodeLine, info
 		return nil, err
 	}
 
-	go c.authLoop()
-	go c.readLoop()
-	go c.heartbeatLoop()
 	return c, nil
 }
 
@@ -1024,7 +1021,9 @@ func (c *l3TunnelConn) authTunnel() error {
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel vip data len=%d", len(vipData))
 	log.DebugDumpHex(vipData)
-	c.reportVIP(parseVirtualIPData(vipData))
+	// The route can change during authentication. Only finishConnect can
+	// accept this handshake and enable further notifications on the socket.
+	c.initialVIP = parseVirtualIPData(vipData)
 	return nil
 }
 

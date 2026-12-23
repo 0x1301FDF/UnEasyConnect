@@ -7,8 +7,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"uneasyconnect/internal/atrustref/client/authchallenge"
+	"uneasyconnect/internal/browserlogin"
 )
 
 func TestScanConfigurations(t *testing.T) {
@@ -98,6 +102,98 @@ func TestPortalStepFields(t *testing.T) {
 		if _, err := parsePortalStep(location+extra, "gw.example", false); err == nil {
 			t.Fatal("conflicting callback")
 		}
+	}
+}
+
+func TestDingTalkDirectCallback(t *testing.T) {
+	const path = "/passport/v1/auth/dingtalk"
+	var submissions atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case path:
+			q := r.URL.Query()
+			if q.Get("authCode") != "sample" || q.Get("supportNewAPI") != "1" || q.Get("state") != "s" {
+				t.Error("wrong DingTalk callback")
+			}
+			w.Header().Set("Location", "/portal/qrcode_middle.html?nextService=auth%2Ftoken&subtype=https&authId=a&taskId=t")
+			w.WriteHeader(http.StatusFound)
+		case "/passport/v1/public/authConfig":
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/token":
+			var body map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["authId"] != "a" || body["taskId"] != "t" || body["code"] != "example" {
+				t.Error("incorrect secondary authentication")
+			}
+			submissions.Add(1)
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			t.Error("unexpected gateway request", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	s := newTLSTestSession(srv)
+	defer s.Close()
+	info := AuthInfo{AuthType: "auth/dingtalk", LoginURL: browserlogin.DingTalkURL + "?client_id=app&scope=openid&response_type=code&state=s&redirect_uri=" + url.QueryEscape(srv.URL+path)}
+	info.prepareProvider(s.baseHost, providerConfigs{})
+	s.challengeHandler = authchallenge.HandlerFuncs{
+		ExternalLogin: func(ch authchallenge.ExternalLoginChallenge) (authchallenge.ExternalLoginResponse, error) {
+			return authchallenge.ExternalLoginResponse{CallbackURL: srv.URL + path + "?authCode=sample&state=s"}, nil
+		},
+		Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
+			if ch.Kind != authchallenge.CodeCustomToken {
+				t.Fatalf("unexpected challenge %s", ch.Kind)
+			}
+			return authchallenge.CodeResponse{Code: "example"}, nil
+		},
+	}
+	if err := (ProviderLogin{Kind: info.AuthType}).login(s, info); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.continueAuth(s.nextStep); err != nil || submissions.Load() != 1 {
+		t.Fatal("missing token submission", err)
+	}
+}
+
+func TestPortalStepSecondary(t *testing.T) {
+	for _, page := range []string{"shortcut", "qrcode_middle"} {
+		t.Run(page, func(t *testing.T) {
+			const ticket = `{"ticket":"example"}`
+			parse := func(data, fields string) (authStep, error) {
+				location := "https://gw.example/portal/" + page + ".html?data=" + url.QueryEscape(data) + "&nextService=auth%2Ftoken&" + fields
+				return parsePortalStep(location, "gw.example", page == "qrcode_middle")
+			}
+			for _, key := range []string{"subtype", "subType"} {
+				for _, kind := range []string{"totp", "https"} {
+					step, err := parse(ticket, key+"="+kind+"&authId=a&taskId=t&actionType=prevEffect")
+					if err != nil || step.Service != "auth/"+kind || step.AuthID != "a" || step.TaskID != "t" || step.ActionType != "prevEffect" {
+						t.Errorf("%s=%s gave service %q, IDs %q/%q, action %q, err %v", key, kind, step.Service, step.AuthID, step.TaskID, step.ActionType, err)
+					}
+				}
+			}
+			options := url.QueryEscape(`[{"authType":"auth/token","subType":"totp","authId":"a"},{"authType":"auth/sms","authId":"b"}]`)
+			step, err := parse(`{"params":{"taskId":"t"}}`, "authId=a&nextServiceList="+options)
+			if err != nil || step.Service != "auth/totp" || step.TaskID != "t" || len(step.Options) != 2 {
+				t.Fatal("lost secondary authentication options", err)
+			}
+			step, err = parse(`{"subtype":"totp"}`, "subtype=totp&subType=totp")
+			if err != nil || step.Service != "auth/totp" {
+				t.Fatal("identical subtype fields rejected", err)
+			}
+			for _, conflict := range []struct{ data, fields string }{
+				{ticket, "subtype=totp&subType=https"},
+				{ticket, "subtype=totp&subtype=totp"},
+				{`{"subType":"https"}`, "subtype=totp"},
+				{`{"authId":"a"}`, "authId=b"},
+				{`{"params":{"taskId":"t"}}`, "taskId=other"},
+				{ticket, "nextServiceList=invalid"},
+				{ticket, "nextServiceList=" + options + "&nextServiceList=" + options},
+				{`{"nextServiceList":[{"authId":"other"}]}`, "nextServiceList=" + options},
+			} {
+				if _, err := parse(conflict.data, conflict.fields); err == nil {
+					t.Errorf("accepted conflicting fields %s", conflict.fields)
+				}
+			}
+		})
 	}
 }
 

@@ -54,7 +54,7 @@ func (c *Client) proxyPool(local netip.Addr, dns []netip.Addr) netip.Prefix {
 
 // ProxyTarget checks the same application that will own the outbound packet.
 // A shared IP never acquires the rights of a hostname that resolves to it.
-func (c *L3Conn) ProxyTarget(protocol, host string, port int, lookup func() (netip.Addr, error)) (netip.Addr, error) {
+func (c *L3Conn) ProxyTarget(protocol, host string, port int, mapped bool, lookup func() (netip.Addr, error)) (netip.Addr, error) {
 	core := c.l3Tunnel.client
 	if _, err := netip.ParseAddr(host); err == nil {
 		host = ""
@@ -64,9 +64,15 @@ func (c *L3Conn) ProxyTarget(protocol, host string, port int, lookup func() (net
 		core.Excluded(rule.AppID, host, netip.Addr{}, protocol, port)) {
 		return netip.Addr{}, client.ErrResourceNotFound
 	}
-	ip, err := lookup()
-	if err != nil {
-		return netip.Addr{}, err
+	var ip netip.Addr
+	if !mapped && rule.Mapping != nil {
+		ip = rule.Mapping.Next()
+	} else {
+		var err error
+		ip, err = lookup()
+		if err != nil {
+			return netip.Addr{}, err
+		}
 	}
 	if !c.proxy.AllowIP(ip) {
 		return netip.Addr{}, client.ErrResourceNotFound

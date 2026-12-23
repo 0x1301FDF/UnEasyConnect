@@ -59,7 +59,8 @@ func New(kind, entry, domain string, timeout time.Duration) *Scan {
 	case "auth/dingtalk":
 		switch endpoint {
 		case DingTalkURL:
-			if !hasFields(q, "client_id", "corpId", "response_type", "scope") {
+			// A gateway-supplied OAuth URL can omit the organization hint.
+			if !hasFields(q, "client_id", "response_type", "scope") || q.Has("corpId") && !hasFields(q, "corpId") {
 				return s
 			}
 			s.Mode = "ding_new"

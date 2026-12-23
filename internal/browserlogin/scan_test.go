@@ -13,6 +13,33 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestDingTalkOptionalCorpID(t *testing.T) {
+	const redirect = "https://gw.example/passport/v1/auth/dingtalk"
+	entry := DingTalkURL + "?client_id=app&scope=openid&response_type=code&state=s&redirect_uri=" + url.QueryEscape(redirect)
+	for _, suffix := range []string{"", "&corpId=corp"} {
+		s := New("auth/dingtalk", entry+suffix, "office", 0)
+		frame, err := url.Parse(s.frame)
+		if err != nil || !s.Automatic() || s.Mode != "ding_new" || frame.Query().Get("iframe") != "true" ||
+			frame.Query().Has("corpId") != (suffix != "") || frame.Query().Get("scope") != "openid" {
+			t.Error("unexpected DingTalk frame", suffix)
+			continue
+		}
+		want := redirect + "?authCode=test&state=s"
+		if got, err := s.complete(t.Context(), want, nil); err != nil || got != want {
+			t.Error("lost DingTalk login result")
+		}
+	}
+	for _, invalid := range []string{
+		entry + "&corpId=a&corpId=b", entry + "&state=other", entry + "&redirect_uri=other",
+		strings.Replace(entry, "scope=openid", "scope=", 1),
+		strings.Replace(entry, "login.dingtalk.com", "other.example", 1),
+	} {
+		if New("auth/dingtalk", invalid, "", 0).Automatic() {
+			t.Error("unexpected automatic DingTalk login")
+		}
+	}
+}
+
 func TestTemporaryCodeExchange(t *testing.T) {
 	for _, tc := range []struct{ kind, entry, frame, key string }{
 		{"dingtalk", "https://oapi.dingtalk.com/connect/oauth2/sns_authorize?appid=id", "https://login.dingtalk.com/login/qrcode.htm", "loginTmpCode"},

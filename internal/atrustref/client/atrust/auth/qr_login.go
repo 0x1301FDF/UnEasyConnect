@@ -20,6 +20,8 @@ type QRLogin struct{ Domain string }
 func (QRLogin) AuthType() string      { return "auth/qrcode" }
 func (m QRLogin) LoginDomain() string { return m.Domain }
 func (m QRLogin) login(s *Session, _ AuthInfo) error {
+	s.qrLogin = true
+	s.username = ""
 	if s.nonInteractive || s.challengeHandler == nil {
 		return errors.New("扫码登录需要手动连接")
 	}
@@ -44,9 +46,10 @@ func (m QRLogin) login(s *Session, _ AuthInfo) error {
 	ctx, cancel := context.WithTimeoutCause(s.ctx, 2*time.Minute, errors.New("手机扫码登录已超时，请重新连接"))
 	defer cancel()
 	var once sync.Once
+	var confirmed string
 	var pollErr error
 	wait := func(onScanned func()) error {
-		once.Do(func() { pollErr = s.waitForQR(ctx, onScanned) })
+		once.Do(func() { confirmed, pollErr = s.waitForQR(ctx, onScanned) })
 		return pollErr
 	}
 	answer, err := s.challengeHandler.HandleCodeChallenge(authchallenge.CodeChallenge{Kind: "qrcode", Image: image, WaitForQR: wait})
@@ -63,11 +66,22 @@ func (m QRLogin) login(s *Session, _ AuthInfo) error {
 		return err
 	}
 	step, err := s.requestStep("auth/qrcode", nil, struct{}{})
+	if err != nil {
+		return err
+	}
+	// Only a standalone RADIUS challenge needs the QR identity. Never guess
+	// between conflicting names or append the selected domain ourselves.
+	if confirmed == "" {
+		confirmed = step.Username
+	} else if step.Username != "" && confirmed != step.Username {
+		confirmed = ""
+	}
+	s.username = confirmed
 	s.nextStep = step
-	return err
+	return nil
 }
 
-func (s *Session) waitForQR(ctx context.Context, onScanned func()) (err error) {
+func (s *Session) waitForQR(ctx context.Context, onScanned func()) (username string, err error) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var uuid string
@@ -78,23 +92,23 @@ func (s *Session) waitForQR(ctx context.Context, onScanned func()) (err error) {
 	for {
 		var r struct {
 			Code *int
-			Data struct{ Status, UUID string }
+			Data struct{ Status, UUID, Username string }
 		}
 		polls++
 		err = s.passportJSONContext(ctx, qrStatusPath, nil, nil, &r)
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return "", context.Cause(ctx)
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		if r.Code == nil || *r.Code != 0 || uuid != "" && uuid != r.Data.UUID {
-			return errors.New("登录二维码失效，请重新连接")
+			return "", errors.New("登录二维码失效，请重新连接")
 		}
 		uuid = r.Data.UUID
 		switch r.Data.Status {
 		case "confirmed":
-			return nil
+			return r.Data.Username, nil
 		case "init":
 		case "scanned":
 			if onScanned != nil {
@@ -102,11 +116,11 @@ func (s *Session) waitForQR(ctx context.Context, onScanned func()) (err error) {
 				onScanned = nil
 			}
 		default:
-			return errors.New("扫码已取消或失效，请重新连接")
+			return "", errors.New("扫码已取消或失效，请重新连接")
 		}
 		select {
 		case <-ctx.Done():
-			return context.Cause(ctx)
+			return "", context.Cause(ctx)
 		case <-ticker.C:
 		}
 	}
