@@ -44,16 +44,17 @@ type Config struct {
 	Proxy          string                      `json:"proxy" yaml:"proxy"`
 	Username       string                      `json:"username" yaml:"username"`
 	Password       string                      `json:"password" yaml:"password"`
-	Insecure       bool                        `json:"insecure" yaml:"insecure"`
-	CA             string                      `json:"ca" yaml:"ca"`
-	Listen         string                      `json:"listen" yaml:"listen"`
-	Routes         string                      `json:"routes" yaml:"routes"`
-	DNS            string                      `json:"dns" yaml:"dns"`
-	DNSDomains     string                      `json:"dns_domains" yaml:"dns_domains"`
-	Exclude        string                      `json:"exclude" yaml:"exclude"`
-	Target         string                      `json:"target" yaml:"target"`
-	TargetInsecure bool                        `json:"target_insecure" yaml:"target_insecure"`
-	Timeout        string                      `json:"timeout" yaml:"timeout"`
+	fingerprints   easyconnect.Fingerprints
+	Insecure       bool   `json:"insecure" yaml:"insecure"`
+	CA             string `json:"ca" yaml:"ca"`
+	Listen         string `json:"listen" yaml:"listen"`
+	Routes         string `json:"routes" yaml:"routes"`
+	DNS            string `json:"dns" yaml:"dns"`
+	DNSDomains     string `json:"dns_domains" yaml:"dns_domains"`
+	Exclude        string `json:"exclude" yaml:"exclude"`
+	Target         string `json:"target" yaml:"target"`
+	TargetInsecure bool   `json:"target_insecure" yaml:"target_insecure"`
+	Timeout        string `json:"timeout" yaml:"timeout"`
 }
 
 // Profile is the only accepted external schema. Config is the normalized
@@ -64,6 +65,7 @@ type Profile struct {
 		Server      string              `yaml:"server"`
 		Username    string              `yaml:"username"`
 		Password    string              `yaml:"password"`
+		TOTPSecret  string              `yaml:"totp_secret,omitempty"`
 		Topsec      *TopsecOptions      `yaml:"topsec,omitempty"`
 		ATrust      *ATrustOptions      `yaml:"atrust,omitempty"`
 		EasyConnect *EasyConnectOptions `yaml:"easyconnect,omitempty"`
@@ -76,8 +78,9 @@ type Profile struct {
 		UseProxy  bool       `yaml:"use_proxy"`
 		ProxyURL  string     `yaml:"proxy_url"`
 		TLS       struct {
-			Verify *bool  `yaml:"verify,omitempty"`
-			CA     string `yaml:"ca"`
+			Fingerprint string `yaml:"fingerprint,omitempty"`
+			Verify      *bool  `yaml:"verify,omitempty"`
+			CA          string `yaml:"ca"`
 		} `yaml:"tls"`
 	} `yaml:"connection"`
 	Network struct {
@@ -141,6 +144,10 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	if c.Protocol != "easyconnect" && c.Protocol != "atrust" && c.Protocol != "topsec" {
 		return c, errors.New("vpn.protocol must be easyconnect, atrust or topsec")
 	}
+	c.TOTPSecret = strings.TrimSpace(raw.VPN.TOTPSecret)
+	if c.Protocol == "topsec" && c.TOTPSecret != "" {
+		return c, errors.New("vpn.totp_secret requires easyconnect or atrust")
+	}
 	if raw.VPN.Topsec != nil {
 		if c.Protocol != "topsec" {
 			return c, errors.New("vpn.topsec requires protocol topsec")
@@ -157,7 +164,12 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		if c.Protocol != "easyconnect" {
 			return c, errors.New("vpn.easyconnect requires protocol easyconnect")
 		}
-		c.TOTPSecret = raw.VPN.EasyConnect.TOTPSecret
+		if legacy := strings.TrimSpace(raw.VPN.EasyConnect.TOTPSecret); legacy != "" {
+			if c.TOTPSecret != "" && c.TOTPSecret != legacy {
+				return c, errors.New("conflicting vpn.totp_secret and vpn.easyconnect.totp_secret")
+			}
+			c.TOTPSecret = legacy
+		}
 		c.ClientCert = raw.VPN.EasyConnect.Certificate.Cert
 		c.ClientKey = raw.VPN.EasyConnect.Certificate.Key
 		if raw.VPN.EasyConnect.HID != nil {
@@ -226,6 +238,14 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	}
 	c.Insecure = raw.Connection.TLS.Verify != nil && !*raw.Connection.TLS.Verify
 	c.CA = raw.Connection.TLS.CA
+	pins, pinErr := easyconnect.ParseFingerprints(raw.Connection.TLS.Fingerprint)
+	if pinErr != nil {
+		return c, pinErr
+	}
+	if len(pins) > 0 && c.Insecure {
+		return c, errors.New("配置网关证书指纹时请关闭“忽略网关证书错误”（connection.tls.verify 必须为 true）")
+	}
+	c.fingerprints = pins
 	switch raw.Network.Mode {
 	case "tun":
 		c.Mode = "connect"
@@ -425,7 +445,7 @@ type EasyConnectHIDOptions struct {
 }
 
 type EasyConnectOptions struct {
-	TOTPSecret  string `yaml:"totp_secret"`
+	TOTPSecret  string `yaml:"totp_secret,omitempty"` // Legacy EasyConnect profiles.
 	Certificate struct {
 		Cert string `yaml:"cert"`
 		Key  string `yaml:"key"`

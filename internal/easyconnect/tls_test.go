@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -209,5 +210,31 @@ func TestTunnelTLSIntermediateCacheConcurrentRefresh(t *testing.T) {
 	defer wg.Wait()
 	for i := 0; i < 20; i++ {
 		checkTunnelHandshake(t, c, "")
+	}
+}
+
+func TestTunnelTLSFingerprints(t *testing.T) {
+	p := newTLSTestPKI(t)
+	leaf := p.leaf(t, "wrong.example", true, false)
+	gateway := newTLSChainGateway(t, p, leaf, false)
+	for _, tc := range []struct {
+		der  []byte
+		want string
+	}{{leaf.Certificate[0], ""}, {p.intermediate.Raw, "指纹不匹配"}} {
+		raw := fmt.Sprintf("%x", sha256.Sum256(tc.der))
+		var pairs []string
+		for i := 0; i < len(raw); i += 2 {
+			pairs = append(pairs, raw[i:i+2])
+		}
+		pins, err := ParseFingerprints("SHA256:" + strings.Join(pairs, ":"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := New(Options{Server: "https://vpn.example", Dialer: gateway.dialer, Timeout: 3 * time.Second, Fingerprints: pins})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkTunnelHandshake(t, c, tc.want)
+		c.Close()
 	}
 }

@@ -3,8 +3,8 @@ vpn:
   server: "https://vpn.example.com:10443"  # HTTPS 网关地址
   username: ""
   password: ""
+  totp_secret: ""  # 可选，Base32 密钥
   easyconnect:
-    totp_secret: ""  # 可选，Base32 密钥
     client_certificate:  # 可选；cert 和 key 须同时填写
       cert: ""  # 证书认证时填写，PEM 路径
       key: ""  # 证书认证时填写，私钥路径
@@ -23,6 +23,7 @@ connection:
   proxy_url: ""  # use_proxy 为 true 时填写，否则留空或省略。例：socks5h://127.0.0.1:1080
   tls:  # 可选
     verify: true  # 可选，默认 true
+    fingerprint: ""  # 可选，网关证书 SHA-256，多个用英文逗号分隔。填写后仅验证指纹
     ca: ""  # 可选，私有 CA PEM 路径
 
 network:

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 
 	ref "uneasyconnect/internal/atrustref/client/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
@@ -50,7 +51,7 @@ func New(o easyconnect.Options, domain string) (*Client, error) {
 	if u.Port() != "" {
 		port, _ = strconv.Atoi(u.Port())
 	}
-	return &Client{opts: o, domain: domain, host: u.Hostname(), port: port, d: &transport{Dialer: o.Dialer, config: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: o.RootCAs, InsecureSkipVerify: o.Insecure}}}, nil
+	return &Client{opts: o, domain: domain, host: u.Hostname(), port: port, d: &transport{Dialer: o.Dialer, config: o.GatewayTLSConfig()}}, nil
 }
 func (c *Client) newSession(ctx context.Context) *auth.Session {
 	s := auth.NewSessionContext(ctx, net.JoinHostPort(c.host, strconv.Itoa(c.port)), nil, c.d.DialContext)
@@ -66,6 +67,23 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 	return authchallenge.HandlerFuncs{
 		ClickCaptcha: func(ch authchallenge.ClickCaptchaChallenge) (authchallenge.ClickCaptchaResponse, error) {
 			return c.clickCaptcha(ctx, ch.Image)
+		},
+		Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
+			if ch.Kind != authchallenge.CodeTOTP || c.opts.ChallengeHandler == nil || c.opts.NonInteractive {
+				return authchallenge.UnsupportedHandler{}.HandleCodeChallenge(ch)
+			}
+			if err := ctx.Err(); err != nil {
+				return authchallenge.CodeResponse{}, err
+			}
+			code, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "totp"})
+			if err != nil {
+				return authchallenge.CodeResponse{}, err
+			}
+			code = strings.TrimSpace(code)
+			if code == "" {
+				return authchallenge.CodeResponse{}, errors.New("empty TOTP code")
+			}
+			return authchallenge.CodeResponse{Code: code}, nil
 		},
 	}
 }
@@ -100,6 +118,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	result, err := c.session.Login(auth.PasswordLogin{Username: user, Password: password, Domain: domain}, auth.LoginOptions{
 		DeviceID:         c.device,
 		MACAddresses:     []string{"02:" + hex.EncodeToString(b[:1]) + ":" + hex.EncodeToString(b[1:2]) + ":" + hex.EncodeToString(b[2:3]) + ":" + hex.EncodeToString(b[3:4]) + ":" + hex.EncodeToString(b[4:5])},
+		TOTPSecret:       c.opts.TOTPSecret,
 		ChallengeHandler: c.challenges(ctx),
 	})
 	if err != nil {

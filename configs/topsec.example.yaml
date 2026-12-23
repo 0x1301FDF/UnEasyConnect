@@ -15,6 +15,7 @@ connection:  # 可选
   proxy_url: ""  # use_proxy 为 true 时填写，否则留空或省略。例：socks5h://127.0.0.1:1080
   tls:  # 可选
     verify: true  # 可选，默认 true
+    fingerprint: ""  # 可选，网关证书 SHA-256，多个用英文逗号分隔。填写后仅验证指纹
     ca: ""  # 可选，私有 CA PEM 路径
 
 network:

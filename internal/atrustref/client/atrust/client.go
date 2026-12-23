@@ -355,7 +355,10 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 
 	log.DebugPrintf("SID: %s, DeviceID: %s, ConnectionID: %s, SignKey: %s", c.SID, c.DeviceID, c.ConnectionID, c.SignKey)
 
-	c.BestNodes = getBestNodes(setupCtx, c.NodeGroups, c.underlayDialer.DialContext, c.tlsKeyLogWriter)
+	c.BestNodes, err = c.getBestNodes(setupCtx)
+	if err != nil {
+		return nil, err
+	}
 	if err := setupCtx.Err(); err != nil {
 		return nil, err
 	}

@@ -38,6 +38,9 @@ network:
 | `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
 | `vpn.username` | 连接时必填 | VPN 登录账号。 |
 | `vpn.password` | 连接时必填 | VPN 登录密码。命令行版改密后请手动更新此字段。桌面版会在改密成功后更新对应的本地配置。 |
+| `vpn.totp_secret` | 可选 | EasyConnect 和 aTrust 共用。填写 Base32 密钥可自动生成动态口令。留空时，网关要求 TOTP 验证后，桌面版会弹窗，命令行版会在交互式终端提示输入。 |
+
+EasyConnect 仍可读取旧字段 `vpn.easyconnect.totp_secret`。新旧字段都填写时，密钥必须一致。桌面版保存配置时会统一使用新字段。
 
 以下三个协议配置段均可省略。只保留与 `vpn.protocol` 匹配的段，切换协议时请删除原协议的配置段。
 
@@ -45,7 +48,6 @@ network:
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `vpn.easyconnect.totp_secret` | 空 | 用于自动生成动态口令的 Base32 密钥。不要填入当前的六位验证码。 |
 | `vpn.easyconnect.client_certificate.cert` | 空 | 客户端证书的 PEM 文件路径。 |
 | `vpn.easyconnect.client_certificate.key` | 空 | 与客户端证书匹配的 PEM 私钥文件路径。 |
 | `vpn.easyconnect.hid.id` | 自动采集 | 可选，手动指定 1–5 段拼接的 32 位十六进制硬件特征码（32/64/96/128/160 位）。 |
@@ -127,9 +129,14 @@ connection:
 
 ### 网关证书
 
+EasyConnect、aTrust 和 TopSAP 默认检查证书链、有效期和域名。如果无法验证证书，桌面版会显示网关地址、证书有效期和 SHA-256 指纹。先通过可信渠道与管理员核对，再点击「加入白名单并重试」。交互式命令行输入 `y` 确认，直接回车取消。确认后自动保存到当前配置。非交互运行、后台重连和 `debug check` 不会弹出确认或修改白名单。
+
+白名单非空时，客户端只核对服务器证书的 SHA-256 指纹，不再检查 CA、有效期和域名。登录和隧道使用不同证书时，需要分别确认。TopSAP 国密连接要求签名和加密证书均在白名单内。证书变更后，连接会被阻止，确认新指纹后才会追加并重试。请在「VPN 网关 → 高级设置」或配置文件中移除不再使用的指纹。清空指纹即可恢复常规校验。如果已开启「忽略网关证书错误」，请先关闭该选项。
+
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `connection.tls.verify` | `true` | 验证网关证书。设为 `false` 会跳过证书验证，存在连接到冒充网关的风险。 |
+| `connection.tls.fingerprint` | 空 | 服务器证书 DER 内容的 SHA-256，64 位十六进制，可用冒号分隔字节，可带 `SHA256:` 前缀。多个指纹用英文逗号分隔，整项加引号。要求 `verify` 为 `true` 或省略。 |
 | `connection.tls.ca` | 空 | 私有 CA 的 PEM 文件路径。相对路径以 YAML 文件所在目录为准。 |
 
 ```yaml

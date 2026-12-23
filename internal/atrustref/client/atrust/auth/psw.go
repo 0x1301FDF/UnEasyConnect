@@ -97,8 +97,8 @@ func (s *Session) pswImpl(username, password, loginDomain, graphCheckCode string
 		Data    struct {
 			Ticket               string `json:"ticket"`
 			GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
-			NextService          string `json:"nextService"`
-			AntiReplayRand       string `json:"antiReplayRand"`
+			authStepData
+			AntiReplayRand string `json:"antiReplayRand"`
 		} `json:"data"`
 	}
 	err = json.Unmarshal(body, &re)
@@ -119,6 +119,9 @@ func (s *Session) pswImpl(username, password, loginDomain, graphCheckCode string
 	s.ticket = re.Data.Ticket
 
 	s.nextService = re.Data.NextService
+	if step := authStepFromData(re.Data.authStepData); step.Service == "auth/totp" {
+		s.nextService = step.Service
+	}
 	// The server issues a fresh antiReplayRand; the challenge token must use it (stale -> 75500000).
 	if re.Data.AntiReplayRand != "" {
 		s.antiReplayRand = re.Data.AntiReplayRand

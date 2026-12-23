@@ -72,7 +72,7 @@ function gatewaySettings() {
     ["密码", "••••••••"],
   ];
   if (easy) fields.push(["TOTP 密钥", "可选"], ["客户端证书", "client.pem"], ["证书私钥", "client.key"]);
-  else if (state.protocol === "aTrust") fields.push(["认证域", "loginDomain"]);
+  else if (state.protocol === "aTrust") fields.push(["TOTP 密钥", "可选"], ["认证域", "loginDomain"]);
   else fields.push(["设备 ID", "留空自动生成"]);
   if (state.verify === "开启") fields.push(["CA 证书路径", "ca.pem"]);
   return (

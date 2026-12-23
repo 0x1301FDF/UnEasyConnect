@@ -91,6 +91,7 @@ func testDesktopHID(t *testing.T, autoEnroll bool) {
 	w.Type("id:配置名称", "demo")
 	w.Press("确定")
 	w.Type("id:网关地址", gateway.URL)
+	w.Press("高级设置")
 	w.Press("id:忽略网关证书错误")
 	w.Type("id:用户名", "demo")
 	w.Type("id:密码", "secret")

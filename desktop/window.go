@@ -48,6 +48,9 @@ func (c *controller) choices(title string, current *string, options ...string) c
 	return choiceRow(title, func() string { return *current }, func(value string) {
 		*current = value
 		if current == &c.file.VPN.Protocol {
+			if value == "topsec" {
+				c.file.VPN.TOTPSecret = ""
+			}
 			c.file.VPN.ATrust = nil
 			c.file.VPN.EasyConnect = nil
 			c.file.VPN.Topsec = nil
@@ -64,34 +67,53 @@ func (c *controller) gateway() ui.FormSection {
 		c.field("网关地址", &v.Server, "https://vpn.example.com", false),
 		c.field("用户名", &v.Username, "VPN 账号", false),
 		c.field("密码", &v.Password, "输入密码", true))
-	var extra core.Node
+	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
+		form.Children = append(form.Children, c.field("TOTP 密钥", &v.TOTPSecret, "可选，Base32 密钥", true))
+	}
 	switch v.Protocol {
 	case "easyconnect":
 		if v.EasyConnect == nil {
 			v.EasyConnect = &client.EasyConnectOptions{}
 		}
-		extra = c.field("TOTP 密钥", &v.EasyConnect.TOTPSecret, "可选", true)
 	case "atrust":
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
 		}
-		extra = c.field("认证域", &v.ATrust.AuthDomain, "可选", false)
+		form.Children = append(form.Children, c.field("认证域", &v.ATrust.AuthDomain, "可选", false))
 	case "topsec":
 		if v.Topsec == nil {
 			v.Topsec = &client.TopsecOptions{}
 		}
-		extra = c.field("设备 ID", &v.Topsec.DeviceID, "留空自动生成", false)
+		form.Children = append(form.Children, c.field("设备 ID", &v.Topsec.DeviceID, "留空自动生成", false))
 	}
+	form.Children = append(form.Children, ui.Collapsible{
+		Text: "高级设置", Open: c.advanced.Get, OnOpenChange: c.advanced.Set, Content: c.gatewayAdvanced(),
+	})
+	return form
+}
+
+func (c *controller) gatewayAdvanced() ui.FormSection {
+	v := &c.file.VPN
+	form := section()
 	tls := &c.file.Connection.TLS
 	ignoreErrors := func() bool {
 		c.refresh.Get()
 		return tls.Verify != nil && !*tls.Verify
 	}
+	pin := c.field("网关证书指纹", &tls.Fingerprint, "SHA-256，多个指纹用英文逗号分隔", false)
+	pin.Input.Disabled = func() bool { return c.locked() || ignoreErrors() }
+	pin.Input.OnChange = func(s string) {
+		tls.Fingerprint = s
+		c.changed()
+		c.pinChanged.Set(c.pinChanged.GetUntracked() + 1)
+	}
+	pinned := func() bool { c.pinChanged.Get(); return tls.Fingerprint != "" }
 	ca := c.field("CA 证书路径", &tls.CA, "可选，PEM 文件", false)
-	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() }
-	form.Children = append(form.Children, extra, ca,
+	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() || pinned() }
+	form.Children = append(form.Children, pin,
+		text("填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。", "text-sm text-text-muted"), ca,
 		ui.FormRow{Title: "忽略网关证书错误", Detail: "开启后无法验证网关身份，建议优先配置 CA 证书。", Control: ui.Switch{
-			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: c.locked,
+			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: func() bool { return c.locked() || pinned() },
 			Checked: ignoreErrors,
 			OnChange: func(ignore bool) {
 				verify := !ignore

@@ -43,6 +43,9 @@ func retrySession(err error) bool {
 		return false
 	}
 	// Certificate failures must not turn into repeated authentication attempts.
+	if _, ok := gatewayCertificates(err); ok {
+		return false
+	}
 	var unknown x509.UnknownAuthorityError
 	var invalid x509.CertificateInvalidError
 	var hostname x509.HostnameError

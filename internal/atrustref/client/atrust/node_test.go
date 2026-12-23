@@ -1,11 +1,17 @@
 package atrust
 
 import (
+	"crypto/sha256"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
 
 	"uneasyconnect/internal/atrustref/internal/ping"
+	"uneasyconnect/internal/easyconnect"
 )
 
 func TestParseResourceSeparatesWANAndLANNodes(t *testing.T) {
@@ -129,5 +135,33 @@ func TestSelectBestNodesOmitsGroupWhenNoNodeReachable(t *testing.T) {
 
 	if _, ok := got["group"]; ok {
 		t.Fatalf("selected unreachable node %q", got["group"])
+	}
+}
+
+type pinTestDialer struct{ net.Dialer }
+
+func (*pinTestDialer) ExcludeIP(net.IP) {}
+
+func TestNodeProbeChecksPins(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	expected := sha256.Sum256(server.Certificate().Raw)
+	for _, hash := range [][32]byte{expected, {}} {
+		opts := easyconnect.Options{Fingerprints: easyconnect.Fingerprints{hash: {}}}
+		c := NewClient(ClientOptions{TLSConfig: opts.GatewayTLSConfig(), UnderlayDialer: &pinTestDialer{}})
+		c.NodeGroups = map[string]NodeGroup{"group": {WAN: []string{addr}}}
+		best, err := c.getBestNodes(t.Context())
+		c.Close()
+		if hash == expected {
+			if err != nil || best["group"] != addr {
+				t.Fatal(best, err)
+			}
+		} else {
+			var mismatch *easyconnect.FingerprintMismatch
+			if !errors.As(err, &mismatch) || len(best) != 0 {
+				t.Fatal(best, err)
+			}
+		}
 	}
 }

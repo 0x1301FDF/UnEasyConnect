@@ -34,7 +34,7 @@ func (c *Client) dialData(ctx context.Context) (net.Conn, error) {
 		}
 		return conn, nil
 	case "1":
-		cfg, err := TLCPConfig(c.caPEM, c.opts.Insecure)
+		cfg, err := c.gatewayTLCPConfig(c.caPEM)
 		if err != nil {
 			return nil, err
 		}

@@ -24,19 +24,28 @@ func OpenProfile(path string) (ProfileFile, error) {
 		return file, err
 	}
 	// Templates with blank credentials are editable.
-	if _, err = parseCommandConfig(data, path, "probe", "", false); err != nil {
+	cfg, err := parseCommandConfig(data, path, "probe", "", false)
+	if err != nil {
 		return file, err
 	}
 	if err = yaml.Unmarshal(data, &file.Profile); err != nil {
 		return file, err
 	}
+	file.normalize(cfg)
+	file.Path = path
+	file.revision = sha256.Sum256(data)
+	return file, nil
+}
+
+func (file *ProfileFile) normalize(cfg Config) {
+	file.VPN.TOTPSecret = cfg.TOTPSecret
+	if ec := file.VPN.EasyConnect; ec != nil {
+		ec.TOTPSecret = ""
+	}
 	// A validated profile with an empty HID block uses automatic detection.
 	if ec := file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
 		ec.HID = nil
 	}
-	file.Path = path
-	file.revision = sha256.Sum256(data)
-	return file, nil
 }
 
 func (f *ProfileFile) Save(path string) error {
@@ -53,6 +62,10 @@ func (f *ProfileFile) Save(path string) error {
 	if _, err = parseCommandConfig(data, path, "", "", false); err != nil {
 		return err
 	}
+	return f.writeProfile(path, data)
+}
+
+func (f *ProfileFile) writeProfile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".uneasyconnect-*")
 	if err != nil {
 		return err

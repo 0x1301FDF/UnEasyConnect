@@ -30,8 +30,9 @@ type TunnelInfo struct {
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
 	// PasswordUI handles interactive changes for desktop sessions. Set before use.
-	PasswordUI  PasswordUI
-	ChallengeUI ChallengeUI
+	PasswordUI    PasswordUI
+	ChallengeUI   ChallengeUI
+	CertificateUI CertificateUI
 	// AcquireTUN lets desktop sessions request temporary network privileges.
 	AcquireTUN func(context.Context) (systemtun.Backend, func(), error)
 	// OnProfile reports the gateway configured for this connection.

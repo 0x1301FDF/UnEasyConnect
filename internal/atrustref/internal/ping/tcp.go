@@ -15,12 +15,15 @@ import (
 
 // TCPing ...
 type TCPing struct {
-	target *Target
-	done   chan struct{}
-	stop   chan struct{}
-	result *Result
-	dial   client.DialContextFunc
-	keyLog io.Writer
+	VerifyConnection func(tls.ConnectionState) error
+	// VerificationError is read only after the probe has finished.
+	VerificationError error
+	target            *Target
+	done              chan struct{}
+	stop              chan struct{}
+	result            *Result
+	dial              client.DialContextFunc
+	keyLog            io.Writer
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -163,11 +166,21 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	defer conn.Close()
 	remoteAddr := conn.RemoteAddr()
 
-	tlsConn := tls.Client(conn, &tls.Config{
+	cfg := &tls.Config{
 		ServerName:         tcping.target.Host,
 		InsecureSkipVerify: true,
 		KeyLogWriter:       tcping.keyLog,
-	})
+	}
+	if tcping.VerifyConnection != nil {
+		cfg.VerifyConnection = func(state tls.ConnectionState) error {
+			err := tcping.VerifyConnection(state)
+			if err != nil {
+				tcping.VerificationError = err
+			}
+			return err
+		}
+	}
+	tlsConn := tls.Client(conn, cfg)
 	stopClose := context.AfterFunc(ctx, func() {
 		_ = tlsConn.Close()
 	})

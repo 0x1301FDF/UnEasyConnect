@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+	"uneasyconnect/internal/client"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -52,5 +55,30 @@ func TestChallengeWindow(t *testing.T) {
 			}
 			app.Post(func() { delete(c.sessions, "demo") })
 		})
+	}
+}
+
+func TestATrustTOTPSettings(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses in-process editor")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.yaml")
+	data := `vpn: {protocol: atrust, server: 'https://vpn.example.com', username: demo, password: secret}
+network: {mode: socks, socks_listen: '127.0.0.1:0'}
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	w := app.Surface("title:UnEasyConnect")
+	w.Press("配置")
+	w.Type("id:TOTP 密钥", "JBSWY3DPEHPK3PXP")
+	w.Type("id:认证域", "test")
+	w.Press("保存配置")
+	w.Find("text:配置已保存")
+	f, err := client.OpenProfile(path)
+	if err != nil || f.VPN.TOTPSecret != "JBSWY3DPEHPK3PXP" || f.VPN.ATrust == nil || f.VPN.ATrust.AuthDomain != "test" {
+		t.Fatal("aTrust settings not saved", err)
 	}
 }

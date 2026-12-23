@@ -51,6 +51,7 @@ type Options struct {
 	Timeout          time.Duration
 	Insecure         bool
 	RootCAs          *x509.CertPool
+	Fingerprints     Fingerprints
 }
 type Client struct {
 	nonInteractive  bool
@@ -67,6 +68,7 @@ type Client struct {
 	dialer          Dialer
 	http            *http.Client
 	tls             *tls.Config
+	fingerprints    Fingerprints
 	session         string
 	enrolledAt      time.Time
 	timeout         time.Duration
@@ -90,14 +92,15 @@ func New(o Options) (*Client, error) {
 	if o.Dialer == nil || o.Timeout <= 0 {
 		return nil, errors.New("proxy dialer and positive timeout required")
 	}
-	cfg := &tls.Config{ServerName: u.Hostname(), RootCAs: o.RootCAs, InsecureSkipVerify: o.Insecure, MinVersion: tls.VersionTLS12}
+	cfg := o.GatewayTLSConfig()
+	cfg.ServerName = u.Hostname()
 	tr := &http.Transport{DialContext: o.Dialer.DialContext, TLSClientConfig: cfg, TLSHandshakeTimeout: o.Timeout, ResponseHeaderTimeout: o.Timeout}
 	var hidCopy *DeviceIdentity
 	if o.HID != nil {
 		cp := *o.HID
 		hidCopy = &cp
 	}
-	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, certificate: o.Certificate, hid: hidCopy, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
+	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, certificate: o.Certificate, hid: hidCopy, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, fingerprints: o.Fingerprints, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
 }
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()

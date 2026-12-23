@@ -67,6 +67,8 @@ type controller struct {
 	paths                           []string
 	dialog                          *core.Signal[string]
 	dirty                           bool
+	advanced                        *core.Signal[bool]
+	pinChanged                      *core.Signal[int]
 	refresh                         *core.Signal[int]
 	overview                        *core.Signal[bool]
 	status, notice, logs, tab       *core.Signal[string]
@@ -93,6 +95,8 @@ func start(app *core.Scope, dir string) *controller {
 		sessions:     make(map[string]*connection),
 		history:      make(map[string]string),
 		changes:      core.NewSignal(app, 0),
+		advanced:     core.NewSignal(app, false),
+		pinChanged:   core.NewSignal(app, 0),
 		refresh:      core.NewSignal(app, 0),
 		overview:     core.NewSignal(app, true),
 		status:       core.NewSignal(app, "未连接"),
@@ -127,6 +131,7 @@ func start(app *core.Scope, dir string) *controller {
 	}
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
+	c.manager.CertificateUI = c
 	c.initProfiles(dir)
 	desktop.OnReopen(app, c.showOverview)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {

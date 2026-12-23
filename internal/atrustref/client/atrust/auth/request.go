@@ -342,10 +342,10 @@ func authStepFromData(data authStepData) authStep {
 
 	if selected != nil {
 		step.AuthID = selected.AuthID
-		switch step.Service {
-		case "":
+		if step.Service == "" {
 			step.Service = selected.AuthType
-		case "auth/token":
+		}
+		if step.Service == "auth/token" {
 			switch selected.AuthType {
 			case "auth/totp", "auth/radius", "auth/challenge":
 				step.Service = selected.AuthType

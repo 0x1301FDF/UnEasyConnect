@@ -80,7 +80,7 @@ func (c *Client) token(ctx context.Context) ([48]byte, error) {
 	if err != nil {
 		return token, err
 	}
-	conn := utls.UClient(raw, &utls.Config{ServerName: c.tls.ServerName, RootCAs: c.tls.RootCAs, InsecureSkipVerify: c.tls.InsecureSkipVerify}, utls.HelloGolang)
+	conn := utls.UClient(raw, c.tokenTLSConfig(), utls.HelloGolang)
 	defer conn.Close()
 	defer arm(ctx, conn)()
 	if err = conn.HandshakeContext(ctx); err != nil {

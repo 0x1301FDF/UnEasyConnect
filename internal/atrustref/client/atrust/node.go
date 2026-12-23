@@ -2,12 +2,11 @@ package atrust
 
 import (
 	"context"
-	"io"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/internal/ping"
 	"uneasyconnect/internal/atrustref/log"
 )
@@ -21,10 +20,18 @@ type NodeGroup struct {
 
 type nodeGroupsProbeFunc func(map[string][]string) map[string]string
 
-func getBestNodes(ctx context.Context, nodeGroups map[string]NodeGroup, dialContext client.DialContextFunc, keyLogWriter io.Writer) map[string]string {
-	return selectBestNodes(nodeGroups, func(nodeGroups map[string][]string) map[string]string {
-		return getBestReachableNodes(ctx, nodeGroups, dialContext, keyLogWriter)
+func (c *Client) getBestNodes(ctx context.Context) (map[string]string, error) {
+	failures := make(map[string]error)
+	best := selectBestNodes(c.NodeGroups, func(groups map[string][]string) map[string]string {
+		return c.getBestReachableNodes(ctx, groups, failures)
 	})
+	// Allow a trusted alternative in the same group, including a LAN fallback.
+	for group, err := range failures {
+		if best[group] == "" {
+			return nil, err
+		}
+	}
+	return best, nil
 }
 
 func selectBestNodes(nodeGroups map[string]NodeGroup, probe nodeGroupsProbeFunc) map[string]string {
@@ -50,15 +57,19 @@ func selectBestNodes(nodeGroups map[string]NodeGroup, probe nodeGroupsProbeFunc)
 	return bestNodes
 }
 
-func getBestReachableNodes(ctx context.Context, nodeGroups map[string][]string, dialContext client.DialContextFunc, keyLogWriter io.Writer) map[string]string {
+func (c *Client) getBestReachableNodes(ctx context.Context, nodeGroups map[string][]string, failures map[string]error) map[string]string {
 	bestNodes := make(map[string]string)
 	for group, nodes := range nodeGroups {
 		if len(nodes) > 0 {
 			var pingList []*ping.TCPing
+			var addresses []string
 			var chList []<-chan struct{}
 
 			for _, node := range nodes {
 				parts := strings.Split(node, ":")
+				if len(parts) != 2 {
+					continue
+				}
 				host := parts[0]
 				port, err := strconv.Atoi(parts[1])
 				if err != nil {
@@ -66,8 +77,11 @@ func getBestReachableNodes(ctx context.Context, nodeGroups map[string][]string, 
 				}
 
 				tcping := ping.NewTCPing()
-				tcping.SetDialContext(dialContext)
-				tcping.SetKeyLogWriter(keyLogWriter)
+				tcping.SetDialContext(c.underlayDialer.DialContext)
+				tcping.SetKeyLogWriter(c.tlsKeyLogWriter)
+				if c.TLSConfig != nil {
+					tcping.VerifyConnection = c.TLSConfig.VerifyConnection
+				}
 				target := ping.Target{
 					Protocol: ping.TCP,
 					Host:     host,
@@ -78,6 +92,7 @@ func getBestReachableNodes(ctx context.Context, nodeGroups map[string][]string, 
 				}
 				tcping.SetTarget(&target)
 
+				addresses = append(addresses, node)
 				pingList = append(pingList, tcping)
 				ch := tcping.StartWithContext(ctx)
 				chList = append(chList, ch)
@@ -90,10 +105,14 @@ func getBestReachableNodes(ctx context.Context, nodeGroups map[string][]string, 
 			bestScore := time.Duration(0)
 			bestNode := ""
 			for i, tcping := range pingList {
+				if tcping.VerificationError != nil {
+					failures[group] = fmt.Errorf("aTrust node %s: %w", addresses[i], tcping.VerificationError)
+					continue
+				}
 				result := tcping.Result()
 				score, reachable := nodeProbeScore(result)
 				if reachable && (bestScore == 0 || score < bestScore) {
-					bestNode = nodes[i]
+					bestNode = addresses[i]
 					bestScore = score
 				}
 			}
@@ -130,7 +149,11 @@ func (c *Client) updateBestNodes(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 		}
 
-		bestNodes := getBestNodes(ctx, c.NodeGroups, c.underlayDialer.DialContext, c.tlsKeyLogWriter)
+		bestNodes, err := c.getBestNodes(ctx)
+		if err != nil {
+			log.Printf("aTrust node verification failed: %v", err)
+			continue
+		}
 		c.BestNodesRWMutex.Lock()
 		c.BestNodes = bestNodes
 		c.BestNodesRWMutex.Unlock()

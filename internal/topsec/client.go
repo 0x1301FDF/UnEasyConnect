@@ -45,7 +45,7 @@ type ProbeResult struct {
 }
 
 func gatewayTLSConfig(o easyconnect.Options) *tls.Config {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: o.RootCAs, InsecureSkipVerify: o.Insecure}
+	cfg := o.GatewayTLSConfig()
 	// Some TopWebServer portals require RSA key exchange, disabled by Go's
 	// defaults. Limit the explicit compatibility suites to AES, never RC4/3DES.
 	for _, s := range tls.CipherSuites() {

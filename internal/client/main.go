@@ -96,16 +96,29 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 			if reconnecting && cfg.session != nil {
 				cfg.session.beginRetry()
 			}
+			started := false
 			onReady := func() {
+				started = true
 				ready()
 				if observe != nil {
 					observe(true)
 				}
 			}
-			if cfg.Outbound == "ssh" {
-				return runSSH(ctx, &cfg, path, out, reconnecting, onReady)
+			for {
+				var err error
+				if cfg.Outbound == "ssh" {
+					err = runSSH(ctx, &cfg, path, out, reconnecting, onReady)
+				} else {
+					err = runConfigured(ctx, &cfg, path, out, reconnecting, onReady)
+				}
+				// Never offer to pin an unrelated debug check target or replay an established session.
+				if err == nil || started || reconnecting || cfg.Mode == "check" || ctx.Err() != nil {
+					return err
+				}
+				if err = cfg.confirmGateway(ctx, err); err != nil {
+					return err
+				}
 			}
-			return runConfigured(ctx, &cfg, path, out, reconnecting, onReady)
 		}, func(ctx context.Context, d time.Duration) error {
 			if observe != nil {
 				observe(false)
@@ -138,9 +151,9 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		proxyDialer.Underlay = cfg.session.dialer(*timeout)
 		d = proxyDialer
 	}
-	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: insecure}
+	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: insecure, Fingerprints: cfg.fingerprints}
 	var caPEM []byte
-	if !insecure && cfg.CA != "" {
+	if !insecure && len(cfg.fingerprints) == 0 && cfg.CA != "" {
 		caPEM, err = os.ReadFile(cfg.CA)
 		if err != nil {
 			return err

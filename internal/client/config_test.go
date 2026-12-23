@@ -209,3 +209,43 @@ func TestEasyConnectHIDConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestTOTPProfiles(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+	const shared = "\n  totp_secret: " + secret
+	const legacy = "\n  easyconnect: {totp_secret: " + secret + "}"
+	for _, tc := range []struct {
+		input   string
+		invalid bool
+	}{
+		{"atrust" + shared, false},
+		{"easyconnect" + shared, false},
+		{"easyconnect" + legacy, false},
+		{"easyconnect" + shared + legacy, false},
+		{"topsec" + shared, true},
+		{"easyconnect" + legacy + "\n  totp_secret: OTHER", true},
+	} {
+		path := writeConfig(t, strings.Replace(minimalConfig, "easyconnect", tc.input, 1))
+		cfg, err := loadConfig(path)
+		if tc.invalid {
+			if err == nil {
+				t.Fatal("invalid TOTP settings accepted")
+			}
+			continue
+		}
+		if err != nil || cfg.TOTPSecret != secret {
+			t.Fatal("missing TOTP configuration", err)
+		}
+		f, err := OpenProfile(path)
+		if err != nil || f.VPN.TOTPSecret != secret {
+			t.Fatal("missing editor secret", err)
+		}
+		if err = f.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || strings.Count(string(b), "totp_secret:") != 1 {
+			t.Fatal("expected one saved secret", err)
+		}
+	}
+}

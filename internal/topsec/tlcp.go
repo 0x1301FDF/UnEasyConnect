@@ -72,3 +72,30 @@ func DialTLCP(ctx context.Context, d easyconnect.Dialer, address string, timeout
 	}
 	return conn, nil
 }
+
+func (c *Client) gatewayTLCPConfig(caPEM []byte) (*tlcp.Config, error) {
+	cfg, err := TLCPConfig(caPEM, c.opts.Insecure)
+	pins := c.opts.Fingerprints
+	if err != nil || len(pins) == 0 {
+		return cfg, err
+	}
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyConnection = func(state tlcp.ConnectionState) error {
+		// TLCP presents signing and encryption leaves before the chain.
+		if len(state.PeerCertificates) < 2 {
+			return errors.New("国密网关缺少签名或加密证书")
+		}
+		var missing []easyconnect.GatewayCertificate
+		for i, role := range []string{"签名证书", "加密证书"} {
+			cert := state.PeerCertificates[i]
+			if !pins.Matches(cert.Raw) {
+				missing = append(missing, easyconnect.NewGatewayCertificate(role, cert.Raw, cert.NotBefore, cert.NotAfter))
+			}
+		}
+		if len(missing) > 0 {
+			return &easyconnect.FingerprintMismatch{Certificates: missing}
+		}
+		return nil
+	}
+	return cfg, nil
+}

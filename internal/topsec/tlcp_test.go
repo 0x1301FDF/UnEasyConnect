@@ -3,6 +3,7 @@ package topsec
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uneasyconnect/internal/easyconnect"
 )
 
 type pipeDialer struct {
@@ -79,12 +81,18 @@ func TestTLCPVerifiedDataExchange(t *testing.T) {
 		}
 		certs[i] = tlcp.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: key}
 	}
+	sign := sha256.Sum256(certs[0].Certificate[0])
+	enc := sha256.Sum256(certs[1].Certificate[0])
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 	for _, tc := range []struct {
 		name   string
 		roots  []byte
 		wantOK bool
-	}{{"vpn.example", caPEM, true}, {"wrong.example", caPEM, false}, {"vpn.example", nil, false}} {
+		pins   easyconnect.Fingerprints
+	}{{"vpn.example", caPEM, true, nil}, {"wrong.example", caPEM, false, nil}, {"vpn.example", nil, false, nil},
+		{"other.example", nil, true, easyconnect.Fingerprints{sign: {}, enc: {}}},
+		{"vpn.example", caPEM, false, easyconnect.Fingerprints{sign: {}}},
+		{"vpn.example", caPEM, false, easyconnect.Fingerprints{enc: {}}}} {
 		t.Run(fmt.Sprintf("%s-trusted-%t", tc.name, len(tc.roots) > 0), func(t *testing.T) {
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
@@ -109,12 +117,19 @@ func TestTLCPVerifiedDataExchange(t *testing.T) {
 				}
 				done <- e
 			}()
-			cfg, e := TLCPConfig(tc.roots, false)
+			client := Client{opts: easyconnect.Options{Fingerprints: tc.pins}}
+			cfg, e := client.gatewayTLCPConfig(tc.roots)
 			if e != nil {
 				t.Fatal(e)
 			}
 			cfg.ServerName = tc.name
 			c, e := DialTLCP(context.Background(), &net.Dialer{}, l.Addr().String(), time.Second, cfg)
+			if !tc.wantOK && len(tc.pins) > 0 {
+				var mismatch *easyconnect.FingerprintMismatch
+				if !errors.As(e, &mismatch) || len(mismatch.Certificates) != 1 {
+					t.Fatalf("expected one missing pin: %v", e)
+				}
+			}
 			if (e == nil) != tc.wantOK {
 				t.Fatalf("handshake error=%v want success=%v", e, tc.wantOK)
 			}

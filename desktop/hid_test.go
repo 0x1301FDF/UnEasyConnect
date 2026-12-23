@@ -27,6 +27,7 @@ func TestDesktopManualHID(t *testing.T) {
 	w.Type("id:用户名", "1")
 	w.Press("保存配置")
 	w.Find("text:配置已保存")
+	w.Press("高级设置")
 	w.Press("id:手动指定硬件特征码")
 	w.Press("保存配置")
 	w.Find("text:请填写硬件特征码")

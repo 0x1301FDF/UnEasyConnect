@@ -31,8 +31,16 @@ func (c *Client) rememberHTTPSIntermediates(chains [][]*x509.Certificate) {
 	c.intermediatesMu.Unlock()
 }
 
-func (c *Client) tunnelTLSConfig() *utls.Config {
+func (c *Client) tokenTLSConfig() *utls.Config {
 	cfg := &utls.Config{ServerName: c.tls.ServerName, RootCAs: c.tls.RootCAs, InsecureSkipVerify: c.tls.InsecureSkipVerify}
+	if len(c.fingerprints) > 0 {
+		cfg.VerifyConnection = func(state utls.ConnectionState) error { return c.fingerprints.verifyLeaf(state.PeerCertificates) }
+	}
+	return cfg
+}
+
+func (c *Client) tunnelTLSConfig() *utls.Config {
+	cfg := c.tokenTLSConfig()
 	if cfg.InsecureSkipVerify {
 		return cfg
 	}

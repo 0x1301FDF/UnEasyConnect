@@ -192,7 +192,7 @@ func (c *Client) prepareAuth(ctx context.Context, caPEM []byte) error {
 	}
 	c.authHTTP = c.http
 	if p.AuthProtocol == "1" {
-		cfg, e := TLCPConfig(caPEM, c.opts.Insecure)
+		cfg, e := c.gatewayTLCPConfig(caPEM)
 		if e != nil {
 			return e
 		}

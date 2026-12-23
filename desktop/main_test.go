@@ -45,6 +45,18 @@ func TestTraySettings(t *testing.T) {
 	if verify := saved.Connection.TLS.Verify; verify != nil && !*verify {
 		t.Fatal("new profiles must verify gateway certificates")
 	}
+	window.Press("高级设置")
+	window.Type("id:网关证书指纹", strings.Repeat("af", 32))
+	window.Find("text:有未保存的修改")
+	if window.Enabled("id:CA 证书路径") || window.Enabled("id:忽略网关证书错误") {
+		t.Fatal("conflicting certificate modes enabled")
+	}
+	window.Press("保存配置")
+	saved, err = client.OpenProfile(path)
+	if err != nil || saved.Connection.TLS.Fingerprint != strings.Repeat("af", 32) {
+		t.Fatal("fingerprint did not round-trip", err)
+	}
+	window.Clear("id:网关证书指纹")
 	window.Type("id:CA 证书路径", "office.pem")
 	for _, wantVerify := range []bool{false, true} {
 		window.Press("id:忽略网关证书错误")
