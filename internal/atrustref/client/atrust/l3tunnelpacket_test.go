@@ -22,7 +22,8 @@ func TestL3CloseInterruptsPendingWrite(t *testing.T) {
 		core := NewClient(ClientOptions{})
 		defer core.Close()
 		core.setIP(net.IPv4(10, 8, 0, 2))
-		core.BestNodes = map[string]string{"group": "node.invalid:441"}
+		core.routes = map[string]*nodeRoute{"group": newNodeRoute(NodeGroup{})}
+		core.routes["group"].current = nodeLine{"node.invalid:441", "node.invalid:441"}
 		dst := net.IPv4(10, 1, 0, 42)
 		core.ipResources = []client.IPResource{{
 			IPMin: dst, IPMax: dst, NodeGroupID: "group", AppID: "app",
@@ -33,10 +34,11 @@ func TestL3CloseInterruptsPendingWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		core.l3Tunnel = tunnel
+		tunnel.reconnectInterval = 50 * time.Millisecond
 		var attempts atomic.Int32
-		tunnel.connect = func(context.Context, string, *conntrackMgr) (*l3TunnelConn, error) {
+		tunnel.connect = func(context.Context, nodeLine, *conntrackMgr) (*l3TunnelConn, error) {
 			attempts.Add(1)
-			return nil, errors.New("node offline")
+			return nil, lineFailure(errors.New("node offline"))
 		}
 		packet := make([]byte, 28)
 		packet[0], packet[9] = 0x45, byte(zctcpip.UDP)
@@ -86,6 +88,54 @@ func TestL3CloseInterruptsPendingWrite(t *testing.T) {
 		core.Close()
 		if err := <-second; !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("tunnel shutdown returned %v", err)
+		}
+	})
+}
+
+func TestOfflineGroupDoesNotBlockOtherTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		core := NewClient(ClientOptions{})
+		defer core.Close()
+		core.setIP(net.IPv4(10, 8, 0, 2))
+		core.routes = make(map[string]*nodeRoute)
+		for _, id := range []string{"offline", "other"} {
+			core.routes[id] = newNodeRoute(NodeGroup{})
+			core.routes[id].current = nodeLine{id, id}
+		}
+		tunnel, err := NewL3Tunnel(core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.l3Tunnel = tunnel
+		denied := errors.New("denied")
+		var attempts atomic.Int32
+		tunnel.connect = func(_ context.Context, line nodeLine, _ *conntrackMgr) (*l3TunnelConn, error) {
+			if line.target == "other" {
+				return nil, denied
+			}
+			attempts.Add(1)
+			return nil, lineFailure(errors.New("offline"))
+		}
+		conn := &L3Conn{l3Tunnel: tunnel, closeCh: make(chan struct{})}
+		packet := make(zctcpip.IPv4Packet, 28)
+		packet[0], packet[9] = 0x45, byte(zctcpip.UDP)
+		binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)))
+		start := time.Now()
+		for range 3 {
+			if err := conn.writePacket(packet, "app", "offline"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Since(start) != packetConnectWait || attempts.Load() != 1 {
+			t.Fatal("wait budget was reset per packet")
+		}
+		if err := conn.writePacket(packet, "app", "other"); !errors.Is(err, denied) {
+			t.Fatal("other group was unavailable", err)
+		}
+		time.Sleep(defaultReconnectInterval)
+		synctest.Wait()
+		if attempts.Load() != 2 {
+			t.Fatal("offline group did not keep reconnecting")
 		}
 	})
 }

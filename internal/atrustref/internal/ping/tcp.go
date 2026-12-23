@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -104,12 +104,14 @@ func (tcping *TCPing) run(ctx context.Context) {
 		if tcping.target.Counter != 0 && tcping.result.Counter >= tcping.target.Counter {
 			return
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tcping.stop:
-			return
-		case <-ticker.C:
+		if tcping.result.Counter != 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tcping.stop:
+				return
+			case <-ticker.C:
+			}
 		}
 
 		duration, remoteAddr, err := tcping.ping(ctx)
@@ -163,7 +165,7 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	if tcping.dial != nil {
 		dial = tcping.dial
 	}
-	conn, err := dial(ctx, "tcp", fmt.Sprintf("%s:%d", tcping.target.Host, tcping.target.Port))
+	conn, err := dial(ctx, "tcp", net.JoinHostPort(tcping.target.Host, strconv.Itoa(tcping.target.Port)))
 	if err != nil {
 		return 0, nil, contextError(ctx, err)
 	}
@@ -174,8 +176,12 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	if tcping.TLSConfig != nil {
 		cfg = tcping.TLSConfig.Clone()
 	}
-	cfg.ServerName = tcping.target.Host
-	cfg.KeyLogWriter = tcping.keyLog
+	if cfg.ServerName == "" {
+		cfg.ServerName = tcping.target.Host
+	}
+	if tcping.keyLog != nil {
+		cfg.KeyLogWriter = tcping.keyLog
+	}
 	if verify := cfg.VerifyConnection; verify != nil {
 		cfg.VerifyConnection = func(state tls.ConnectionState) error {
 			err := verify(state)
@@ -187,7 +193,7 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	}
 	tlsConn := tls.Client(conn, cfg)
 	stopClose := context.AfterFunc(ctx, func() {
-		_ = tlsConn.Close()
+		_ = conn.Close()
 	})
 	defer stopClose()
 	defer tlsConn.Close()

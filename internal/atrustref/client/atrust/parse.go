@@ -26,7 +26,8 @@ type ClientResource struct {
 							ID string
 						}
 						NodeGroupList []struct {
-							AddressInfo []struct {
+							RouteStrategy RouteStrategy
+							AddressInfo   []struct {
 								Address string
 								Type    string
 							}
@@ -291,14 +292,12 @@ func (c *Client) parseResource(resource []byte) error {
 	c.MajorNodeGroup = clientResource.Data.AppList.Data.Config.NodeGroupConf.MajorNodeGroup.ID
 	c.NodeGroups = make(map[string]NodeGroup)
 	for _, nodeGroup := range clientResource.Data.AppList.Data.Config.NodeGroupConf.NodeGroupList {
-		addresses := NodeGroup{}
+		addresses := NodeGroup{RouteStrategy: nodeGroup.RouteStrategy.defaults()}
 		for _, addressInfo := range nodeGroup.AddressInfo {
-			address := addressInfo.Address
-			if address == "{{sdpcHost}}" {
-				address = c.serverAddress
-			}
-			if !strings.Contains(address, ":") {
-				address += ":441"
+			address := nodeAddress(addressInfo.Address, c.serverAddress)
+			if address == "" {
+				log.DebugPrintf("Ignore invalid node address in group %s", nodeGroup.ID)
+				continue
 			}
 			switch strings.ToLower(addressInfo.Type) {
 			case "wan":

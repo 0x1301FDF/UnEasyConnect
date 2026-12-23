@@ -2,7 +2,7 @@ package atrust
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -25,7 +25,7 @@ type L3Tunnel struct {
 	connsMu           sync.Mutex
 	connecting        map[string]*l3TunnelConnectCall
 	conntrackMgrs     map[string]*conntrackMgr
-	connect           func(context.Context, string, *conntrackMgr) (*l3TunnelConn, error)
+	connect           func(context.Context, nodeLine, *conntrackMgr) (*l3TunnelConn, error)
 	reconnectInterval time.Duration
 
 	vipMu   sync.Mutex
@@ -37,14 +37,22 @@ type L3Tunnel struct {
 }
 
 type l3TunnelConnectCall struct {
-	done chan struct{}
-	conn *l3TunnelConn
-	err  error
+	done      chan struct{}
+	waitUntil time.Time
+	conn      *l3TunnelConn
+	err       error
 }
 
 const (
 	defaultReconnectInterval = 5 * time.Second
+	packetConnectWait        = 2 * time.Second
 )
+
+var errL3Connecting = errors.New("l3-tunnel connecting")
+
+func newL3ConnectCall() *l3TunnelConnectCall {
+	return &l3TunnelConnectCall{done: make(chan struct{}), waitUntil: time.Now().Add(packetConnectWait)}
+}
 
 func NewL3Tunnel(aTrustClient *Client) (*L3Tunnel, error) {
 	t := &L3Tunnel{
@@ -56,17 +64,18 @@ func NewL3Tunnel(aTrustClient *Client) (*L3Tunnel, error) {
 		dataChan:          make(chan []byte, 4096),
 		closeCh:           make(chan struct{}),
 	}
-	t.connect = func(ctx context.Context, addr string, conntrackMgr *conntrackMgr) (*l3TunnelConn, error) {
+	t.connect = func(ctx context.Context, line nodeLine, conntrackMgr *conntrackMgr) (*l3TunnelConn, error) {
 		info := clientInfo{
 			sidProvider:  aTrustClient.sessionSID,
 			deviceID:     aTrustClient.DeviceID,
 			connectionID: aTrustClient.ConnectionID,
 			username:     aTrustClient.Username,
 		}
-		dialTLS := func(ctx context.Context, network, address string, config *tls.Config) (*tls.Conn, error) {
-			return dialTLSContext(ctx, aTrustClient.underlayDialer, network, address, tlsConfig(config, aTrustClient.tlsKeyLogWriter))
+		conn, err := aTrustClient.dialNode(ctx, line)
+		if err != nil {
+			return nil, err
 		}
-		return newL3TunnelConn(ctx, dialTLS, addr, info, aTrustClient.SignKey, conntrackMgr, t.updateVIP)
+		return newL3TunnelConn(ctx, conn, line, info, aTrustClient.SignKey, conntrackMgr, t.updateVIP)
 	}
 
 	ipResources, err := aTrustClient.IPResources()
@@ -155,7 +164,7 @@ func (c *L3Conn) getConn(nodeGroupID string) (*l3TunnelConn, error) {
 		t.connsMu.Unlock()
 		return c.waitConnectCall(call)
 	}
-	call := &l3TunnelConnectCall{done: make(chan struct{})}
+	call := newL3ConnectCall()
 	if t.connecting == nil {
 		t.connecting = make(map[string]*l3TunnelConnectCall)
 	}
@@ -168,9 +177,19 @@ func (c *L3Conn) getConn(nodeGroupID string) (*l3TunnelConn, error) {
 // A packet writer must be able to leave a shared dial before the session
 // shuts down the tunnel. Network and TUN cleanup both wait for the writer.
 func (c *L3Conn) waitConnectCall(call *l3TunnelConnectCall) (*l3TunnelConn, error) {
+	// An offline group must not hold the single TUN writer indefinitely.
+	// Share one initial wait budget between packets while recovery continues.
+	remaining := time.Until(call.waitUntil)
+	if remaining <= 0 {
+		return nil, errL3Connecting
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
 	select {
 	case <-call.done:
 		return call.conn, call.err
+	case <-timer.C:
+		return nil, errL3Connecting
 	case <-c.closeCh:
 		return nil, net.ErrClosed
 	case <-c.l3Tunnel.closeCh:
@@ -179,26 +198,18 @@ func (c *L3Conn) waitConnectCall(call *l3TunnelConnectCall) (*l3TunnelConn, erro
 }
 
 func (t *L3Tunnel) connectConn(nodeGroupID string) (*l3TunnelConn, error) {
-	t.client.BestNodesRWMutex.RLock()
-	addr := t.client.BestNodes[nodeGroupID]
-	if addr == "" {
-		addr = t.client.BestNodes[t.client.MajorNodeGroup]
-	}
-	t.client.BestNodesRWMutex.RUnlock()
-	if addr == "" {
-		return nil, fmt.Errorf("no available node for group %s", nodeGroupID)
-	}
-
-	ctx, cancel := context.WithTimeout(t.client.lifecycleCtx, 10*time.Second)
-	defer cancel()
-	conntrackMgr, err := t.getConntrackMgr(nodeGroupID)
-	if err != nil {
-		return nil, err
-	}
-	return t.connect(ctx, addr, conntrackMgr)
+	return withNode(t.client.lifecycleCtx, t.client, nodeGroupID, func(line nodeLine) (*l3TunnelConn, error) {
+		ctx, cancel := context.WithTimeout(t.client.lifecycleCtx, 10*time.Second)
+		defer cancel()
+		mgr, err := t.getConntrackMgr(nodeGroupID, line)
+		if err != nil {
+			return nil, err
+		}
+		return t.connect(ctx, line, mgr)
+	})
 }
 
-func (t *L3Tunnel) getConntrackMgr(nodeGroupID string) (*conntrackMgr, error) {
+func (t *L3Tunnel) getConntrackMgr(nodeGroupID string, line nodeLine) (*conntrackMgr, error) {
 	t.connsMu.Lock()
 	defer t.connsMu.Unlock()
 	select {
@@ -210,9 +221,14 @@ func (t *L3Tunnel) getConntrackMgr(nodeGroupID string) (*conntrackMgr, error) {
 		t.conntrackMgrs = make(map[string]*conntrackMgr)
 	}
 	if manager := t.conntrackMgrs[nodeGroupID]; manager != nil {
-		return manager, nil
+		if manager.line == line {
+			return manager, nil
+		}
+		// Access tokens and pending packets belong to the old gateway.
+		manager.close()
 	}
 	manager := newConntrackMgr()
+	manager.line = line
 	t.conntrackMgrs[nodeGroupID] = manager
 	return manager, nil
 }
@@ -227,18 +243,25 @@ func (t *L3Tunnel) evictConn(nodeGroupID string, conn *l3TunnelConn) {
 	t.connsMu.Unlock()
 	if removed {
 		_ = conn.Close()
+		if r := t.client.route(nodeGroupID); r != nil && r.active() == conn.line {
+			t.startReconnect(nodeGroupID)
+		}
 	}
 }
 
-func (t *L3Tunnel) evictStaleConns(bestNodes map[string]string, majorNodeGroup string) {
+func (t *L3Tunnel) evictStaleConns(route *nodeRoute, next nodeLine) {
 	t.connsMu.Lock()
 	stale := make([]*l3TunnelConn, 0)
-	for group, conn := range t.conns {
-		addr := bestNodes[group]
-		if addr == "" {
-			addr = bestNodes[majorNodeGroup]
+	for group, mgr := range t.conntrackMgrs {
+		if t.client.route(group) == route && mgr.line != next {
+			// Invalidate the old tokens even if the route changes back before
+			// the next application packet opens a connection.
+			delete(t.conntrackMgrs, group)
+			mgr.close()
 		}
-		if addr != "" && conn.addr != addr {
+	}
+	for group, conn := range t.conns {
+		if t.client.route(group) == route && conn.line != next {
 			delete(t.conns, group)
 			stale = append(stale, conn)
 		}
@@ -246,7 +269,7 @@ func (t *L3Tunnel) evictStaleConns(bestNodes map[string]string, majorNodeGroup s
 	t.connsMu.Unlock()
 
 	for _, conn := range stale {
-		log.DebugPrintf("l3-tunnel best node changed, closing stale connection to %s", conn.addr)
+		log.DebugPrintf("l3-tunnel best node changed, closing stale connection to %s", conn.line.target)
 		_ = conn.Close()
 	}
 }
@@ -256,7 +279,6 @@ func (t *L3Tunnel) forwardFromConn(nodeGroupID string, conn *l3TunnelConn) {
 		pkt, err := conn.ReadPacket()
 		if err != nil {
 			t.evictConn(nodeGroupID, conn)
-			t.startReconnect(nodeGroupID)
 			return
 		}
 		logPacket("recv", pkt)
@@ -287,7 +309,7 @@ func (t *L3Tunnel) startReconnect(nodeGroupID string) {
 	if t.connecting == nil {
 		t.connecting = make(map[string]*l3TunnelConnectCall)
 	}
-	call := &l3TunnelConnectCall{done: make(chan struct{})}
+	call := newL3ConnectCall()
 	t.connecting[nodeGroupID] = call
 	t.connsMu.Unlock()
 	go t.connectWithRetry(nodeGroupID, call, false)
@@ -319,6 +341,11 @@ func (t *L3Tunnel) connectWithRetry(nodeGroupID string, call *l3TunnelConnectCal
 			t.finishConnect(nodeGroupID, call, conn, nil)
 			return
 		}
+		var failure *lineError
+		if !errors.As(err, &failure) && !errors.Is(err, errNoLine) {
+			t.finishConnect(nodeGroupID, call, nil, err)
+			return
+		}
 		log.DebugPrintf("l3-tunnel connect attempt %d failed for group %s: %v", attempt+1, nodeGroupID, err)
 	}
 }
@@ -332,15 +359,23 @@ func (t *L3Tunnel) finishConnect(nodeGroupID string, call *l3TunnelConnectCall, 
 		}
 		return
 	}
-	delete(t.connecting, nodeGroupID)
 	if err == nil {
 		select {
 		case <-t.closeCh:
 			err = net.ErrClosed
 		default:
+			if route := t.client.route(nodeGroupID); route != nil && route.active() != conn.line {
+				// A switch won the race with the handshake. Retry on the new
+				// line with the same waiters, without shutting down the TUN.
+				t.connsMu.Unlock()
+				_ = conn.Close()
+				go t.connectWithRetry(nodeGroupID, call, true)
+				return
+			}
 			t.conns[nodeGroupID] = conn
 		}
 	}
+	delete(t.connecting, nodeGroupID)
 	call.conn = conn
 	call.err = err
 	close(call.done)

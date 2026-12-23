@@ -37,6 +37,7 @@ type tcpTunnelConn struct {
 	closeWriteErr error
 	closeOnce     sync.Once
 	closeErr      error
+	onClose       func()
 }
 
 const tcpTunnelHandshakeTimeout = 18 * time.Second
@@ -227,25 +228,25 @@ func waitForTCPConnectReply(ctx context.Context, conn net.Conn, reader *bufio.Re
 
 	serverHello := make([]byte, 2)
 	if _, err := io.ReadFull(reader, serverHello); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel server hello: %w", err)
+		return false, lineFailure(fmt.Errorf("failed to read tcp tunnel server hello: %w", err))
 	}
 	if log.DebugEnabled() {
 		log.DebugPrintf("Received server hello: %02X %02X", serverHello[0], serverHello[1])
 	}
 	if serverHello[0] != 0x05 || serverHello[1] != 0x81 {
-		return false, fmt.Errorf("unexpected tcp tunnel server hello: %02X %02X", serverHello[0], serverHello[1])
+		return false, lineFailure(fmt.Errorf("unexpected tcp tunnel server hello: %02X %02X", serverHello[0], serverHello[1]))
 	}
 
 	authHeader := make([]byte, 2)
 	if _, err := io.ReadFull(reader, authHeader); err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel auth response: %w", err)
+		return false, lineFailure(fmt.Errorf("failed to read tcp tunnel auth response: %w", err))
 	}
 	if authHeader[0] != 0x53 || authHeader[1] != 0x00 {
 		return false, fmt.Errorf("unexpected tcp tunnel auth response: %02X %02X", authHeader[0], authHeader[1])
 	}
 	response, err := readTCPProtocolResponse(reader)
 	if err != nil {
-		return false, fmt.Errorf("failed to read tcp tunnel protocol response: %w", err)
+		return false, lineFailure(fmt.Errorf("failed to read tcp tunnel protocol response: %w", err))
 	}
 	log.DebugPrint("Received protocol response:")
 	log.DebugDumpHex([]byte(response))
@@ -393,6 +394,9 @@ func (c *tcpTunnelConn) Write(b []byte) (int, error) {
 
 func (c *tcpTunnelConn) Close() error {
 	c.closeOnce.Do(func() {
+		if c.onClose != nil {
+			c.onClose()
+		}
 		// A blocked Write or CloseWrite owns writeMu. Even tls.Conn.Close
 		// can wait for a concurrent TLS close_notify, so abort at the socket.
 		transport := c.tlsConn
@@ -545,23 +549,6 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 		return nil, fmt.Errorf("host:%s port:%d is not resource: %w", addr.IP, addr.Port, client.ErrResourceNotFound)
 	}
 
-	c.BestNodesRWMutex.RLock()
-	nodeAddr := c.BestNodes[nodeGroupID]
-	if nodeAddr == "" {
-		nodeAddr = c.BestNodes[c.MajorNodeGroup]
-	}
-	c.BestNodesRWMutex.RUnlock()
-	if nodeAddr == "" {
-		return nil, fmt.Errorf("no available aTrust node for group %q", nodeGroupID)
-	}
-	conn, err := dialTLSContext(ctx, c.underlayDialer, "tcp", nodeAddr, tunnelTLSConfig(c.tlsKeyLogWriter))
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
-	}
-	if err := conn.SetReadDeadline(tcpTunnelHandshakeDeadline(ctx, time.Now())); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("failed to set tcp tunnel handshake timeout: %w", err)
-	}
 	procName := "google-chrome-stable"
 	procPath := "/usr/bin/google-chrome-stable"
 	if addr.Port == 22 {
@@ -575,7 +562,6 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 
 	signKeyBytes, err := hex.DecodeString(c.SignKey)
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("invalid sign key: %w", err)
 	}
 	authRequest := tcpTunnelAuthRequest{
@@ -604,12 +590,10 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 	authRequest.Env.Application.Runtime.ProcessTrusted = "TRUSTED"
 	msgBytes, err := marshalTCPTunnelAuthRequest(authRequest, signKeyBytes)
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	lenBytes, err := encodeTCPTunnelAuthLength(len(msgBytes))
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	initHeader := []byte{0x05, 0x01, 0x81, 0x53, 0x03}
@@ -617,32 +601,51 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 	initMsg = append(initMsg, msgBytes...)
 	destMsg, err := encodeTCPTunnelDestination(realDstHost, addr.Port, c.tcpTunnelZeroRTT)
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 
-	if err := writeTCPTunnelInitialMessages(conn, initMsg, destMsg); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	log.DebugDumpHex(initMsg)
-	log.DebugDumpHex(destMsg)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(c.lifecycleCtx, cancel)
+	defer stop()
+	return withNode(ctx, c, nodeGroupID, func(line nodeLine) (net.Conn, error) {
+		dialCtx, cancelDial := context.WithTimeout(ctx, tcpTunnelHandshakeTimeout)
+		defer cancelDial()
+		conn, err := c.dialNode(dialCtx, line)
+		if err != nil {
+			return nil, err
+		}
+		if err = conn.SetDeadline(tcpTunnelHandshakeDeadline(ctx, time.Now())); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		if err := writeTCPTunnelInitialMessages(conn, initMsg, destMsg); err != nil {
+			_ = conn.Close()
+			return nil, lineFailure(err)
+		}
+		log.DebugDumpHex(initMsg)
+		log.DebugDumpHex(destMsg)
 
-	tunnelConn := &tcpTunnelConn{
-		tlsConn: conn,
-		reader:  bufio.NewReader(conn),
-		raw:     !c.tcpTunnelZeroRTT,
-	}
-	reuse, waitErr := waitForTCPConnectReply(ctx, conn, tunnelConn.reader)
-	clearDeadlineErr := conn.SetReadDeadline(time.Time{})
-	if waitErr != nil {
-		_ = conn.Close()
-		return nil, waitErr
-	}
-	if clearDeadlineErr != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("failed to clear tcp tunnel handshake timeout: %w", clearDeadlineErr)
-	}
-	tunnelConn.reuse = c.tcpTunnelZeroRTT && reuse
-	return tunnelConn, nil
+		tunnelConn := &tcpTunnelConn{
+			tlsConn: conn,
+			reader:  bufio.NewReader(conn),
+			raw:     !c.tcpTunnelZeroRTT,
+		}
+		reuse, waitErr := waitForTCPConnectReply(ctx, conn, tunnelConn.reader)
+		clearDeadlineErr := conn.SetDeadline(time.Time{})
+		if waitErr != nil {
+			_ = conn.Close()
+			return nil, waitErr
+		}
+		if clearDeadlineErr != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("failed to clear tcp tunnel handshake timeout: %w", clearDeadlineErr)
+		}
+		tunnelConn.reuse = c.tcpTunnelZeroRTT && reuse
+		if err := c.route(nodeGroupID).track(line, tunnelConn); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return tunnelConn, nil
+	})
 }

@@ -70,6 +70,7 @@ type conntrack struct {
 }
 
 type conntrackMgr struct {
+	line       nodeLine
 	mu         sync.Mutex
 	nextAuthID uint64
 	byKey      map[string]*conntrack

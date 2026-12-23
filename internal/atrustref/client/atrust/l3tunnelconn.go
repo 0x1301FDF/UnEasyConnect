@@ -74,7 +74,7 @@ func (info clientInfo) currentSID() (string, error) {
 }
 
 type l3TunnelConn struct {
-	addr               string
+	line               nodeLine
 	tlsConn            *tls.Conn
 	reader             *bufio.Reader
 	writeMu            sync.Mutex
@@ -181,12 +181,7 @@ type frame struct {
 	payload []byte
 }
 
-func newL3TunnelConn(ctx context.Context, dialTLS func(context.Context, string, string, *tls.Config) (*tls.Conn, error), addr string, info clientInfo, signKeyHex string, conntrackMgr *conntrackMgr, onVIP func([]net.IP)) (*l3TunnelConn, error) {
-	tlsConn, err := dialTLS(ctx, "tcp", addr, tunnelTLSConfig(nil))
-	if err != nil {
-		return nil, err
-	}
-
+func newL3TunnelConn(ctx context.Context, tlsConn *tls.Conn, line nodeLine, info clientInfo, signKeyHex string, conntrackMgr *conntrackMgr, onVIP func([]net.IP)) (*l3TunnelConn, error) {
 	signKey, err := hex.DecodeString(signKeyHex)
 	if err != nil {
 		_ = tlsConn.Close()
@@ -194,7 +189,7 @@ func newL3TunnelConn(ctx context.Context, dialTLS func(context.Context, string, 
 	}
 
 	c := &l3TunnelConn{
-		addr:               addr,
+		line:               line,
 		tlsConn:            tlsConn,
 		reader:             bufio.NewReader(tlsConn),
 		incoming:           make(chan []byte, 128),
@@ -207,7 +202,12 @@ func newL3TunnelConn(ctx context.Context, dialTLS func(context.Context, string, 
 		heartbeatMissLimit: defaultHeartbeatMissLimit,
 		authWake:           make(chan struct{}, 1),
 	}
-	if err := c.withContextDeadline(ctx, c.authTunnel); err != nil {
+	stop := context.AfterFunc(ctx, func() { _ = tlsConn.NetConn().Close() })
+	err = c.withContextDeadline(ctx, c.authTunnel)
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
@@ -899,22 +899,22 @@ func (c *l3TunnelConn) authTunnel() error {
 
 	packet := wrapAuthReqData(req, 1)
 	if err := c.writeRaw("send tunnel auth", packet); err != nil {
-		return err
+		return lineFailure(err)
 	}
 
 	method := make([]byte, 2)
 	if _, err := io.ReadFull(c.reader, method); err != nil {
-		return err
+		return lineFailure(err)
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel auth method len=%d", len(method))
 	log.DebugDumpHex(method)
 	if method[0] != l3Version || method[1] != 0xD0 {
-		return fmt.Errorf("l3-tunnel unexpected auth method resp: %02x %02x", method[0], method[1])
+		return lineFailure(fmt.Errorf("l3-tunnel unexpected auth method resp: %02x %02x", method[0], method[1]))
 	}
 
 	header := make([]byte, 4)
 	if _, err := io.ReadFull(c.reader, header); err != nil {
-		return err
+		return lineFailure(err)
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel auth header len=%d", len(header))
 	log.DebugDumpHex(header)
@@ -926,7 +926,10 @@ func (c *l3TunnelConn) authTunnel() error {
 	payload := make([]byte, length)
 	if length > 0 {
 		if _, err := io.ReadFull(c.reader, payload); err != nil {
-			return err
+			if status != 0 {
+				return fmt.Errorf("l3-tunnel tunnel auth status %d", status)
+			}
+			return lineFailure(err)
 		}
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel auth payload len=%d status=%d", len(payload), status)
@@ -946,7 +949,7 @@ func (c *l3TunnelConn) authTunnel() error {
 
 	vipHeader := make([]byte, 4)
 	if _, err := io.ReadFull(c.reader, vipHeader); err != nil {
-		return err
+		return lineFailure(err)
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel vip header len=%d", len(vipHeader))
 	log.DebugDumpHex(vipHeader)
@@ -956,7 +959,7 @@ func (c *l3TunnelConn) authTunnel() error {
 	}
 	vipData := make([]byte, dataLen)
 	if _, err := io.ReadFull(c.reader, vipData); err != nil {
-		return err
+		return lineFailure(err)
 	}
 	log.DebugPrintf("l3-tunnel recv tunnel vip data len=%d", len(vipData))
 	log.DebugDumpHex(vipData)

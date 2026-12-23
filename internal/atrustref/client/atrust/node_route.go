@@ -1,0 +1,242 @@
+package atrust
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"slices"
+	"sync"
+
+	"uneasyconnect/internal/atrustref/log"
+)
+
+// One controller per advertised region. Probes and failovers are serialized,
+// but ordinary dials only take a snapshot and never wait for a periodic probe.
+type nodeRoute struct {
+	group   NodeGroup
+	gate    chan struct{}
+	ranked  []measuredLine // only accessed by the holder of gate
+	mu      sync.Mutex
+	current nodeLine
+	closed  bool
+	streams map[*tcpTunnelConn]struct{}
+}
+
+func newNodeRoute(group NodeGroup) *nodeRoute {
+	group.RouteStrategy = group.RouteStrategy.defaults()
+	return &nodeRoute{group: group, gate: make(chan struct{}, 1)}
+}
+
+func (r *nodeRoute) active() nodeLine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.current
+}
+
+func (c *Client) route(group string) *nodeRoute {
+	if r := c.routes[group]; r != nil {
+		return r
+	}
+	return c.routes[c.MajorNodeGroup]
+}
+
+func (c *Client) initRoutes(ctx context.Context) error {
+	ids := slices.Sorted(maps.Keys(c.NodeGroups))
+	c.routes = make(map[string]*nodeRoute, len(ids))
+	for _, id := range ids {
+		c.routes[id] = newNodeRoute(c.NodeGroups[id])
+	}
+	errs := make([]error, len(ids))
+	targets := make([][]string, len(ids))
+	parallel(ctx, len(ids), 4, func(i int) {
+		r := c.routes[ids[i]]
+		r.ranked, targets[i] = c.rankLines(ctx, r.group, 3)
+		r.current, errs[i] = c.chooseLine(ctx, r.ranked, nil)
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var firstErr error
+	for i, id := range ids {
+		r := c.routes[id]
+		c.nodeTargets = append(c.nodeTargets, targets[i]...)
+		if errs[i] != nil {
+			var cert *NodeTLSError
+			if errors.As(errs[i], &cert) {
+				return cert
+			}
+			if firstErr == nil || id == c.MajorNodeGroup {
+				firstErr = errs[i]
+			}
+			continue
+		}
+		log.Printf("Selected aTrust tunnel line in group %s: %s", id, r.current.target)
+		if c.routes[c.MajorNodeGroup] == nil {
+			c.MajorNodeGroup = id
+		}
+	}
+	if r := c.route(c.MajorNodeGroup); r == nil || r.current.target == "" {
+		if firstErr == nil {
+			firstErr = errNoLine
+		}
+		return fmt.Errorf("no reachable node for IP request: %w", firstErr)
+	}
+	return nil
+}
+
+// NodeTargets is the initial DNS snapshot, including backup lines. Routing
+// exclusions must not depend on a second, potentially different DNS answer.
+func (c *Client) NodeTargets() []string { return slices.Clone(c.nodeTargets) }
+
+func (c *Client) chooseLine(ctx context.Context, ranked []measuredLine, skip map[nodeLine]bool) (nodeLine, error) {
+	var failure, certErr error
+	for _, m := range ranked {
+		if ctx.Err() != nil {
+			return nodeLine{}, ctx.Err()
+		}
+		if skip[m.nodeLine] {
+			continue
+		}
+		err := m.err
+		if err == nil {
+			err = c.pingLine(ctx, m.nodeLine)
+		}
+		if err == nil {
+			return m.nodeLine, nil
+		}
+		var cert *NodeTLSError
+		if errors.As(err, &cert) && certErr == nil {
+			certErr = cert
+		}
+		if failure == nil {
+			failure = err
+		}
+	}
+	if certErr != nil {
+		return nodeLine{}, certErr
+	}
+	if failure == nil {
+		failure = errNoLine
+	}
+	return nodeLine{}, failure
+}
+
+func (c *Client) switchLine(r *nodeRoute, next nodeLine) {
+	r.mu.Lock()
+	prev := r.current
+	if prev == next {
+		r.mu.Unlock()
+		return
+	}
+	r.current = next
+	var old map[*tcpTunnelConn]struct{}
+	// disableTCPTunnel disables switching existing short tunnels only.
+	if !r.group.RouteStrategy.ChangeCondition.DisableTCPTunnel {
+		old, r.streams = r.streams, nil
+	}
+	r.mu.Unlock()
+	log.Printf("aTrust tunnel line changed: %s -> %s", prev.target, next.target)
+	c.l3TunnelMu.Lock()
+	t := c.l3Tunnel
+	c.l3TunnelMu.Unlock()
+	if t != nil {
+		t.evictStaleConns(r, next)
+	}
+	for conn := range old {
+		_ = conn.Close()
+	}
+}
+
+func (r *nodeRoute) close() {
+	r.mu.Lock()
+	r.closed = true
+	old := r.streams
+	r.streams = nil
+	r.mu.Unlock()
+	for conn := range old {
+		_ = conn.Close()
+	}
+}
+
+func (r *nodeRoute) track(line nodeLine, conn *tcpTunnelConn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return net.ErrClosed
+	}
+	if r.current != line {
+		return lineFailure(net.ErrClosed)
+	}
+	if r.streams == nil {
+		r.streams = make(map[*tcpTunnelConn]struct{})
+	}
+	r.streams[conn] = struct{}{}
+	conn.onClose = func() {
+		r.mu.Lock()
+		delete(r.streams, conn)
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+// Only transport and tunnel negotiation errors may change the route. A server
+// denial (including a refused TCP destination) must reach the original caller.
+type lineError struct{ err error }
+
+func (e *lineError) Error() string { return e.err.Error() }
+func (e *lineError) Unwrap() error { return e.err }
+func lineFailure(err error) error  { return &lineError{err} }
+
+func withNode[T any](ctx context.Context, c *Client, group string, dial func(nodeLine) (T, error)) (T, error) {
+	var zero T
+	r := c.route(group)
+	if r == nil {
+		return zero, fmt.Errorf("%w for group %q", errNoLine, group)
+	}
+	tried := make(map[nodeLine]bool)
+	for {
+		if c.lifecycleCtx.Err() != nil {
+			return zero, net.ErrClosed
+		}
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		line := r.active()
+		if tried[line] || line.target == "" {
+			return zero, errNoLine
+		}
+		tried[line] = true
+		result, err := dial(line)
+		var failure *lineError
+		if !errors.As(err, &failure) {
+			return result, err
+		}
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		select {
+		case <-c.lifecycleCtx.Done():
+			return zero, net.ErrClosed
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case r.gate <- struct{}{}:
+		}
+		if r.active() == line {
+			next, nextErr := c.chooseLine(ctx, r.ranked, tried)
+			if nextErr != nil {
+				<-r.gate
+				var cert *NodeTLSError
+				if errors.As(nextErr, &cert) {
+					return zero, cert
+				}
+				return zero, err
+			}
+			if ctx.Err() == nil && c.lifecycleCtx.Err() == nil {
+				c.switchLine(r, next)
+			}
+		}
+		<-r.gate
+	}
+}

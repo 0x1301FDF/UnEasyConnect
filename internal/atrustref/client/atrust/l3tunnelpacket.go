@@ -58,9 +58,12 @@ func (c *L3Conn) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID strin
 	}
 	meta.key = connTrackKey(meta)
 
-	// getConn retries transient dial failures internally. A closed handle
-	// or tunnel ends the wait and must not be treated as a dropped packet.
+	// Only drop packets while recovery continues in the background. A
+	// closed handle or an explicit rejection still terminates the wait.
 	conn, err := c.getConn(nodeGroupID)
+	if errors.Is(err, errL3Connecting) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -71,8 +74,10 @@ func (c *L3Conn) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID strin
 		// If the cached tunnel conn was closed by network flaps, evict it and retry.
 		log.Printf("Write packet failed with closed connection, evicting conn and retrying: %v", err)
 		t.evictConn(nodeGroupID, conn)
-		t.startReconnect(nodeGroupID)
 		retryConn, retryErr := c.getConn(nodeGroupID)
+		if errors.Is(retryErr, errL3Connecting) {
+			return nil
+		}
 		if retryErr != nil {
 			return retryErr
 		}
@@ -86,7 +91,6 @@ func (c *L3Conn) writePacket(packet zctcpip.IPv4Packet, appID, nodeGroupID strin
 	if isClosedConnErr(err) {
 		log.Printf("Drop packet while l3-tunnel reconnect remains unavailable: %v", err)
 		t.evictConn(nodeGroupID, conn)
-		t.startReconnect(nodeGroupID)
 		return nil
 	}
 	return err

@@ -72,7 +72,7 @@ func TestATrustTunnelCertificate(t *testing.T) {
 		case "/passport/v1/user/onlineInfo":
 			fmt.Fprint(w, `{"code":0,"data":{"username":"demo"}}`)
 		case "/controller/v1/user/clientResource":
-			fmt.Fprintf(w, `{"code":0,"data":{"appList":{"data":{"config":{"nodeGroupConf":{"majorNodeGroup":{"id":"g"},"nodeGroupList":[{"id":"g","addressInfo":[{"type":"lan","address":%q}]}]}}}}}}`, addr)
+			fmt.Fprintf(w, `{"code":0,"data":{"appList":{"data":{"config":{"nodeGroupConf":{"majorNodeGroup":{"id":"g"},"nodeGroupList":[{"id":"g","addressInfo":[{"type":"wan","address":%q},{"type":"lan","address":%q}]}]}}}}}}`, r.Host, addr)
 		default:
 			fmt.Fprint(w, `{"code":0}`)
 		}

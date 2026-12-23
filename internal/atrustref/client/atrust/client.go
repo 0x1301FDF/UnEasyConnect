@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type SessionOptions struct {
 }
 
 type ClientOptions struct {
+	LookupNodeIPs   func(context.Context, string) ([]netip.Addr, error)
 	TLSConfig       *tls.Config
 	Session         SessionOptions
 	UnderlayDialer  client.UnderlayDialer
@@ -74,10 +76,12 @@ type Client struct {
 	dnsServer       string
 	dnsServers      []string
 
-	MajorNodeGroup   string
-	NodeGroups       map[string]NodeGroup
-	BestNodes        map[string]string
-	BestNodesRWMutex sync.RWMutex
+	MajorNodeGroup string
+	NodeGroups     map[string]NodeGroup
+	routes         map[string]*nodeRoute
+	nodeTargets    []string
+	monitorMu      sync.Mutex
+	lookupNodeIPs  func(context.Context, string) ([]netip.Addr, error)
 
 	ipMu sync.RWMutex
 	ip   net.IP // Client IP
@@ -100,6 +104,7 @@ func NewClient(options ClientOptions) *Client {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &Client{
 		TLSConfig:       options.TLSConfig,
+		lookupNodeIPs:   options.LookupNodeIPs,
 		Username:        options.Session.Username,
 		SID:             options.Session.SID,
 		DeviceID:        options.Session.DeviceID,
@@ -121,6 +126,11 @@ func (c *Client) canResume(resourceData []byte) bool {
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		c.lifecycleCancel()
+		c.monitorMu.Lock()
+		defer c.monitorMu.Unlock()
+		for _, r := range c.routes {
+			r.close()
+		}
 		if c.refreshDone != nil {
 			<-c.refreshDone
 		}
@@ -356,7 +366,7 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 
 	log.DebugPrintf("SID: %s, DeviceID: %s, ConnectionID: %s, SignKey: %s", c.SID, c.DeviceID, c.ConnectionID, c.SignKey)
 
-	c.BestNodes, err = c.getBestNodes(setupCtx)
+	err = c.initRoutes(setupCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -388,12 +398,14 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 			return nil, fmt.Errorf("failed to save client data: %w", err)
 		}
 	}
+	c.monitorMu.Lock()
+	defer c.monitorMu.Unlock()
+	if err := c.lifecycleCtx.Err(); err != nil {
+		l3Tunnel.Close()
+		return nil, err
+	}
 	if options.SessionRefreshInterval > 0 {
 		c.startSessionRefresh(sess.Refresh, clientAuthData, options.SaveClientData, options.SessionRefreshInterval)
-	}
-
-	if options.BestNodesRefreshInterval > 0 {
-		go c.updateBestNodes(c.lifecycleCtx, options.BestNodesRefreshInterval)
 	}
 
 	return authData, nil

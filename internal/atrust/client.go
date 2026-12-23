@@ -330,7 +330,18 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.core = ref.NewClient(ref.ClientOptions{TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: snapshot.SID, DeviceID: c.device, Username: c.login.Username}})
+	var lookup func(context.Context, string) ([]netip.Addr, error)
+	// SOCKS resolves the advertised hostname at the proxy. Never leak it to local DNS.
+	if direct, ok := c.d.Dialer.(*net.Dialer); ok {
+		resolver := direct.Resolver
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return resolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	c.core = ref.NewClient(ref.ClientOptions{LookupNodeIPs: lookup, TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: snapshot.SID, DeviceID: c.device, Username: c.login.Username}})
 	start := time.Now()
 	_, err = c.core.SetupContext(ctx, ref.SetupOptions{ServerAddress: c.host, ServerPort: c.port, ClientData: data, ResourceData: resource,
 		OnL3ResourceMiss: func() { diagnostic.Printf(ctx, "atrust.l3 packet=drop reason=no_resource") },
@@ -458,10 +469,8 @@ func (c *Client) UnderlayEndpoints() []string {
 		return nil
 	}
 	var result []string
-	for _, g := range c.core.NodeGroups {
-		for _, node := range append(append([]string{}, g.WAN...), g.LAN...) {
-			result = append(result, "https://"+node)
-		}
+	for _, target := range c.core.NodeTargets() {
+		result = append(result, "https://"+target)
 	}
 	return result
 }

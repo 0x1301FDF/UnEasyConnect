@@ -69,75 +69,6 @@ func TestNodeProbeScoreAcceptsPartialReachabilityWithLossPenalty(t *testing.T) {
 	}
 }
 
-func TestSelectBestNodesPrefersReachableWAN(t *testing.T) {
-	nodeGroups := map[string]NodeGroup{
-		"group": {
-			WAN: []string{"wan-a:441", "wan-b:441"},
-			LAN: []string{"lan-a:441"},
-		},
-	}
-	wanNodeGroups := map[string][]string{"group": {"wan-a:441", "wan-b:441"}}
-	var probed []map[string][]string
-
-	got := selectBestNodes(nodeGroups, func(nodeGroups map[string][]string) map[string]string {
-		probed = append(probed, nodeGroups)
-		return map[string]string{"group": "wan-b:441"}
-	})
-
-	if got["group"] != "wan-b:441" {
-		t.Fatalf("selected node = %q, want reachable WAN node", got["group"])
-	}
-	if len(probed) != 1 || !reflect.DeepEqual(probed[0], wanNodeGroups) {
-		t.Fatalf("probed node groups = %v, want only WAN nodes", probed)
-	}
-}
-
-func TestSelectBestNodesFallsBackToLANWhenWANUnreachable(t *testing.T) {
-	nodeGroups := map[string]NodeGroup{
-		"group": {
-			WAN: []string{"wan-a:441"},
-			LAN: []string{"lan-a:441", "lan-b:441"},
-		},
-	}
-	wanNodeGroups := map[string][]string{"group": {"wan-a:441"}}
-	lanNodeGroups := map[string][]string{"group": {"lan-a:441", "lan-b:441"}}
-	var probed []map[string][]string
-
-	got := selectBestNodes(nodeGroups, func(nodeGroups map[string][]string) map[string]string {
-		probed = append(probed, nodeGroups)
-		if reflect.DeepEqual(nodeGroups, lanNodeGroups) {
-			return map[string]string{"group": "lan-b:441"}
-		}
-		return map[string]string{}
-	})
-
-	if got["group"] != "lan-b:441" {
-		t.Fatalf("selected node = %q, want reachable LAN node", got["group"])
-	}
-	wantProbed := []map[string][]string{wanNodeGroups, lanNodeGroups}
-	if !reflect.DeepEqual(probed, wantProbed) {
-		t.Fatalf("probed node groups = %v, want %v", probed, wantProbed)
-	}
-}
-
-func TestSelectBestNodesOmitsGroupWhenNoNodeReachable(t *testing.T) {
-	got := selectBestNodes(
-		map[string]NodeGroup{
-			"group": {
-				WAN: []string{"wan-a:441"},
-				LAN: []string{"lan-a:441"},
-			},
-		},
-		func(map[string][]string) map[string]string {
-			return map[string]string{}
-		},
-	)
-
-	if _, ok := got["group"]; ok {
-		t.Fatalf("selected unreachable node %q", got["group"])
-	}
-}
-
 type pinTestDialer struct{ net.Dialer }
 
 func (*pinTestDialer) ExcludeIP(net.IP) {}
@@ -151,16 +82,16 @@ func TestNodeProbeChecksPins(t *testing.T) {
 		opts := easyconnect.Options{Fingerprints: easyconnect.Fingerprints{hash: {}}}
 		c := NewClient(ClientOptions{TLSConfig: opts.GatewayTLSConfig(), UnderlayDialer: &pinTestDialer{}})
 		c.NodeGroups = map[string]NodeGroup{"group": {WAN: []string{addr}}}
-		best, err := c.getBestNodes(t.Context())
+		_, err := c.measureLine(t.Context(), nodeLine{addr, addr}, 1)
 		c.Close()
 		if hash == expected {
-			if err != nil || best["group"] != addr {
-				t.Fatal(best, err)
+			if err != nil {
+				t.Fatal(err)
 			}
 		} else {
 			var mismatch *easyconnect.FingerprintMismatch
-			if !errors.As(err, &mismatch) || len(best) != 0 {
-				t.Fatal(best, err)
+			if !errors.As(err, &mismatch) {
+				t.Fatal(err)
 			}
 		}
 	}
