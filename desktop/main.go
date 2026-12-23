@@ -71,6 +71,7 @@ type controller struct {
 	dialog                          *core.Signal[string]
 	dirty                           bool
 	advanced                        *core.Signal[bool]
+	suspendedFingerprint            string
 	pinChanged                      *core.Signal[int]
 	refresh                         *core.Signal[int]
 	overview                        *core.Signal[bool]

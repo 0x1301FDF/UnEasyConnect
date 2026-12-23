@@ -146,10 +146,47 @@ func (c *controller) gateway() ui.FormSection {
 		}
 		form.Children = append(form.Children, c.field("设备 ID", &v.Topsec.DeviceID, "留空自动生成", false))
 	}
+	switch {
+	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
+		form.Children = append(form.Children, gatewayHint("手机号登录需要手动输入短信验证码，断线后请手动连接。"))
+	case v.Protocol == "atrust" && (v.ATrust.BrowserLogin() || v.ATrust.LoginMethod == "cert" || v.ATrust.LoginMethod == "qrcode"):
+		form.Children = append(form.Children, gatewayHint("断线后请手动重新连接。"))
+	default:
+		conn := &c.file.Connection
+		form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{
+			Label: "自动重连", TestID: "自动重连", Disabled: c.locked,
+			Checked:  func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
+			OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() },
+		}})
+	}
+
+	// Collapsible insets both the trigger and content by 2 pt. Match the 12 pt form inset.
+	advanced := c.gatewayAdvanced()
+	advanced.Style.Margin.Left = -2
 	form.Children = append(form.Children, ui.Collapsible{
-		Text: "高级设置", Open: c.advanced.Get, OnOpenChange: c.advanced.Set, Content: c.gatewayAdvanced(),
+		// The trigger adds 4 pt above and below its children in a 40 pt form row.
+		Trigger: []core.Node{core.View{
+			Style:    core.Style{MinHeight: core.Pt(32), JustifyContent: core.JustifyCenter, Padding: core.Edges{Left: 10}},
+			Children: []core.Node{core.Text{Content: "高级设置", Style: ui.TypeBody}},
+		}},
+		Text: "高级设置", Open: c.advanced.Get, OnOpenChange: c.advanced.Set, Content: advanced,
 	})
 	return form
+}
+
+func certificateField(field ui.FormField, detail string) core.Node {
+	children := []core.Node{field}
+	if detail != "" {
+		children = append(children, core.Text{Content: detail, Class: "text-text-muted", Style: core.Style{
+			FontSize: 11.5, LineHeight: 15, Padding: core.Edges{Left: 12, Right: 12, Bottom: 6},
+		}})
+	}
+	return core.View{Children: children, StyleFunc: func() core.Style {
+		if field.Input.Disabled() {
+			return core.Style{Opacity: core.Alpha(0.55)}
+		}
+		return core.Style{}
+	}}
 }
 
 func (c *controller) gatewayAdvanced() ui.FormSection {
@@ -161,6 +198,9 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 		return tls.Verify != nil && !*tls.Verify
 	}
 	pin := c.field("网关证书指纹", &tls.Fingerprint, "SHA-256，多个指纹用英文逗号分隔", false)
+	if ignoreErrors() {
+		pin.Input.DefaultValue = c.suspendedFingerprint
+	}
 	pin.Input.Disabled = func() bool { return c.locked() || ignoreErrors() }
 	pin.Input.OnChange = func(s string) {
 		tls.Fingerprint = s
@@ -170,18 +210,30 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 	pinned := func() bool { c.pinChanged.Get(); return tls.Fingerprint != "" }
 	ca := c.field("CA 证书路径", &tls.CA, "可选，PEM 文件", false)
 	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() || pinned() }
-	form.Children = append(form.Children, pin,
-		text("填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。", "text-sm text-text-muted"), ca,
-		ui.FormRow{Title: "忽略网关证书错误", Detail: "开启后无法验证网关身份，建议优先配置 CA 证书。", Control: ui.Switch{
-			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: func() bool { return c.locked() || pinned() },
+	warning := "开启后无法验证网关身份，建议优先配置 CA 证书。"
+	if c.suspendedFingerprint != "" {
+		warning = "开启后无法验证网关身份，保存配置将移除已填指纹。"
+	}
+	form.Children = append(form.Children,
+		ui.FormRow{Title: "忽略网关证书错误", Detail: warning, Control: ui.Switch{
+			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: c.locked,
 			Checked: ignoreErrors,
 			OnChange: func(ignore bool) {
+				// A profile cannot enable both modes. Keep the draft until the editor changes profiles.
+				if ignore {
+					c.suspendedFingerprint, tls.Fingerprint = tls.Fingerprint, ""
+				} else {
+					tls.Fingerprint, c.suspendedFingerprint = c.suspendedFingerprint, ""
+				}
 				verify := !ignore
 				tls.Verify = &verify
 				c.changed()
 				c.redraw()
 			},
-		}})
+		}},
+		certificateField(pin, "填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。"),
+		certificateField(ca, ""),
+	)
 	if v.ATrust != nil {
 		captcha := &v.ATrust.CaptchaType
 		form.Children = append(form.Children, choiceRow("图片验证码", func() string {
@@ -286,7 +338,7 @@ func (c *controller) rules() ui.FormSection {
 }
 
 func (c *controller) editor() ui.FormSection {
-	n, conn := &c.file.Network, &c.file.Connection
+	n := &c.file.Network
 	switch c.tab.Get() {
 	case "本机接入":
 		modes := []string{"socks", "SOCKS5", "tun", "系统 TUN"}
@@ -316,22 +368,7 @@ func (c *controller) editor() ui.FormSection {
 	case "出站方式":
 		return c.outbound()
 	}
-	form := c.gateway()
-	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.BrowserLogin() {
-		form.Footer = "断线后请手动重新连接。"
-		return form
-	}
-	if v := c.file.VPN; v.Protocol == "atrust" && (v.ATrust.LoginMethod == "cert" || v.ATrust.LoginMethod == "qrcode") {
-		form.Footer = "断线后请手动重新连接。"
-		return form
-	}
-	if v := c.file.VPN; v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms" {
-		form.Footer = "手机号登录需要手动输入短信验证码，断线后请手动连接。"
-		return form
-	}
-	form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{Label: "自动重连", TestID: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
-		OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }}})
-	return form
+	return c.gateway()
 }
 
 func protocolName(protocol string) string {

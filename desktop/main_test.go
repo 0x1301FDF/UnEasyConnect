@@ -47,16 +47,49 @@ func TestTraySettings(t *testing.T) {
 	if verify := saved.Connection.TLS.Verify; verify != nil && !*verify {
 		t.Fatal("new profiles must verify gateway certificates")
 	}
+	if window.Find("id:自动重连").Bounds().Origin.Y >= window.Find("高级设置").Bounds().Origin.Y {
+		t.Fatal("advanced settings should follow automatic reconnect")
+	}
+	checkAdvancedHeight := func() {
+		t.Helper()
+		if h := window.Find("高级设置").Bounds().Size.Height; h != 40 {
+			t.Fatalf("advanced settings trigger height = %v, want 40", h)
+		}
+	}
+	checkAdvancedHeight()
 	window.Press("高级设置")
+	checkAdvancedHeight()
+	ignoreY := window.Find("id:忽略网关证书错误").Bounds().Origin.Y
+	pinY := window.Find("id:网关证书指纹").Bounds().Origin.Y
+	caY := window.Find("id:CA 证书路径").Bounds().Origin.Y
+	if ignoreY >= pinY || pinY >= caY {
+		t.Fatalf("expected ignore switch above fingerprint above CA, got y = %v, %v, %v", ignoreY, pinY, caY)
+	}
 	window.Type("id:网关证书指纹", strings.Repeat("af", 32))
 	window.Find("text:有未保存的修改")
-	if window.Enabled("id:CA 证书路径") || window.Enabled("id:忽略网关证书错误") {
-		t.Fatal("conflicting certificate modes enabled")
+	if window.Enabled("id:CA 证书路径") || !window.Enabled("id:忽略网关证书错误") {
+		t.Fatal("fingerprint should disable only the CA field")
 	}
 	window.Press("保存配置")
 	saved, err = client.OpenProfile(path)
 	if err != nil || saved.Connection.TLS.Fingerprint != strings.Repeat("af", 32) {
 		t.Fatal("fingerprint did not round-trip", err)
+	}
+	window.Press("id:忽略网关证书错误")
+	if window.Enabled("id:网关证书指纹") || window.Enabled("id:CA 证书路径") {
+		t.Fatal("ignoring errors should disable both verification fields")
+	}
+	if nsgotest.Target() != "" {
+		window.Screenshot("gateway-disabled")
+	}
+	window.Press("保存配置")
+	saved, err = client.OpenProfile(path)
+	if err != nil || saved.Connection.TLS.Fingerprint != "" {
+		t.Fatal("ignored fingerprint persisted", err)
+	}
+	window.Press("id:忽略网关证书错误")
+	if !window.Enabled("id:网关证书指纹") || window.Enabled("id:CA 证书路径") {
+		t.Fatal("switching back should restore the fingerprint")
 	}
 	window.Clear("id:网关证书指纹")
 	server := httptest.NewTLSServer(nil)
