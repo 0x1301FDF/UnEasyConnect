@@ -390,7 +390,7 @@ func (c *controller) flow() core.Node {
 }
 
 const (
-	headerClass = "h-16 justify-center border-b border-border"
+	headerClass = "h-13 justify-center border-b border-border"
 	footerClass = "h-14 flex-row items-center border-t border-border"
 )
 

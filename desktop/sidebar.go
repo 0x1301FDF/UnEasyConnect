@@ -14,7 +14,8 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 	search := core.NewSignal(cx, "")
 	more := &core.Ref{}
 	return box("w-56 bg-inset border-r border-border",
-		box(headerClass+" py-2", ui.Sidebar{
+		// Center the 32 pt item without making the sidebar's 12 pt bottom inset scrollable.
+		box(headerClass+" overflow-hidden", box("h-11 -mb-3", ui.Sidebar{
 			Sections: []ui.SidebarSection{{Items: []ui.SidebarItem{{ID: "overview", Text: "连接概览", Icon: lucide.LayoutDashboard}}}},
 			Selected: func() string {
 				if c.overview.Get() {
@@ -23,7 +24,7 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 				return ""
 			},
 			OnSelect: func(string) { c.overview.Set(true) },
-		}),
+		})),
 		box("flex-1 pt-4 gap-2",
 			text("我的配置", "px-4 text-sm font-semibold text-text-muted"),
 			core.Dynamic(func(*core.Scope) core.Node {
@@ -53,7 +54,13 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 							continue
 						}
 						item := ui.SidebarItem{ID: path, Text: name, Content: box("flex-1 flex-row items-center gap-2",
-							core.Icon{SVG: lucide.Shield(), Class: "size-4 text-accent"},
+							ui.Icon(lucide.Shield, 16, func() core.Color {
+								c.changes.Get()
+								if s := c.sessions[path]; s != nil && s.state == "已连接" {
+									return cx.Palette().Success
+								}
+								return cx.Palette().TextMuted
+							}),
 							core.Text{ContentFunc: func() string { c.refresh.Get(); return c.name(path) }, MaxLines: 1, Class: "flex-1 text-sm"},
 							core.Dynamic(func(*core.Scope) core.Node {
 								c.changes.Get()

@@ -102,7 +102,7 @@ func TestATrustTunnelCertificate(t *testing.T) {
 		return app.Surface("title:确认网关证书 · office")
 	}
 	prompt().Press("取消连接")
-	main.WaitFor("text:未连接 · 1", 5*time.Second)
+	main.WaitFor("text:1 个配置", 5*time.Second)
 	if after, err := os.ReadFile(path); err != nil || string(after) != data {
 		t.Fatal("cancel changed profile", err)
 	}
@@ -116,7 +116,7 @@ func TestATrustTunnelCertificate(t *testing.T) {
 		t.Fatal("expected a single authenticated tunnel request")
 	}
 	main.Press("断开连接")
-	main.WaitFor("text:未连接 · 1", 5*time.Second)
+	main.WaitFor("text:1 个配置", 5*time.Second)
 	f, err := client.OpenProfile(path)
 	if err != nil {
 		t.Fatal(err)
