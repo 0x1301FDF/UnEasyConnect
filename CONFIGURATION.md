@@ -313,9 +313,15 @@ network:
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `network.tun_routes.mode` | `auto` | `auto` 使用网关下发的路由，`manual` 手动指定网段。 |
-| `network.tun_routes.include` | `[]` | `manual` 时至少填写一个 IPv4 CIDR，例如 `10.20.0.0/16`。不接受默认路由 `0.0.0.0/0`。自动模式下须省略或留空。 |
-| `network.tun_routes.exclude` | `[]` | 需要绕过 VPN 的单个 IPv4 地址列表，两种路由模式均可填写。不能填 CIDR。 |
+| `network.tun_routes.mode` | `auto` | `auto` 使用网关下发的网段和旁路规则，`global` 选择全部 IPv4 网段，`manual` 仅使用自定义网段。 |
+| `network.tun_routes.include` | `[]` | `manual` 时至少填写一个 IPv4 CIDR，例如 `10.20.0.0/16`。填写 `0.0.0.0/0` 可选择全部 IPv4 地址。其他模式保留该列表但不使用。 |
+| `network.tun_routes.exclude` | `[]` | 需要绕过 VPN 的 IPv4 地址或 CIDR 网段列表，三种路由模式均可填写。 |
+
+桌面版在「系统 TUN → 分流规则 → 路由模式」选择「网关下发」「全局代理」或「自定义」。点击「添加」逐条填写，点击行尾的减号删除。网段、排除地址、DNS 服务器、分域后缀和网关证书指纹可用中英文逗号或换行批量粘贴。批量导入域名映射时，在域名栏粘贴多条 `域名=IP`。
+
+客户端自动剔除 `0.0.0.0/8`、`127.0.0.0/8`、`169.254.0.0/16`、`224.0.0.0/3` 和连接网关所需的出口地址。要让局域网直连，可在「排除地址」填写 `192.168.0.0/16` 等网段。
+
+自定义模式不会根据网关域名解析结果追加路由。DNS 独立配置，启用后会为 VPN DNS 服务器补充单机路由，已排除的地址不会用作 VPN DNS。只想使用自定义网段时，可禁用 VPN DNS 或指定网段内的 DNS 服务器。
 
 手动配置只改变本机路由，无法扩大网关授权范围。多条 TUN 连接同时运行时，路由网段不能重叠。
 
@@ -327,7 +333,7 @@ network:
 | `network.dns.servers` | `[]` | 仅 `manual` 时填写，至少一个单播 IPv4 地址。不能使用回环、组播或未指定地址。 |
 | `network.dns.domains` | `[]` | 分域后缀列表，例如 `["internal.example"]`。不加 `*.` 前缀。留空表示不限定域名。 |
 
-禁用 DNS 时，`servers` 和 `domains` 都须省略或留空。EasyConnect 和 aTrust 模板显式选择了 `auto`，TopSAP 模板选择了 `disabled`。TopSAP 在 SOCKS5 或手动路由的 TUN 模式下可独立设置 `network.dns.mode: auto`，无需网关提供可解析的分流 ACL。自动路由仍要求受支持的 ACL。TUN 模式配置系统 DNS，SOCKS5 模式在客户端内解析域名，请在应用中启用通过代理解析域名。
+切换 DNS 模式后会保留手动填写的服务器和分域后缀。仅手动模式使用 `servers`，禁用 DNS 时忽略 `domains`。EasyConnect 和 aTrust 模板显式选择了 `auto`，TopSAP 模板选择了 `disabled`。TopSAP 在 SOCKS5 或手动路由的 TUN 模式下可独立设置 `network.dns.mode: auto`，无需网关提供可解析的分流 ACL。自动路由仍要求受支持的 ACL。TUN 模式配置系统 DNS，SOCKS5 模式在客户端内解析域名，请在应用中启用通过代理解析域名。
 
 以下示例将 `10.20.0.0/16` 交给 TUN，排除 `10.20.0.8`，并让 `internal.example` 及其子域使用内网 DNS。
 
@@ -361,7 +367,7 @@ network:
 
 - 域名精确匹配，不支持通配符。忽略大小写和末尾的点，规范化后不能重复。目标地址不能是回环、链路本地、组播或未指定地址。
 - 先查手动映射，再查 EasyConnect 或 aTrust 网关下发的映射，最后使用已配置的 DNS。禁用 VPN DNS 后映射仍然生效。
-- TUN 下，目标地址必须在本次 VPN 路由范围内，不能是排除地址、旁路地址或 VPN 自身地址。
+- TUN 下，网关下发的映射仅保留路由范围内的可用地址。手动映射的目标地址必须在本次 VPN 路由范围内，不能是排除地址、旁路地址或 VPN 自身地址。
 - aTrust 自动使用资源中明确列出的域名和 IPv4 地址，支持一个域名对应多个地址，跳过通配符和无效地址。
 - Linux TUN 需要系统使用 systemd-resolved，且 `resolvectl` 支持指定 DNS 端口。映射与原有 VPN DNS 共用该网卡的本地解析服务，未命中时只转发给 VPN 路由范围内的 DNS 服务器。
 - Windows TUN 通过 NRPT 为每个映射域名创建精确规则。同一进程的多个连接共用 `127.0.0.53:53`，需要 TCP 和 UDP 端口都可用。端口冲突或组策略阻止规则生效时，连接会报错。

@@ -25,11 +25,11 @@ network:
   # socks_listen: "127.0.0.1:1081"  # socks 模式填写
 
   tun_routes:  # 可选
-    mode: auto  # 可选，默认 auto；auto / manual
-    include: []  # manual 模式填写 IPv4 CIDR
-    exclude: []  # 可选，排除的 IPv4 地址
+    mode: auto  # 可选，默认 auto；auto / global / manual
+    include: []  # manual 模式填写 IPv4 网段，global 模式自动选择全部 IPv4
+    exclude: []  # 可选，排除的 IPv4 地址或 CIDR 网段
 
   dns:  # 可选
     mode: disabled  # 可选，默认 disabled；auto / manual / disabled
     servers: []  # manual 模式填写
-    domains: []  # 可选，分域后缀；disabled 时须为空
+    domains: []  # 可选，分域后缀；disabled 时忽略
