@@ -207,7 +207,7 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 					if err := cfg.session.protect(ip); err != nil {
 						return err
 					}
-					cfg.Exclude += "," + ip.Unmap().String()
+					cfg.sshFirstHop = append(cfg.sshFirstHop, ip.Unmap())
 				}
 			}
 		}

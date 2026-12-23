@@ -403,7 +403,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		if *direct {
 			underlay = *server
 		}
-		p, err := tunPlan(ctx, c, *routes, *dns, *domains, *exclude, underlay)
+		p, err := tunPlan(ctx, c, *routes, *dns, *domains, *exclude, underlay, cfg.sshFirstHop...)
 		if err != nil {
 			return err
 		}

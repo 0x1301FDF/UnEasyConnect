@@ -166,6 +166,46 @@ func TestTUNRouteSources(t *testing.T) {
 	}
 }
 
+func TestTUNDomainRoutesRespectUserExclusions(t *testing.T) {
+	c := &reconnectClient{resources: easyconnect.Resources{
+		Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
+		Bypass: []netip.Prefix{netip.MustParsePrefix("10.0.0.64/28")},
+	}}
+	ip := netip.MustParseAddr
+	const exclude = "10.0.0.8,10.0.0.9/32,10.0.0.16/28,10.0.0.42"
+	// The gateway falls inside a bypassed subnet. One SSH address is
+	// explicitly bypassed too, while the other is only an endpoint.
+	p, err := tunPlan(t.Context(), c, "auto", "", "", exclude, "https://10.0.0.17", ip("10.0.0.42"), ip("10.0.0.43"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added []netip.Addr
+	runtime := tunRuntime{addRoute: func(_ string, addr netip.Addr) error {
+		added = append(added, addr)
+		return nil
+	}}
+	learn := runtime.domainRouteHandler("fake", p)
+	for _, addr := range []netip.Addr{ip("10.0.0.8"), ip("10.0.0.9"), ip("10.0.0.17"), ip("10.0.0.42"), ip("10.0.0.65")} {
+		if p.Contains(addr) {
+			t.Errorf("initial routes include bypassed address %s", addr)
+		}
+		if err := learn(addr); err != nil {
+			t.Errorf("DNS answer for bypassed address %s would stop the tunnel: %v", addr, err)
+		}
+	}
+	if endpoint := ip("10.0.0.43"); p.Contains(endpoint) || learn(endpoint) == nil {
+		t.Fatalf("endpoint %s lost its underlay protection", endpoint)
+	}
+	for _, addr := range []netip.Addr{ip("10.0.0.10"), ip("10.0.1.1"), ip("10.0.1.1")} {
+		if err := learn(addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(added, []netip.Addr{ip("10.0.1.1")}) {
+		t.Fatalf("unexpected DNS routes: %v", added)
+	}
+}
+
 func TestCustomGlobalConfig(t *testing.T) {
 	cfg, err := loadConfig(writeConfig(t, minimalConfig+"  tun_routes:\n    mode: manual\n    include: [0.0.0.0/0]\n    exclude: [192.168.0.0/16, 10.0.0.8]\n"))
 	if err != nil || cfg.Routes != "0.0.0.0/0" || cfg.Exclude != "192.168.0.0/16,10.0.0.8" {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,7 +53,7 @@ func parseExclusion(s string) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("tun_routes.exclude requires IPv4 addresses or CIDRs")
 }
 
-func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, underlay string) (systemtun.Plan, error) {
+func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, underlay string, sshFirstHop ...netip.Addr) (systemtun.Plan, error) {
 	var p systemtun.Plan
 	p.Manual = routes != "auto"
 	var resources easyconnect.Resources
@@ -99,6 +100,8 @@ func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, un
 	if err != nil {
 		return p, err
 	}
+	// The SOCKS listener is local for SSH. Protect the actual first hop too.
+	p.Exclude = append(p.Exclude, sshFirstHop...)
 	for _, v := range strings.Split(exclude, ",") {
 		if strings.TrimSpace(v) == "" {
 			continue
@@ -107,11 +110,9 @@ func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, un
 		if err != nil {
 			return p, err
 		}
-		if prefix.Bits() == 32 {
-			p.Exclude = append(p.Exclude, prefix.Addr())
-		} else {
-			p.Bypass = append(p.Bypass, prefix)
-		}
+		// User exclusions, including /32, are ordinary bypasses. Exclude
+		// identifies VPN endpoints that must stay on the underlying network.
+		p.Bypass = append(p.Bypass, prefix)
 	}
 	return systemtun.Normalize(p)
 }
@@ -126,6 +127,33 @@ type tunRuntime struct {
 	hosts    func(context.Context, vpnClient, *easyconnect.Tunnel, string, systemtun.Plan, map[string][]netip.Addr) (func() error, <-chan error, error)
 	addRoute func(string, netip.Addr) error
 	ticks    <-chan time.Time
+}
+
+func (r tunRuntime) domainRouteHandler(name string, p systemtun.Plan) func(netip.Addr) error {
+	added := map[netip.Addr]bool{}
+	return func(ip netip.Addr) error {
+		if systemtun.IsReserved(ip) {
+			return nil
+		}
+		// Bypass rules already keep the address off the TUN, even if the
+		// gateway or SSH first hop also falls within a bypassed subnet.
+		for _, b := range p.Bypass {
+			if b.Contains(ip) {
+				return nil
+			}
+		}
+		if slices.Contains(p.Exclude, ip) {
+			return fmt.Errorf("domain resolves to excluded VPN underlay")
+		}
+		if p.Contains(ip) || added[ip] {
+			return nil
+		}
+		if err := r.addRoute(name, ip); err != nil {
+			return err
+		}
+		added[ip] = true
+		return nil
+	}
 }
 
 func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, hosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
@@ -181,33 +209,7 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 		return &stopReconnectError{err}
 	}
 	if t.Policy != nil && !p.Manual {
-		added := map[netip.Addr]bool{}
-		t.Policy.SetRouteHandler(func(ip netip.Addr) error {
-			if systemtun.IsReserved(ip) {
-				return nil
-			}
-			for _, b := range p.Bypass {
-				if b.Contains(ip) {
-					return nil
-				}
-			}
-			for _, e := range p.Exclude {
-				if ip == e {
-					return fmt.Errorf("domain resolves to excluded VPN underlay")
-				}
-			}
-			if p.Contains(ip) {
-				return nil
-			}
-			if added[ip] {
-				return nil
-			}
-			if err := runtime.addRoute(session.name, ip); err != nil {
-				return err
-			}
-			added[ip] = true
-			return nil
-		})
+		t.Policy.SetRouteHandler(runtime.domainRouteHandler(session.name, p))
 		defer t.Policy.SetRouteHandler(nil)
 	}
 	defer func() { err = joinCleanup(err, session.close()) }()

@@ -34,6 +34,7 @@ type Config struct {
 	profilePath    string
 	revision       [32]byte
 	session        *session
+	sshFirstHop    []netip.Addr
 	SSH            SSHOptions
 	Reconnect      bool
 	Hosts          map[string][]netip.Addr
