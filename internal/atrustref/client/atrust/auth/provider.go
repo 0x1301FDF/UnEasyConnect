@@ -35,6 +35,10 @@ func (p providerConfigs) config(kind string) json.RawMessage {
 func (i *AuthInfo) prepareProvider(host string, defaults providerConfigs) {
 	raw := i.config(i.AuthType)
 	i.providerConfigs = providerConfigs{}
+	if i.AuthType == "auth/qywechat" {
+		i.prepareWeCom(host, raw, defaults.QyWechatQrcodeConf)
+		return
+	}
 	if i.LoginURL != "" {
 		return
 	}
@@ -42,11 +46,11 @@ func (i *AuthInfo) prepareProvider(host string, defaults providerConfigs) {
 		raw = defaults.config(i.AuthType)
 	}
 	var p struct {
-		Require                                                   string `json:"require_url"`
-		Redirect                                                  string `json:"redirect_uri"`
-		Response                                                  string `json:"response_type"`
-		AppID, AgentID, AppKey, State, Scope, AuthType, EmbedMode string
-		ClientID                                                  string `json:"client_id"`
+		Require                                          string `json:"require_url"`
+		Redirect                                         string `json:"redirect_uri"`
+		Response                                         string `json:"response_type"`
+		AppID, AppKey, State, Scope, AuthType, EmbedMode string
+		ClientID                                         string `json:"client_id"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil || p.State == "" {
 		return
@@ -69,12 +73,6 @@ func (i *AuthInfo) prepareProvider(host string, defaults providerConfigs) {
 		q.Set("scope", p.Scope)
 	}
 	switch i.AuthType {
-	case "auth/qywechat":
-		if p.AppID == "" || p.AgentID == "" {
-			return
-		}
-		q.Set("appid", p.AppID)
-		q.Set("agentid", p.AgentID)
 	case "auth/dingtalk":
 		if p.AppID != "" {
 			q.Set("appid", p.AppID)

@@ -96,7 +96,7 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
 				return authchallenge.ExternalLoginResponse{}, errors.New("aTrust 浏览器登录需要手动连接")
 			}
-			value, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL})
+			value, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL, WeCom: c.method == "qywechat"})
 			return authchallenge.ExternalLoginResponse{CallbackURL: strings.TrimSpace(value)}, err
 		},
 		TextCaptcha: func(ch authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
@@ -181,31 +181,44 @@ func LoginMethodName(kind string) string {
 	}
 }
 
-func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (string, error) {
+type loginTarget struct {
+	domain, authID string
+}
+
+func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (loginTarget, error) {
 	kind := AuthType(c.method)
-	var domains, labels []string
-	seen := map[string]bool{}
+	var domains []loginTarget
+	var labels []string
+	seen := map[loginTarget]bool{}
 	var entryErr error
 	for _, item := range infos {
-		if item.AuthType != kind || seen[item.LoginDomain] {
+		key := loginTarget{domain: item.LoginDomain}
+		// The next authConfig may reorder instances and will issue a fresh state.
+		if kind == "auth/qywechat" {
+			key.authID = item.AuthID
+		}
+		if item.AuthType != kind || seen[key] {
 			continue
 		}
 		if err := item.ExternalLoginError(); err != nil {
 			entryErr = err
 			continue
 		}
-		seen[item.LoginDomain] = true
-		domains = append(domains, item.LoginDomain)
+		seen[key] = true
+		domains = append(domains, key)
 		label := item.LoginDomain
 		if item.AuthName != "" && item.AuthName != label {
 			label = item.AuthName + " (" + label + ")"
 		}
 		labels = append(labels, displayLabel(label))
 	}
+	if kind == "auth/qywechat" {
+		diagnostic.Printf(ctx, "atrust.qywechat selection=auto available=%d", len(domains))
+	}
 	switch len(domains) {
 	case 0:
 		if entryErr != nil {
-			return "", entryErr
+			return loginTarget{}, entryErr
 		}
 		var methods []string
 		for _, info := range infos {
@@ -215,22 +228,22 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 			}
 		}
 		if len(methods) == 0 {
-			return "", errors.New("aTrust 网关未返回登录方式")
+			return loginTarget{}, errors.New("aTrust 网关未返回登录方式")
 		}
-		return "", errors.New("aTrust 网关未提供" + LoginMethodName(kind) + "登录，可用方式：" + strings.Join(methods, "、"))
+		return loginTarget{}, errors.New("aTrust 网关未提供" + LoginMethodName(kind) + "登录，可用方式：" + strings.Join(methods, "、"))
 	case 1:
 		return domains[0], nil
 	}
 	if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
-		return "", errors.New("多个认证域，请配置 vpn.atrust.auth_domain")
+		return loginTarget{}, errors.New("多个认证域，请配置 vpn.atrust.auth_domain")
 	}
 	answer, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "domain", Choices: labels, Required: 1})
 	if err != nil {
-		return "", err
+		return loginTarget{}, err
 	}
 	index, err := strconv.Atoi(strings.TrimSpace(answer))
 	if err != nil || index < 1 || index > len(domains) {
-		return "", errors.New("认证域选择无效")
+		return loginTarget{}, errors.New("认证域选择无效")
 	}
 	return domains[index-1], nil
 }
@@ -269,13 +282,13 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		return errors.New("未知的 aTrust 登录方式")
 	}
 	c.session = c.newSession(ctx)
-	domain := c.domain
-	if domain == "" && c.method != "one_key" && c.method != "portal" {
+	target := loginTarget{domain: c.domain}
+	if target.domain == "" && c.method != "one_key" && c.method != "portal" {
 		infos, err := c.session.GetAuthInfoList()
 		if err != nil {
 			return err
 		}
-		domain, err = c.chooseDomain(ctx, infos)
+		target, err = c.chooseDomain(ctx, infos)
 		if err != nil {
 			return err
 		}
@@ -284,11 +297,12 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if err != nil || len(b) != 16 {
 		return errors.New("invalid aTrust device ID")
 	}
-	method, err := auth.NewLoginMethod(auth.LoginMethodOptions{AuthType: AuthType(c.method), Username: user, Password: password, Phone: user, Domain: domain})
+	method, err := auth.NewLoginMethod(auth.LoginMethodOptions{AuthType: AuthType(c.method), Username: user, Password: password, Phone: user, Domain: target.domain})
 	if err != nil {
 		return err
 	}
 	result, err := c.session.Login(method, auth.LoginOptions{
+		SelectedAuthID: target.authID,
 		CaptchaType:    c.captchaType,
 		PasswordChange: c.PasswordChange, Certificate: c.opts.Certificate,
 		DeviceID:         c.device,
@@ -300,7 +314,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if err != nil {
 		return err
 	}
-	c.domain = domain
+	c.domain = target.domain
 	c.login = result
 	return nil
 }

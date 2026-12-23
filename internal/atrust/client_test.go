@@ -125,7 +125,7 @@ func TestPasswordDomains(t *testing.T) {
 	if _, err := c.chooseDomain(t.Context(), infos[:1]); err == nil {
 		t.Fatal("missing password domain")
 	}
-	if got, err := c.chooseDomain(t.Context(), infos[:3]); err != nil || got != "a" {
+	if got, err := c.chooseDomain(t.Context(), infos[:3]); err != nil || got.domain != "a" {
 		t.Fatal("single distinct domain", err)
 	}
 	if _, err := c.chooseDomain(t.Context(), infos); err == nil {

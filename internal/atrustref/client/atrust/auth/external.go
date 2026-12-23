@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 func sameGateway(u *url.URL, host string) bool {
@@ -40,6 +41,9 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 	if override != "" {
 		path = override
 	}
+	trace := func(result string) {
+		diag.Printf(s.ctx, "atrust.callback method=%s result=%s", diag.Endpoint(path), result)
+	}
 	var state string
 	if callback == "" {
 		if s.nonInteractive || s.challengeHandler == nil {
@@ -52,30 +56,45 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 		}
 		answer, err := s.challengeHandler.HandleExternalLogin(authchallenge.ExternalLoginChallenge{Kind: kind, LoginURL: loginURL, Message: "请输入本次登录的完整回调地址"})
 		if err != nil {
+			trace(diag.Result(err))
 			return err
 		}
 		callback = strings.TrimSpace(answer.CallbackURL)
 		if callback == "" {
+			trace("canceled")
 			return context.Canceled
 		}
 	}
 	u, err := url.Parse(callback)
-	if err != nil || !sameGateway(u, s.baseHost) || u.EscapedPath() != path || strings.Contains(callback, "#") {
+	if err != nil || !sameGateway(u, s.baseHost) || strings.Contains(callback, "#") {
+		trace("invalid_gateway")
+		return errors.New("回调地址必须属于当前 HTTPS 网关并匹配 " + path)
+	}
+	if u.EscapedPath() != path {
+		trace("path_mismatch")
 		return errors.New("回调地址必须属于当前 HTTPS 网关并匹配 " + path)
 	}
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q[field]) != 1 || strings.TrimSpace(q.Get(field)) == "" || q.Has("error") || len(q["sfDomain"]) > 1 || len(q["state"]) > 1 {
+	if q.Has("error") {
+		trace("provider_error")
+		return errors.New("第三方登录未获授权，请重新登录")
+	}
+	if err != nil || len(q[field]) != 1 || strings.TrimSpace(q.Get(field)) == "" || len(q["sfDomain"]) > 1 || len(q["state"]) > 1 {
+		trace("invalid_parameters")
 		return errors.New("登录已取消或回调参数无效，请重新登录")
 	}
 	if q.Has("sfDomain") && q.Get("sfDomain") != domain {
+		trace("domain_mismatch")
 		return errors.New("回调认证域与所选认证域不一致")
 	}
 	if state != "" && q.Get("state") != state {
+		trace("state_mismatch")
 		return errors.New("OAuth2 回调与本次登录不匹配")
 	}
 	// Rebuild the destination from the configured gateway, including its port.
 	req, err := http.NewRequest(http.MethodGet, s.baseURL+path+"?"+u.RawQuery, nil)
 	if err != nil {
+		trace("invalid_request")
 		return errors.New("回调地址无效")
 	}
 	req.Header.Set("User-Agent", UserAgent)
@@ -85,6 +104,7 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := s.requestWithClient(&client, req)
 	if err != nil {
+		trace(diag.Result(err))
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
 		}
@@ -92,12 +112,15 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusFound {
+		trace("rejected")
 		return fmt.Errorf("aTrust 未接受回调，授权可能已过期（HTTP %d），请重新登录", resp.StatusCode)
 	}
-	step, err := parsePortalStep(resp.Header.Get("Location"), s.baseHost)
+	step, err := parsePortalStep(resp.Header.Get("Location"), s.baseHost, path == weComCallback)
 	if err != nil {
+		trace("invalid_portal_result")
 		return errors.New("aTrust 未返回有效的登录票据，请重新登录")
 	}
+	trace("accepted")
 	s.nextStep = step
 	_, _, err = s.authConfig(true, false)
 	return err
@@ -105,6 +128,9 @@ func (s *Session) externalCallback(kind authchallenge.ExternalLoginKind, loginUR
 
 // ExternalLoginError lets a probe report unusable login entries without revealing their URLs.
 func (info AuthInfo) ExternalLoginError() error {
+	if info.weComProblem != "" {
+		return weComError(info.weComProblem)
+	}
 	var kind authchallenge.ExternalLoginKind
 	switch info.AuthType {
 	case "auth/cas":

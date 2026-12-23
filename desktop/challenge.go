@@ -20,18 +20,32 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
+	"uneasyconnect/internal/atrust/wecom"
 	"uneasyconnect/internal/easyconnect"
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
+	if ch.LoginURL != "" || ch.WeCom {
+		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+			return "", errors.New("无效的登录地址")
+		}
+	}
+	if ch.WeCom && wecom.IsSDK(ch.LoginURL) {
+		if page, err := wecom.Start(ctx, ch.LoginURL); err == nil {
+			defer page.Close()
+			return c.promptChallenge(ctx, path, ch, page)
+		}
+	}
+	return c.promptChallenge(ctx, path, ch, nil)
+}
+
+func (c *controller) promptChallenge(ctx context.Context, path string, ch easyconnect.Challenge, page *wecom.Page) (string, error) {
 	label := map[string]string{"one_key": "一键登录", "portal": "浏览器会话交接", "alert": "网关策略告警", "qrcode": "扫码登录", "test-device": "设备验证", "cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "custom-token": "自定义令牌码", "bind-totp": "绑定动态口令", "radius": "RADIUS 口令", "secondary": "选择二次认证方式", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
 	if ch.CanSwitchCaptcha && ch.Kind == "captcha" {
 		label = "字符验证码"
 	}
-	if ch.LoginURL != "" {
-		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
-			return "", errors.New("无效的登录地址")
-		}
+	if ch.WeCom && ch.Kind == "oauth2" {
+		label = "企业微信登录"
 	}
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
@@ -88,7 +102,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		}
 		win = c.openWindow(opts, func(cx *core.Scope) core.Node {
 			var answer string
-			stop := context.AfterFunc(ctx, func() { c.app.Post(func() { win.Close() }) })
+			stop := context.AfterFunc(ctx, func() { cx.Post(func() { win.Close() }) })
 			cx.Cleanup(func() {
 				stop()
 				if c.sessions[path] == s && s.state == "等待验证" {
@@ -166,10 +180,30 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				if ch.Kind == "portal" {
 					body.Children = append(body.Children, button("打开网关门户，登录并启动官方客户端", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }))
 				}
+			} else if page != nil {
+				field = "完整回调地址"
+				body.Children = append(body.Children,
+					text("请用企业微信扫码，在手机上确认后将自动继续登录。", "text-sm"),
+					button("打开扫码页面", true, nil, func() { cx.OpenURL(page.URL, nil) }),
+					text("若未自动继续，可粘贴本次登录的完整 HTTPS 网关回调地址。请勿分享回调地址。", "text-sm"))
+				watchWeComPage(cx, page, func(callback string) {
+					if ctx.Err() != nil {
+						return
+					}
+					if callback == "" {
+						action = errors.New("企业微信扫码已超时，请重新登录")
+					}
+					answer = callback
+					win.Close()
+				})
 			} else if ch.LoginURL != "" {
 				field = "完整回调地址"
 				login, _ := url.Parse(ch.LoginURL)
-				body.Children = append(body.Children, text("核对登录站点后在浏览器中登录。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。", "text-sm"), text(login.Host, "text-sm font-semibold"), box("flex-row gap-2", button("前往浏览器登录", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) })))
+				hint := "核对登录站点后在浏览器中登录。完成认证后，将本次 HTTPS 网关回调地址粘贴到下方。请勿分享回调地址。"
+				if ch.WeCom {
+					hint = "核对登录站点后，在浏览器中用企业微信登录，再粘贴本次登录的完整 HTTPS 网关回调地址。请勿分享登录链接或回调地址。"
+				}
+				body.Children = append(body.Children, text(hint, "text-sm"), text(login.Host, "text-sm font-semibold"), box("flex-row gap-2", button("前往浏览器登录", true, nil, func() { cx.OpenURL(ch.LoginURL, nil) }), button("复制登录链接", false, nil, func() { cx.SetClipboard(ch.LoginURL) })))
 			}
 			body.Children = append(body.Children, ui.FormField{Title: field, Input: base.Input{TestID: field, AutoFocus: true, NoAutoCorrect: true, Masked: ch.Kind != "captcha", OnChange: input.Set, OnSubmit: func(v string) { input.Set(v); submit() }}})
 			actions := box("flex-row justify-end gap-2")
@@ -204,6 +238,19 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		}
 		return answer, nil
 	}
+}
+
+// The window owns the listener. Closing it also discards queued callbacks
+// after a manual answer or cancellation.
+func watchWeComPage(cx *core.Scope, page *wecom.Page, receive func(string)) {
+	done := cx.Context().Done()
+	go func() {
+		select {
+		case <-done:
+		case callback := <-page.Callback:
+			cx.Post(func() { receive(callback) })
+		}
+	}()
 }
 
 // Give each module an integer number of pixels and a four-module quiet zone.

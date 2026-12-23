@@ -184,12 +184,14 @@ func (b *releaseOnClose) Close() error {
 
 type AuthInfo struct {
 	providerConfigs
-	LoginDomain string `json:"loginDomain"`
-	AuthID      string `json:"authId"`
-	AuthType    string `json:"authType"`
-	AuthName    string `json:"authName"`
-	SubType     string `json:"subType"`
-	LoginURL    string `json:"loginUrl"`
+	weComSource  string
+	weComProblem string
+	LoginDomain  string `json:"loginDomain"`
+	AuthID       string `json:"authId"`
+	AuthType     string `json:"authType"`
+	AuthName     string `json:"authName"`
+	SubType      string `json:"subType"`
+	LoginURL     string `json:"loginUrl"`
 }
 
 type PasswordChange struct {
@@ -198,6 +200,7 @@ type PasswordChange struct {
 	Saved  func(string)
 }
 type LoginOptions struct {
+	SelectedAuthID   string
 	CaptchaType      string
 	PasswordChange   *PasswordChange
 	Certificate      *tls.Certificate
@@ -481,6 +484,9 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	}
 	for _, authInfo := range authInfoList {
 		if authInfo.AuthType == method.AuthType() && authInfo.LoginDomain == method.LoginDomain() {
+			if opts.SelectedAuthID != "" && authInfo.AuthID != opts.SelectedAuthID {
+				continue
+			}
 			if err := authInfo.ExternalLoginError(); needsURL && err != nil {
 				entryErr = err
 				continue
@@ -490,6 +496,13 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 		}
 	}
 	if foundAuthInfo == nil {
+		if method.AuthType() == "auth/qywechat" {
+			if entryErr == nil {
+				diag.Printf(s.ctx, "atrust.qywechat selection=not_found by_id=%t", opts.SelectedAuthID != "")
+				return LoginResult{}, errors.New("未找到所选的企业微信登录入口，请重新检测网关并核对认证域")
+			}
+			diag.Printf(s.ctx, "atrust.qywechat selection=invalid_entry")
+		}
 		if entryErr != nil {
 			return LoginResult{}, entryErr
 		}

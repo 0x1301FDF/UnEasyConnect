@@ -124,6 +124,8 @@ func (c *controller) gateway() ui.FormSection {
 		form.Children = append(form.Children, gatewayHint("请在高级设置中填写证书及私钥路径。"))
 	case v.Protocol == "atrust" && (v.ATrust.LoginMethod == "one_key" || v.ATrust.LoginMethod == "portal"):
 		form.Children = append(form.Children, gatewayHint("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。"))
+	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qywechat":
+		form.Children = append(form.Children, gatewayHint("连接时在本机浏览器打开扫码页，用企业微信扫码确认登录。"))
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
 		form.Children = append(form.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
 	default:

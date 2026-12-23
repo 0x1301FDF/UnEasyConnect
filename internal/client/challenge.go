@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/term"
 	"image/png"
 	"io"
 	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
+	"uneasyconnect/internal/atrust/wecom"
 	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
@@ -95,6 +97,23 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		return prompt.read(ctx, fd)
 	}
 	if ch.LoginURL != "" {
+		if !term.IsTerminal(int(os.Stderr.Fd())) {
+			return "", errors.New("请在交互式终端显示登录链接，不能重定向到文件")
+		}
+		if ch.WeCom && wecom.IsSDK(ch.LoginURL) && os.Getenv("SSH_CONNECTION") == "" {
+			if page, err := wecom.Start(ctx, ch.LoginURL); err == nil {
+				defer page.Close()
+				fmt.Fprintf(os.Stderr, "请在本机浏览器中打开以下链接，用企业微信扫码确认后将自动继续。请勿分享链接。\n%s\n", page.URL)
+				callback := <-page.Callback
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				if callback == "" {
+					return "", errors.New("企业微信扫码已超时，请重新登录")
+				}
+				return callback, nil
+			}
+		}
 		fmt.Fprintf(os.Stderr, "请核对登录站点并在浏览器中打开以下链接：\n%s\n粘贴本次登录的完整 HTTPS 网关回调地址（输入隐藏，留空取消，请勿分享）：", ch.LoginURL)
 		return prompt.read(ctx, fd)
 	}

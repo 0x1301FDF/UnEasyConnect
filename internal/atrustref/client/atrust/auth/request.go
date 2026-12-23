@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"uneasyconnect/internal/atrust/wecom"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
 	diag "uneasyconnect/internal/diagnostic"
@@ -138,7 +139,7 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 		if err := s.checkAntiMITMAuthConfig(ctx, resp, re.Data.AntiMITM, responseCSRFToken); err != nil {
 			// Official desktop and Android clients report this through their
 			// event/UI layer, but their authentication callers continue.
-			diag.Printf(s.ctx, "atrust.gateway_check result=%s", diag.Result(err))
+			diag.Printf(s.ctx, "atrust.gateway_check result=%s action=continue", diag.Result(err))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -165,6 +166,13 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	for i := range re.Data.AuthServerInfoList {
 		info := &re.Data.AuthServerInfoList[i]
 		info.prepareProvider(s.baseHost, re.Data.providerConfigs)
+		if info.AuthType == "auth/qywechat" && needTicket {
+			result := info.weComProblem
+			if result == "" {
+				result = "ok"
+			}
+			diag.Printf(s.ctx, "atrust.qywechat index=%d source=%s result=%s sdk=%t", i, info.weComSource, result, wecom.IsSDK(info.LoginURL))
+		}
 	}
 	return isLogin, re.Data.AuthServerInfoList, nil
 }
@@ -748,18 +756,43 @@ func (s *Session) checkCode() ([]byte, error) {
 	return body, nil
 }
 
-func parsePortalStep(redirectLocation, baseHost string) (authStep, error) {
+func parsePortalStep(redirectLocation, baseHost string, weCom bool) (authStep, error) {
 	redirectURL, err := url.Parse(redirectLocation)
-	if err != nil || !sameGateway(redirectURL, baseHost) || redirectURL.EscapedPath() != "/portal/shortcut.html" {
+	if err != nil || strings.Contains(redirectLocation, "#") {
+		return authStep{}, fmt.Errorf("aTrust 登录跳转地址无效")
+	}
+	// qrcode_middle.html is a gateway response to the verified callback.
+	// Never accept a portal URL pasted into the browser challenge itself.
+	middle := weCom && redirectURL.EscapedPath() == "/portal/qrcode_middle.html"
+	if middle && strings.HasPrefix(redirectLocation, "/portal/") {
+		redirectURL.Scheme, redirectURL.Host = "https", baseHost
+	}
+	if !sameGateway(redirectURL, baseHost) || !middle && redirectURL.EscapedPath() != "/portal/shortcut.html" {
 		return authStep{}, fmt.Errorf("aTrust 登录跳转地址与网关不匹配")
 	}
 	queries, err := url.ParseQuery(redirectURL.RawQuery)
-	if err != nil || len(queries["data"]) != 1 {
+	if err != nil || len(queries["data"]) > 1 || !middle && !queries.Has("data") {
 		return authStep{}, fmt.Errorf("aTrust 登录跳转缺少有效的认证结果")
 	}
 	var data authStepData
-	if err := json.Unmarshal([]byte(queries.Get("data")), &data); err != nil {
-		return authStep{}, err
+	if queries.Has("data") {
+		if err := json.Unmarshal([]byte(queries.Get("data")), &data); err != nil {
+			return authStep{}, err
+		}
+	}
+	if middle {
+		if len(queries["type"]) > 1 || queries.Get("type") == "common_error" || queries.Has("error") {
+			return authStep{}, fmt.Errorf("企业微信扫码认证失败")
+		}
+		// The scan page also receives scalar fields alongside the JSON object.
+		for name, dst := range map[string]*string{"ticket": &data.Ticket, "nextService": &data.NextService, "authId": &data.AuthID, "taskId": &data.TaskID} {
+			if queries.Has(name) {
+				if len(queries[name]) != 1 || *dst != "" && *dst != queries.Get(name) {
+					return authStep{}, fmt.Errorf("企业微信扫码认证结果冲突")
+				}
+				*dst = queries.Get(name)
+			}
+		}
 	}
 	if data.Ticket == "" && data.NextService == "" {
 		return authStep{}, fmt.Errorf("invalid portal data")

@@ -65,6 +65,7 @@ type Challenge struct {
 	Message          string
 	CanRebindTOTP    bool
 	LoginURL         string
+	WeCom            bool // Enterprise WeChat uses a browser QR challenge.
 	Recipient        string
 	Kind             string
 	Image            []byte
