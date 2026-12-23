@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"uneasyconnect/internal/diagnostic"
 )
 
 func TestDebugReport(t *testing.T) {
@@ -30,7 +33,8 @@ func TestDebugReport(t *testing.T) {
 		var out bytes.Buffer
 		report := filepath.Join(t.TempDir(), "report.txt")
 		args := []string{"debug", cmd, "-config", path, "-debug-log", report}
-		err := Run(t.Context(), args, &out)
+		ctx := diagnostic.WithVersion(t.Context(), "v1.2.3-rc.1")
+		err := Run(ctx, args, &out)
 		if cmd == "probe" && (err != nil || !json.Valid(out.Bytes())) {
 			t.Fatal(err, out.String())
 		}
@@ -42,7 +46,12 @@ func TestDebugReport(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(data)
-		for _, v := range []string{"[DEBUG] session=", "session.start", "protocol=atrust", "endpoint=public/authConfig", "status=200", "elapsed_ms=", "session.end"} {
+		header, _, _ := strings.Cut(s, "\n")
+		want := "session.start version=v1.2.3-rc.1 os=" + runtime.GOOS + " arch=" + runtime.GOARCH + " protocol=atrust"
+		if !strings.Contains(header, want) {
+			t.Fatal(header)
+		}
+		for _, v := range []string{"[DEBUG] session=", "endpoint=public/authConfig", "status=200", "elapsed_ms=", "session.end"} {
 			if !strings.Contains(s, v) {
 				t.Fatal(v, s)
 			}
@@ -58,5 +67,17 @@ func TestDebugReport(t *testing.T) {
 		if Run(t.Context(), args, &out) == nil {
 			t.Fatal("overwrote existing report")
 		}
+	}
+}
+
+func TestInvalidProtocolIsNotShared(t *testing.T) {
+	path := writeConfig(t, strings.Replace(minimalConfig, "easyconnect", "private-value", 1))
+	report := filepath.Join(t.TempDir(), "report.txt")
+	if Run(t.Context(), []string{"-config", path, "-debug-log", report}, &bytes.Buffer{}) == nil {
+		t.Fatal("invalid protocol accepted")
+	}
+	data, err := os.ReadFile(report)
+	if err != nil || !bytes.Contains(data, []byte("protocol=unknown")) || bytes.Contains(data, []byte("private-value")) {
+		t.Fatal(err, string(data))
 	}
 }

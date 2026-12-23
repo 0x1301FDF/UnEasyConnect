@@ -16,7 +16,7 @@ func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestDoDoesNotShareURLOrRawErrors(t *testing.T) {
 	var got strings.Builder
-	ctx := Start(WithSink(context.Background(), func(s string) { got.WriteString(s) }))
+	ctx := Start(WithSink(context.Background(), func(s string) { got.WriteString(s) }), "atrust")
 	req, _ := http.NewRequest("GET", "https://private-host/private-path?ticket=private-token", nil)
 	req.Header.Set("Authorization", "private-header")
 	_, err := Do(ctx, &http.Client{Transport: failTransport{}}, req)

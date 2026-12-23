@@ -1,12 +1,14 @@
 package main
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"uneasyconnect/internal/diagnostic"
 )
 
 func TestCopyReport(t *testing.T) {
@@ -19,19 +21,35 @@ func TestCopyReport(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		c = start(cx, dir)
 		c.log("office.yaml", "[DEBUG] private-error")
-		c.recordReport("other.yaml", "other session")
-		c.recordReport("office.yaml", "[DEBUG] example")
+		diagnostic.Start(c.reportContext(t.Context(), "other.yaml"), "atrust")
+		ctx := diagnostic.Start(c.reportContext(t.Context(), "office.yaml"), "topsec")
+		diagnostic.Printf(ctx, "example")
 		c.showLogs("office.yaml")
 	}, opts...)
 	win := app.Surface("title:会话日志 · office")
 	win.Press("DEBUG")
-	win.Find("text:[DEBUG] example")
+	win.Find("text:protocol=topsec")
 	win.Press("复制报障日志")
 	win.Find("text:已复制 DEBUG 日志")
 	var got string
 	app.Post(func() { c.app.ReadClipboard(func(s string) { got = s }) })
 	app.Advance(50 * time.Millisecond)
-	if got != "[DEBUG] example" || strings.Contains(got, "private") {
+	header, _, _ := strings.Cut(got, "\n")
+	want := "session.start version=" + currentVersion() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH + " protocol=topsec"
+	if !strings.Contains(header, want) || !strings.HasSuffix(got, " example") || strings.Count(got, "\n") != 1 || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+}
+
+func TestReportRestoresTruncatedSessionHeaders(t *testing.T) {
+	entries := []reportLine{
+		{"start A", "A1"},
+		{"start B", "start B"},
+		{"start C", "C1"},
+		{"start B", "B1"},
+		{"start A", "A2"},
+	}
+	if got := reportText(entries); got != "start A\nA1\nstart B\nstart C\nC1\nB1\nA2" {
 		t.Fatal(got)
 	}
 }

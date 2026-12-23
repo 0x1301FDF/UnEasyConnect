@@ -130,7 +130,7 @@ func TestCaptchaActionDiagnostics(t *testing.T) {
 		want   string
 	}{{easyconnect.ErrSwitchCaptcha, "switch"}, {easyconnect.ErrRefreshCaptcha, "refresh"}} {
 		var log strings.Builder
-		ctx := diagnostic.Start(diagnostic.WithSink(t.Context(), func(line string) { log.WriteString(line) }))
+		ctx := diagnostic.Start(diagnostic.WithSink(t.Context(), func(line string) { log.WriteString(line) }), "atrust")
 		manager := Manager{ChallengeUI: challengePromptFunc(func(easyconnect.Challenge) (string, error) { return "secret-answer", tc.action })}
 		cfg := Config{session: &session{manager: &manager}}
 		_, err := cfg.challenge(ctx, easyconnect.Challenge{Kind: "captcha", CanSwitchCaptcha: true})

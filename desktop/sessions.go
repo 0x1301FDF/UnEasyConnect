@@ -175,12 +175,41 @@ func (c *controller) log(path, line string) {
 }
 
 func (c *controller) reportContext(ctx context.Context, path string) context.Context {
-	return diagnostic.WithSink(ctx, func(line string) { c.app.Post(func() { c.recordReport(path, line) }) })
+	ctx = diagnostic.WithVersion(ctx, currentVersion())
+	// Each connection or probe gets its own sink, starting with session.start.
+	var header string
+	return diagnostic.WithSink(ctx, func(line string) {
+		c.app.Post(func() {
+			if header == "" {
+				header = line
+			}
+			c.recordReport(path, reportLine{header, line})
+		})
+	})
+}
+
+type reportLine struct{ header, text string }
+
+// Restore a session's header once if it scrolled out of the bounded history.
+// The combined report can contain interleaved sessions with different protocols.
+func reportText(entries []reportLine) string {
+	seen := make(map[string]bool)
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !seen[entry.header] {
+			if entry.header != entry.text {
+				lines = append(lines, entry.header)
+			}
+			seen[entry.header] = true
+		}
+		lines = append(lines, entry.text)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Reports have their own bounded history. Raw output, including errors that
 // look like DEBUG lines, must never enter the shareable clipboard payload.
-func (c *controller) recordReport(path, line string) {
+func (c *controller) recordReport(path string, line reportLine) {
 	for _, key := range []string{"", path} {
 		lines := append(c.reports[key], line)
 		if len(lines) > 500 {
@@ -201,7 +230,7 @@ func (c *controller) showLogs(path string) {
 		scroll := &core.Ref{}
 		debugView := core.NewSignal(cx, false)
 		copied := core.NewSignal(cx, false)
-		report := core.NewMemo(cx, func() string { c.reportVersion.Get(); return strings.Join(c.reports[path], "\n") })
+		report := core.NewMemo(cx, func() string { c.reportVersion.Get(); return reportText(c.reports[path]) })
 		content := core.NewMemo(cx, func() string {
 			if debugView.Get() {
 				if v := report.Get(); v != "" {

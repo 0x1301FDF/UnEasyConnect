@@ -30,7 +30,7 @@ func (p Profile) PrepareProbe(path string) (func(context.Context) (string, error
 	}
 	cfg.probeSummary = true
 	return func(ctx context.Context) (string, error) {
-		ctx = diagnostic.Start(ctx)
+		ctx = diagnostic.Start(ctx, cfg.Protocol)
 		var out strings.Builder
 		err := connect(ctx, cfg, path, &out, nil)
 		if err == nil {

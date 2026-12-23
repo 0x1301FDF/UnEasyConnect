@@ -91,14 +91,15 @@ func (s *session) release() {
 // Connect runs until the caller cancels ctx or the session terminates.
 // observe receives the bound SOCKS address when ready, or an empty address for TUN.
 func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, observe func(ready bool, listen string)) (result error) {
-	ctx = diag.Start(ctx)
 	defer func() { diag.Printf(ctx, "session.end result=%s", diag.Result(result)) }()
 	s, err := m.acquire(path)
 	if err != nil {
+		ctx = diag.Start(ctx, "")
 		return err
 	}
 	defer s.release()
 	cfg, err := loadConfig(path)
+	ctx = diag.Start(ctx, cfg.Protocol)
 	diag.Printf(ctx, "config.load result=%s", diag.Result(err))
 	if err != nil {
 		return err

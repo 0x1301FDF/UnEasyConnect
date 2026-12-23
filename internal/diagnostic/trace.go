@@ -21,6 +21,7 @@ import (
 )
 
 type sinkKey struct{}
+type versionKey struct{}
 type traceKey struct{}
 type trace struct {
 	id   uint64
@@ -35,25 +36,40 @@ func WithSink(ctx context.Context, emit func(string)) context.Context {
 	return context.WithValue(ctx, sinkKey{}, emit)
 }
 
-func Start(ctx context.Context) context.Context {
+// WithVersion supplies the application's version independently of the Go module version.
+func WithVersion(ctx context.Context, version string) context.Context {
+	return context.WithValue(ctx, versionKey{}, version)
+}
+
+func Start(ctx context.Context, protocol string) context.Context {
 	emit, _ := ctx.Value(sinkKey{}).(func(string))
 	if emit == nil {
 		return ctx
 	}
 	t := &trace{id: next.Add(1), emit: emit}
 	ctx = context.WithValue(ctx, traceKey{}, t)
-	version := "dev"
+	// A failed config load may have left an unvalidated value in protocol.
+	switch protocol {
+	case "easyconnect", "atrust", "topsec":
+	default:
+		protocol = "unknown"
+	}
+	version, _ := ctx.Value(versionKey{}).(string)
+	build := "dev"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		if v := info.Main.Version; v != "" && v != "(devel)" {
-			version = v
+			build = v
 		}
 		for _, s := range info.Settings {
 			if s.Key == "vcs.revision" {
-				version += "@" + s.Value[:min(12, len(s.Value))]
+				build += "@" + s.Value[:min(12, len(s.Value))]
 			}
 		}
 	}
-	Printf(ctx, "session.start os=%s arch=%s go=%s build=%s", runtime.GOOS, runtime.GOARCH, runtime.Version(), version)
+	if version == "" {
+		version = build
+	}
+	Printf(ctx, "session.start version=%s os=%s arch=%s protocol=%s go=%s build=%s", version, runtime.GOOS, runtime.GOARCH, protocol, runtime.Version(), build)
 	return ctx
 }
 

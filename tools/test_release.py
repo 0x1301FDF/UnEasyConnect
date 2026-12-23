@@ -9,7 +9,13 @@ from unittest.mock import Mock, patch
 import release
 
 
-class DesktopBuildTest(unittest.TestCase):
+class BuildTest(unittest.TestCase):
+    def test_cli_embeds_release_version(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(release.subprocess, "run") as run:
+            release.build(Path(folder), "v1.2.3-rc.1", "linux", "amd64", False)
+            cmd = run.call_args.args[0]
+            self.assertIn("-X main.releaseVersion=v1.2.3-rc.1", cmd[cmd.index("-ldflags") + 1])
+
     def test_go_build_embeds_single_instance_id(self):
         config = (release.ROOT / "desktop/nsgo.yaml").read_text()
         app_id = next(line.split(":", 1)[1].strip() for line in config.splitlines() if line.startswith("id:"))

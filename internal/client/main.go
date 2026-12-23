@@ -100,8 +100,8 @@ func Run(ctx context.Context, args []string, out io.Writer) (result error) {
 	if diagnostic == "" {
 		return Connect(ctx, paths[0], out, nil)
 	}
-	ctx = diag.Start(ctx)
 	cfg, err := loadCommandConfig(paths[0], diagnostic, checkURL, checkInsecure)
+	ctx = diag.Start(ctx, cfg.Protocol)
 	if err != nil {
 		diag.Printf(ctx, "config.load result=%s", diag.Result(err))
 		return err
@@ -125,7 +125,7 @@ func Connect(ctx context.Context, path string, out io.Writer, observe func(bool)
 }
 
 func connect(ctx context.Context, cfg Config, path string, out io.Writer, observe func(bool)) error {
-	diag.Printf(ctx, "config protocol=%s mode=%s outbound=%s verify=%t pinned=%t custom_ca=%t client_cert=%t reconnect=%t timeout=%s", cfg.Protocol, cfg.Mode, cfg.Outbound, !cfg.Insecure, len(cfg.fingerprints) > 0, cfg.CA != "", cfg.ClientCert != "", cfg.Reconnect, cfg.Timeout)
+	diag.Printf(ctx, "config mode=%s outbound=%s verify=%t pinned=%t custom_ca=%t client_cert=%t reconnect=%t timeout=%s", cfg.Mode, cfg.Outbound, !cfg.Insecure, len(cfg.fingerprints) > 0, cfg.CA != "", cfg.ClientCert != "", cfg.Reconnect, cfg.Timeout)
 	attempt := 0
 	return superviseSessions(ctx, cfg.ATrustMethod == "" && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks" || cfg.Mode == "web"), out,
 		func(ctx context.Context, reconnecting bool, ready func()) error {

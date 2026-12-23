@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/systemtun"
 )
 
@@ -251,8 +252,13 @@ func TestTUNAuthorizationScope(t *testing.T) {
 		return nil, nil, denied
 	}}
 	path := writeConfig(t, minimalConfig)
-	if err := m.Connect(t.Context(), path, io.Discard, nil); err != denied || attempts != 1 || len(m.sessions) != 0 {
+	var lines []string
+	report := diagnostic.WithSink(t.Context(), func(line string) { lines = append(lines, line) })
+	if err := m.Connect(report, path, io.Discard, nil); err != denied || attempts != 1 || len(m.sessions) != 0 {
 		t.Fatal("TUN should stop before login and release reservations", err)
+	}
+	if len(lines) == 0 || !strings.Contains(lines[0], "protocol=easyconnect") {
+		t.Fatal(lines)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

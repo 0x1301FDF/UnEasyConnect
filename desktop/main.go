@@ -81,7 +81,7 @@ type controller struct {
 	manager                   client.Manager
 	sessions                  map[string]*connection
 	history                   map[string]string
-	reports                   map[string][]string
+	reports                   map[string][]reportLine
 	reportVersion             *core.Signal[int]
 	changes                   *core.Signal[int]
 	quitting                  bool
@@ -106,7 +106,7 @@ func start(app *core.Scope, dir string) *controller {
 		errorWindows:  make(map[string]*core.Window),
 		sessions:      make(map[string]*connection),
 		history:       make(map[string]string),
-		reports:       make(map[string][]string),
+		reports:       make(map[string][]reportLine),
 		reportVersion: core.NewSignal(app, 0),
 		changes:       core.NewSignal(app, 0),
 		advanced:      core.NewSignal(app, false),
