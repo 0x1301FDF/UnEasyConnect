@@ -38,6 +38,7 @@ type tcpTunnelConn struct {
 	closeOnce     sync.Once
 	closeErr      error
 	onClose       func()
+	closed        chan struct{}
 }
 
 const tcpTunnelHandshakeTimeout = 18 * time.Second
@@ -394,6 +395,9 @@ func (c *tcpTunnelConn) Write(b []byte) (int, error) {
 
 func (c *tcpTunnelConn) Close() error {
 	c.closeOnce.Do(func() {
+		if c.closed != nil {
+			close(c.closed)
+		}
 		if c.onClose != nil {
 			c.onClose()
 		}
@@ -619,15 +623,22 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 			conn.Close()
 			return nil, err
 		}
-		if err := writeTCPTunnelInitialMessages(conn, initMsg, destMsg); err != nil {
+		stopWrite := context.AfterFunc(dialCtx, func() { _ = conn.NetConn().Close() })
+		writeErr := writeTCPTunnelInitialMessages(conn, initMsg, destMsg)
+		if !stopWrite() {
 			_ = conn.Close()
-			return nil, lineFailure(err)
+			return nil, dialCtx.Err()
+		}
+		if writeErr != nil {
+			_ = conn.Close()
+			return nil, lineFailure(writeErr)
 		}
 		log.DebugDumpHex(initMsg)
 		log.DebugDumpHex(destMsg)
 
 		tunnelConn := &tcpTunnelConn{
 			tlsConn: conn,
+			closed:  make(chan struct{}),
 			reader:  bufio.NewReader(conn),
 			raw:     !c.tcpTunnelZeroRTT,
 		}

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -86,6 +87,9 @@ func TestPingChecksMethodAndFullBody(t *testing.T) {
 }
 
 type routeServer struct {
+	stallTCP                                       atomic.Bool
+	shortRequests                                  chan tcpTunnelAuthRequest
+	longRequests                                   chan authRequestIP
 	addr                                           string
 	portal, brokenVIP, brokenTCP, deny, brokenPing atomic.Bool
 	pings, auth, tcp                               atomic.Int32
@@ -102,7 +106,7 @@ func routeFixture(t *testing.T) (*Client, *routeServer, *routeServer) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { l.Close() })
-		s := &routeServer{addr: l.Addr().String()}
+		s := &routeServer{addr: l.Addr().String(), shortRequests: make(chan tcpTunnelAuthRequest, 32), longRequests: make(chan authRequestIP, 32)}
 		go func() {
 			for {
 				conn, err := l.Accept()
@@ -120,7 +124,7 @@ func routeFixture(t *testing.T) (*Client, *routeServer, *routeServer) {
 }
 func (s *routeServer) serve(conn net.Conn) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
 	var hello [3]byte
 	if _, err := io.ReadFull(conn, hello[:]); err != nil {
 		return
@@ -139,11 +143,37 @@ func (s *routeServer) serve(conn net.Conn) {
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return
 	}
-	if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(header[2:]))+10); err != nil {
+	payload := make([]byte, binary.BigEndian.Uint16(header[2:]))
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		return
+	}
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return
+	}
+	size := int64(6)
+	switch header[3] {
+	case 3:
+		if _, err := io.ReadFull(conn, header[:1]); err != nil {
+			return
+		}
+		size = int64(header[0]) + 2
+	case 4:
+		size = 18
+	}
+	if _, err := io.CopyN(io.Discard, conn, size); err != nil {
 		return
 	}
 	if hello[2] == 0x81 {
 		s.tcp.Add(1)
+		var req tcpTunnelAuthRequest
+		if json.Unmarshal(payload, &req) != nil {
+			return
+		}
+		s.shortRequests <- req
+		if s.stallTCP.Load() {
+			io.Copy(io.Discard, conn)
+			return
+		}
 	}
 	if s.portal.Load() || hello[2] == 0xd0 && s.brokenVIP.Load() || hello[2] == 0x81 && s.brokenTCP.Load() {
 		io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\n\r\n")
@@ -159,7 +189,7 @@ func (s *routeServer) serve(conn net.Conn) {
 	if hello[2] == 0x81 {
 		io.Copy(conn, conn)
 	} else {
-		io.Copy(io.Discard, conn)
+		s.serveL3(conn)
 	}
 }
 
