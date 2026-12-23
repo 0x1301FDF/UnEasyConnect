@@ -118,15 +118,12 @@ func (s *Session) pswImpl(username, password, loginDomain, graphCheckCode string
 	}
 	s.ticket = re.Data.Ticket
 
-	s.nextService = re.Data.NextService
-	if step := authStepFromData(re.Data.authStepData); step.Service == "auth/totp" {
-		s.nextService = step.Service
-	}
+	s.nextStep = authStepFromData(re.Data.authStepData)
 	// The server issues a fresh antiReplayRand; the challenge token must use it (stale -> 75500000).
 	if re.Data.AntiReplayRand != "" {
 		s.antiReplayRand = re.Data.AntiReplayRand
 	}
-	log.DebugPrintf("After psw: nextService=%s antiReplayRand=%s", s.nextService, s.antiReplayRand)
+	log.DebugPrintf("After psw: nextService=%s antiReplayRand=%s", s.nextStep.Service, s.antiReplayRand)
 
 	return re.Data.GraphCheckCodeEnable, nil
 }

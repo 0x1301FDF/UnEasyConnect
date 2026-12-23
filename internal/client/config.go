@@ -31,6 +31,7 @@ type Config struct {
 	SSH            SSHOptions
 	Reconnect      bool
 	Hosts          map[string][]netip.Addr
+	ATrustDeviceID string                      `json:"atrust_device_id,omitempty" yaml:"atrust_device_id"`
 	TopsecDeviceID string                      `json:"topsec_device_id,omitempty" yaml:"topsec_device_id"`
 	EasyConnectHID *easyconnect.DeviceIdentity `json:"-" yaml:"-"`
 	TOTPSecret     string                      `json:"totp_secret" yaml:"totp_secret"`
@@ -159,6 +160,12 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			return c, errors.New("vpn.atrust requires protocol atrust")
 		}
 		c.ATrustDomain = raw.VPN.ATrust.AuthDomain
+		c.ATrustDeviceID = raw.VPN.ATrust.DeviceID
+		if c.ATrustDeviceID != "" {
+			if _, err := validateDeviceID(c.ATrustDeviceID); err != nil {
+				return c, errors.New("vpn.atrust.device_id 必须是 32 位十六进制字符串")
+			}
+		}
 	}
 	if raw.VPN.EasyConnect != nil {
 		if c.Protocol != "easyconnect" {
@@ -435,6 +442,7 @@ type TopsecOptions struct {
 }
 
 type ATrustOptions struct {
+	DeviceID   string `yaml:"device_id,omitempty"`
 	AuthDomain string `yaml:"auth_domain"`
 }
 

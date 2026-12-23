@@ -79,7 +79,7 @@ func (c *controller) gateway() ui.FormSection {
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
 		}
-		form.Children = append(form.Children, c.field("认证域", &v.ATrust.AuthDomain, "可选", false))
+		form.Children = append(form.Children, c.field("认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择", false), c.field("设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用", false))
 	case "topsec":
 		if v.Topsec == nil {
 			v.Topsec = &client.TopsecOptions{}

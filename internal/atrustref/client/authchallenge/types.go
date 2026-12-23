@@ -16,6 +16,8 @@ const (
 
 type CodeChallenge struct {
 	Kind                 CodeKind
+	Choices              []string
+	Required             int
 	Message              string
 	CanSkipSecondaryAuth bool
 }

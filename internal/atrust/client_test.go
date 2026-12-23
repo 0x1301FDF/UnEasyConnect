@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -27,7 +28,7 @@ func TestProbeCertificatePolicy(t *testing.T) {
 		if trust {
 			pool.AddCert(s.Certificate())
 		}
-		c, err := New(easyconnect.Options{Server: s.URL, Dialer: &net.Dialer{}, Timeout: time.Second, RootCAs: pool}, "")
+		c, err := New(easyconnect.Options{Server: s.URL, Dialer: &net.Dialer{}, Timeout: time.Second, RootCAs: pool}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +91,7 @@ func TestLoginTOTP(t *testing.T) {
 					t.Error("unexpected prompt")
 				}
 				return " 012345 ", nil
-			}}, "test")
+			}}, "test", "00112233445566778899aabbccddeeff")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,5 +103,24 @@ func TestLoginTOTP(t *testing.T) {
 				t.Fatal("missing authenticated session")
 			}
 		})
+	}
+}
+
+func TestPasswordDomains(t *testing.T) {
+	c := Client{opts: easyconnect.Options{NonInteractive: true}}
+	infos := []auth.AuthInfo{{AuthType: "auth/cas"}, {AuthType: "auth/psw", LoginDomain: "a"}, {AuthType: "auth/psw", LoginDomain: "a"}, {AuthType: "auth/psw", LoginDomain: "b"}}
+	if _, err := c.chooseDomain(t.Context(), infos[:1]); err == nil {
+		t.Fatal("missing password domain")
+	}
+	if got, err := c.chooseDomain(t.Context(), infos[:3]); err != nil || got != "a" {
+		t.Fatal("single distinct domain", err)
+	}
+	if _, err := c.chooseDomain(t.Context(), infos); err == nil {
+		t.Fatal("selected silently")
+	}
+	c.opts.NonInteractive = false
+	c.opts.ChallengeHandler = func(context.Context, easyconnect.Challenge) (string, error) { return "0", nil }
+	if _, err := c.chooseDomain(t.Context(), infos); err == nil {
+		t.Fatal("accepted invalid index")
 	}
 }

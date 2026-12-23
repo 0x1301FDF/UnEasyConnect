@@ -7,6 +7,7 @@
 *.local.yaml
 *.local.yml
 *.topsec-device-id
+*.atrust-device-id
 
 # Local profiles, vendor packages and build outputs
 /*.yaml

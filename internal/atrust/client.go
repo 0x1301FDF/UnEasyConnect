@@ -3,7 +3,6 @@ package atrust
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
 	ref "uneasyconnect/internal/atrustref/client/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
@@ -40,7 +40,7 @@ type Client struct {
 	login   auth.LoginResult
 }
 
-func New(o easyconnect.Options, domain string) (*Client, error) {
+func New(o easyconnect.Options, domain, device string) (*Client, error) {
 	validator, err := easyconnect.New(o)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func New(o easyconnect.Options, domain string) (*Client, error) {
 	if u.Port() != "" {
 		port, _ = strconv.Atoi(u.Port())
 	}
-	return &Client{opts: o, domain: domain, host: u.Hostname(), port: port, d: &transport{Dialer: o.Dialer, config: o.GatewayTLSConfig()}}, nil
+	return &Client{opts: o, device: device, domain: domain, host: u.Hostname(), port: port, d: &transport{Dialer: o.Dialer, config: o.GatewayTLSConfig()}}, nil
 }
 func (c *Client) newSession(ctx context.Context) *auth.Session {
 	s := auth.NewSessionContext(ctx, net.JoinHostPort(c.host, strconv.Itoa(c.port)), nil, c.d.DialContext)
@@ -69,23 +69,77 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			return c.clickCaptcha(ctx, ch.Image)
 		},
 		Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
-			if ch.Kind != authchallenge.CodeTOTP || c.opts.ChallengeHandler == nil || c.opts.NonInteractive {
+			switch ch.Kind {
+			case authchallenge.CodeTOTP, authchallenge.CodeSMS, authchallenge.CodeRadius, authchallenge.CodeDevice:
+			default:
+				return authchallenge.UnsupportedHandler{}.HandleCodeChallenge(ch)
+			}
+			if c.opts.ChallengeHandler == nil || c.opts.NonInteractive {
 				return authchallenge.UnsupportedHandler{}.HandleCodeChallenge(ch)
 			}
 			if err := ctx.Err(); err != nil {
 				return authchallenge.CodeResponse{}, err
 			}
-			code, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "totp"})
+			prompt := easyconnect.Challenge{Kind: string(ch.Kind), Required: ch.Required}
+			for _, item := range ch.Choices {
+				prompt.Choices = append(prompt.Choices, displayLabel(item))
+			}
+			code, err := c.opts.ChallengeHandler(ctx, prompt)
 			if err != nil {
 				return authchallenge.CodeResponse{}, err
 			}
 			code = strings.TrimSpace(code)
 			if code == "" {
-				return authchallenge.CodeResponse{}, errors.New("empty TOTP code")
+				return authchallenge.CodeResponse{}, errors.New("未输入验证信息")
 			}
 			return authchallenge.CodeResponse{Code: code}, nil
 		},
 	}
+}
+
+// Gateway-provided labels are rendered in both a terminal and desktop controls.
+func displayLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (string, error) {
+	var domains, labels []string
+	seen := map[string]bool{}
+	for _, item := range infos {
+		if item.AuthType != "auth/psw" || seen[item.LoginDomain] {
+			continue
+		}
+		seen[item.LoginDomain] = true
+		domains = append(domains, item.LoginDomain)
+		label := item.LoginDomain
+		if item.AuthName != "" && item.AuthName != label {
+			label = item.AuthName + " (" + label + ")"
+		}
+		labels = append(labels, displayLabel(label))
+	}
+	switch len(domains) {
+	case 0:
+		return "", errors.New("网关未提供密码认证域")
+	case 1:
+		return domains[0], nil
+	}
+	if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
+		return "", errors.New("多个密码认证域，请配置 vpn.atrust.auth_domain")
+	}
+	answer, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "domain", Choices: labels, Required: 1})
+	if err != nil {
+		return "", err
+	}
+	index, err := strconv.Atoi(strings.TrimSpace(answer))
+	if err != nil || index < 1 || index > len(domains) {
+		return "", errors.New("认证域选择无效")
+	}
+	return domains[index-1], nil
 }
 
 func (c *Client) Login(ctx context.Context, user, password string) error {
@@ -99,26 +153,20 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		if err != nil {
 			return err
 		}
-		count := 0
-		for _, i := range infos {
-			if i.AuthType == "auth/psw" {
-				domain = i.LoginDomain
-				count++
-			}
-		}
-		if count != 1 {
-			return errors.New("set atrust_domain to select one of the gateway password authentication domains")
+		domain, err = c.chooseDomain(ctx, infos)
+		if err != nil {
+			return err
 		}
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return err
+	b, err := hex.DecodeString(c.device)
+	if err != nil || len(b) != 16 {
+		return errors.New("invalid aTrust device ID")
 	}
-	c.device = hex.EncodeToString(b)
 	result, err := c.session.Login(auth.PasswordLogin{Username: user, Password: password, Domain: domain}, auth.LoginOptions{
 		DeviceID:         c.device,
-		MACAddresses:     []string{"02:" + hex.EncodeToString(b[:1]) + ":" + hex.EncodeToString(b[1:2]) + ":" + hex.EncodeToString(b[2:3]) + ":" + hex.EncodeToString(b[3:4]) + ":" + hex.EncodeToString(b[4:5])},
+		MACAddresses:     []string{net.HardwareAddr{2, b[0], b[1], b[2], b[3], b[4]}.String()},
 		TOTPSecret:       c.opts.TOTPSecret,
+		NonInteractive:   c.opts.NonInteractive || c.opts.ChallengeHandler == nil,
 		ChallengeHandler: c.challenges(ctx),
 	})
 	if err != nil {

@@ -25,7 +25,7 @@ func TestChallengeWindow(t *testing.T) {
 		t.Skip("uses in-process controller")
 	}
 	for _, tc := range []struct{ kind, label, want string }{
-		{"captcha", "图形验证码", "Ab12"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"sms", "短信验证码", ""},
+		{"captcha", "图形验证码", "Ab12"}, {"sms", "短信验证码", "123456"}, {"totp", "动态口令", "654321"}, {"radius", "RADIUS 口令", "abc123"}, {"domain", "选择认证域", "2"}, {"device", "解绑可信设备", "2,1"}, {"device", "解绑可信设备", ""}, {"sms", "短信验证码", ""},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -37,7 +37,11 @@ func TestChallengeWindow(t *testing.T) {
 				c = start(cx, dir)
 				c.sessions["demo"] = &connection{state: "连接中", cancel: cancel}
 				go func() {
-					v, _ := c.PromptChallenge(ctx, "demo", easyconnect.Challenge{Kind: tc.kind, Image: appIcon})
+					ch := easyconnect.Challenge{Kind: tc.kind, Image: appIcon, Choices: []string{"first", "second"}, Required: 1}
+					if tc.kind == "device" {
+						ch.Required = 2
+					}
+					v, _ := c.PromptChallenge(ctx, "demo", ch)
 					answer <- v
 				}()
 			}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
@@ -45,6 +49,13 @@ func TestChallengeWindow(t *testing.T) {
 			win := app.Surface("title:" + tc.label + " · demo")
 			if tc.want == "" {
 				win.Close()
+			} else if tc.kind == "domain" {
+				win.Press("id:option-2")
+				win.Press("继续登录")
+			} else if tc.kind == "device" {
+				win.Press("id:option-2")
+				win.Press("id:option-1")
+				win.Press("确认解绑")
 			} else {
 				win.Type("id:"+tc.label, tc.want)
 				win.Press("验证")
@@ -75,10 +86,11 @@ network: {mode: socks, socks_listen: '127.0.0.1:0'}
 	w.Press("配置")
 	w.Type("id:TOTP 密钥", "JBSWY3DPEHPK3PXP")
 	w.Type("id:认证域", "test")
+	w.Type("id:设备 ID", "00112233445566778899aabbccddeeff")
 	w.Press("保存配置")
 	w.Find("text:配置已保存")
 	f, err := client.OpenProfile(path)
-	if err != nil || f.VPN.TOTPSecret != "JBSWY3DPEHPK3PXP" || f.VPN.ATrust == nil || f.VPN.ATrust.AuthDomain != "test" {
+	if err != nil || f.VPN.TOTPSecret != "JBSWY3DPEHPK3PXP" || f.VPN.ATrust == nil || f.VPN.ATrust.AuthDomain != "test" || f.VPN.ATrust.DeviceID != "00112233445566778899aabbccddeeff" {
 		t.Fatal("aTrust settings not saved", err)
 	}
 }

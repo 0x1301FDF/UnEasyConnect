@@ -36,8 +36,10 @@ type Dialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
 type Challenge struct {
-	Kind  string
-	Image []byte
+	Kind     string
+	Image    []byte
+	Choices  []string // Ordered labels. Return one-based indices separated by commas.
+	Required int
 }
 type ChallengeHandler func(context.Context, Challenge) (string, error)
 type Options struct {

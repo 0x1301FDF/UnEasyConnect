@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"uneasyconnect/internal/atrust"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/socks5"
@@ -204,7 +206,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		tc, err = topsec.New(opts)
 		if err == nil {
 			var id string
-			id, err = topsecDeviceID(cfg.TopsecDeviceID, configPath+".topsec-device-id")
+			id, err = persistentDeviceID(cfg.TopsecDeviceID, configPath, ".topsec-device-id")
 			if err == nil {
 				err = tc.SetDeviceID(id)
 			}
@@ -217,7 +219,17 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		c = &topsecCLI{Client: tc, caPEM: caPEM, cfg: cfg}
 	} else if cfg.Protocol == "atrust" {
-		c, err = atrust.New(opts, cfg.ATrustDomain)
+		if (cfg.session == nil || cfg.session.manager.ChallengeUI == nil) && !term.IsTerminal(int(os.Stdin.Fd())) {
+			opts.NonInteractive = true
+		}
+		var id string
+		if *mode != "probe" {
+			id, err = persistentDeviceID(cfg.ATrustDeviceID, configPath, ".atrust-device-id")
+			if err != nil {
+				return fmt.Errorf("读取或保存 aTrust 设备 ID 失败: %w", err)
+			}
+		}
+		c, err = atrust.New(opts, cfg.ATrustDomain, id)
 	} else {
 		c, err = easyconnect.New(opts)
 	}

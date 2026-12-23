@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -18,9 +21,13 @@ import (
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	label := map[string]string{"captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令"}[ch.Kind]
+	label := map[string]string{"captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "radius": "RADIUS 口令", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
+	}
+	selection := ch.Kind == "domain" || ch.Kind == "device"
+	if selection && (ch.Required < 1 || ch.Required > len(ch.Choices)) {
+		return "", errors.New("无效的选项数量")
 	}
 	var cfg image.Config
 	if ch.Kind == "captcha" || ch.Kind == "click-captcha" {
@@ -46,6 +53,9 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			opts.Width, opts.Height = 500, 490
 			opts.Constraints = desktop.WindowConstraints{MinWidth: opts.Width, MinHeight: opts.Height}
 		}
+		if selection {
+			opts.Width, opts.Height = 550, 420
+		}
 		win = c.openWindow(opts, func(cx *core.Scope) core.Node {
 			var answer string
 			stop := context.AfterFunc(ctx, func() { c.app.Post(func() { win.Close() }) })
@@ -64,6 +74,14 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			})
 			cancel := func() { win.Close() }
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
+			if selection {
+				return selectionForm(cx, ch, cancel, func(v string) {
+					if ctx.Err() == nil {
+						answer = v
+					}
+					win.Close()
+				})
+			}
 			if ch.Kind == "click-captcha" {
 				return clickCaptcha(cx, ch.Image, cfg, cancel, func(value string) {
 					if ctx.Err() == nil {
@@ -101,4 +119,47 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		}
 		return answer, nil
 	}
+}
+
+func selectionForm(cx *core.Scope, ch easyconnect.Challenge, cancel func(), submit func(string)) core.Node {
+	title, action := "请选择密码认证域", "继续登录"
+	variant := ui.ButtonPrimary
+	if ch.Kind == "device" {
+		title = fmt.Sprintf("可信设备已达上限。请选择 %d 台旧设备，确认后将解除绑定。", ch.Required)
+		action = "确认解绑"
+		variant = ui.ButtonDanger
+	}
+	selected := core.NewSignalFunc(cx, []int{}, slices.Equal[[]int])
+	rows := box("gap-3")
+	for i, label := range ch.Choices {
+		id := "option-" + strconv.Itoa(i+1)
+		checked := func() bool { return slices.Contains(selected.Get(), i) }
+		if ch.Kind == "domain" {
+			rows.Children = append(rows.Children, ui.Radio{TestID: id, Text: label, Checked: checked, OnChange: func(on bool) {
+				if on {
+					selected.Set([]int{i})
+				}
+			}})
+		} else {
+			rows.Children = append(rows.Children, ui.Checkbox{TestID: id, Text: label, Checked: checked, Disabled: func() bool { return !checked() && len(selected.Get()) >= ch.Required }, OnChange: func(on bool) {
+				v := slices.Clone(selected.GetUntracked())
+				if on {
+					v = append(v, i)
+				} else {
+					v = slices.DeleteFunc(v, func(n int) bool { return n == i })
+				}
+				selected.Set(v)
+			}})
+		}
+	}
+	confirm := ui.Button{Text: action, Variant: variant, Disabled: func() bool { return len(selected.Get()) != ch.Required }, OnPress: func() {
+		var numbers []string
+		for _, n := range selected.GetUntracked() {
+			numbers = append(numbers, strconv.Itoa(n+1))
+		}
+		if len(numbers) == ch.Required {
+			submit(strings.Join(numbers, ","))
+		}
+	}}
+	return box("flex-1 bg-background p-5 gap-4", text(title, "text-sm"), core.Scroll{Class: "flex-1", Children: []core.Node{rows}}, box("flex-row justify-end gap-2", button("取消", false, nil, cancel), confirm))
 }

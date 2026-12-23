@@ -156,8 +156,10 @@ func (c *controller) remove(path string) bool {
 			return false
 		}
 	}
-	if err := os.Remove(path + ".topsec-device-id"); err != nil && !os.IsNotExist(err) {
-		c.log(path, err.Error())
+	for _, suffix := range []string{".topsec-device-id", ".atrust-device-id"} {
+		if err := os.Remove(path + suffix); err != nil && !os.IsNotExist(err) {
+			c.log(path, err.Error())
+		}
 	}
 	c.closeSessionError(path)
 	delete(c.history, path)

@@ -350,7 +350,9 @@ func authStepFromData(data authStepData) authStep {
 			case "auth/totp", "auth/radius", "auth/challenge":
 				step.Service = selected.AuthType
 			case "auth/token":
-				if selected.SubType == "totp" {
+				if selected.SubType == "radius" {
+					step.Service = "auth/radius"
+				} else if selected.SubType == "totp" {
 					step.Service = "auth/totp"
 				}
 			}
@@ -538,7 +540,7 @@ func (s *Session) authSms(step authStep) error {
 		return fmt.Errorf("authSms failed with code %d: %s", re.Code, re.Message)
 	}
 
-	log.Printf("%s: %s", re.Message, re.Data.Tips)
+	log.Println("SMS requested")
 
 	return nil
 }
@@ -621,7 +623,7 @@ func (s *Session) secondarySMSCheckCodeImpl(step authStep, code string, skipSeco
 	log.DebugPrintf("Parsed sms check: %+v", re)
 
 	if re.Code != 0 {
-		log.Printf("smsCheckCode failed with code %d: %s", re.Code, string(body))
+		log.Printf("smsCheckCode failed with code %d", re.Code)
 		return authStep{}, fmt.Errorf("smsCheckCode failed with code %d: %s", re.Code, re.Message)
 	}
 

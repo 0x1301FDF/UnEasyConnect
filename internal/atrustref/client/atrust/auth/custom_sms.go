@@ -80,7 +80,7 @@ func (s *Session) sendCustomSMS() error {
 		return fmt.Errorf("sendCustomSMS failed with code %d: %s", result.Code, result.Message)
 	}
 
-	log.Printf("%s: %s", result.Message, result.Data.Tips)
+	log.Println("Custom SMS requested")
 	return nil
 }
 

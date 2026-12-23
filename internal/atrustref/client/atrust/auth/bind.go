@@ -49,22 +49,37 @@ func (s *Session) bindAuthDevice() (authStep, error) {
 
 	need := max(1, result.Data.CurBindNum-result.Data.BindNumLimit+1)
 
+	if need > len(result.Data.TrustedDeviceList) {
+		return authStep{}, fmt.Errorf("可信设备列表不足，无法完成解绑")
+	}
+	var choices []string
+	seen := map[string]bool{}
 	var message strings.Builder
 	if result.Message != "" {
 		fmt.Fprintf(&message, "%s\n", result.Message)
 	}
 	for i, device := range result.Data.TrustedDeviceList {
-		name := device.DeviceName
-		if name == "" {
-			name = device.ID
+		if device.ID == "" || seen[device.ID] {
+			return authStep{}, fmt.Errorf("可信设备标识为空或重复")
 		}
-		fmt.Fprintf(&message, "%d) %s  os=%s  type=%s  bindTime=%s\n", i+1, name, device.OS, device.DeviceType, device.BindTime)
+		seen[device.ID] = true
+		details := []string{}
+		for _, value := range []string{device.DeviceName, device.OS, device.DeviceType, device.BindTime, device.ID} {
+			if value != "" {
+				details = append(details, value)
+			}
+		}
+		label := strings.Join(details, " · ")
+		choices = append(choices, label)
+		fmt.Fprintf(&message, "%d) %s\n", i+1, label)
 	}
 	fmt.Fprintf(&message, "Trusted devices: %d/%d, enter %d number(s) to unbind, comma separated:", result.Data.CurBindNum, result.Data.BindNumLimit, need)
 
 	response, err := s.challengeHandler.HandleCodeChallenge(authchallenge.CodeChallenge{
-		Kind:    authchallenge.CodeDevice,
-		Message: message.String(),
+		Kind:     authchallenge.CodeDevice,
+		Choices:  choices,
+		Required: need,
+		Message:  message.String(),
 	})
 	if err != nil {
 		return authStep{}, fmt.Errorf("complete trusted device challenge: %w", err)
@@ -80,7 +95,12 @@ func (s *Session) bindAuthDevice() (authStep, error) {
 		if err != nil || index < 1 || index > len(result.Data.TrustedDeviceList) {
 			return authStep{}, fmt.Errorf("invalid trusted device number %q", number)
 		}
-		unbindIDs = append(unbindIDs, result.Data.TrustedDeviceList[index-1].ID)
+		id := result.Data.TrustedDeviceList[index-1].ID
+		if !seen[id] {
+			return authStep{}, fmt.Errorf("不能重复选择同一台设备")
+		}
+		delete(seen, id)
+		unbindIDs = append(unbindIDs, id)
 	}
 	unbindList, err := json.Marshal(unbindIDs)
 	if err != nil {
@@ -90,6 +110,9 @@ func (s *Session) bindAuthDevice() (authStep, error) {
 	result, err = s.requestBindAuthDevice(string(unbindList))
 	if err != nil {
 		return authStep{}, err
+	}
+	if result.Data.BindStatus == 1 {
+		return authStep{}, fmt.Errorf("解绑后可信设备数量仍超限")
 	}
 	return authStepFromData(result.Data.authStepData), nil
 }

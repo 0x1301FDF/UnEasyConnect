@@ -18,3 +18,10 @@ func TestProtocolSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestATrustDeviceConfig(t *testing.T) {
+	data := strings.Replace(minimalConfig, "protocol: easyconnect", "protocol: atrust\n  atrust: {device_id: 'bad'}", 1)
+	if _, err := loadConfig(writeConfig(t, data)); err == nil || !strings.Contains(err.Error(), "device_id") {
+		t.Fatal("unexpected validation", err)
+	}
+}

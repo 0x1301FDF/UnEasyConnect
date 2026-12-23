@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"strings"
 	"time"
 
 	"uneasyconnect/internal/atrustref/client"
@@ -93,13 +92,14 @@ func (i ServerVersionInfo) TCPTunnelZeroRTT() bool {
 }
 
 type Session struct {
-	ctx          context.Context
-	client       *http.Client
-	deviceID     string
-	macAddresses []string
-	signKey      []byte
-	username     string
-	totpSecret   string
+	ctx            context.Context
+	client         *http.Client
+	deviceID       string
+	macAddresses   []string
+	signKey        []byte
+	username       string
+	totpSecret     string
+	nonInteractive bool
 
 	baseHost string
 	baseURL  string
@@ -111,7 +111,7 @@ type Session struct {
 	pubKeyExp      string
 	antiReplayRand string
 	ticket         string
-	nextService    string
+	nextStep       authStep
 
 	response         map[string]json.RawMessage
 	challengeHandler authchallenge.Handler
@@ -184,6 +184,7 @@ type LoginOptions struct {
 	MACAddresses     []string
 	Cookies          []Cookie
 	TOTPSecret       string
+	NonInteractive   bool
 	ChallengeHandler authchallenge.Handler
 }
 
@@ -275,6 +276,9 @@ func (s *Session) continueAuth(step authStep) error {
 		log.DebugPrintf("Continue authentication: service=%s smsMode=%d", step.Service, step.SMSMode)
 
 		var err error
+		if s.nonInteractive && (step.Service == "auth/sms" || step.Service == "auth/customSms") {
+			return fmt.Errorf("aTrust 短信验证需要交互式终端或桌面版")
+		}
 		switch step.Service {
 		case "":
 			return nil
@@ -323,13 +327,9 @@ func (s *Session) completeSMS(step authStep) (authStep, error) {
 		return authStep{}, fmt.Errorf("unknown SMS authentication mode")
 	}
 
-	phoneNumbers, err := s.phoneNumber(step.AuthID)
-	if err != nil {
-		log.Printf("Warning: failed to get phone number: %v", err)
-	} else if len(phoneNumbers) > 0 {
-		log.Printf("Phone number: %s", strings.Join(phoneNumbers, ", "))
+	if _, err := s.phoneNumber(step.AuthID); err != nil {
+		log.Println("Could not query SMS phone number")
 	}
-
 	if err := s.authSms(step); err != nil {
 		return authStep{}, err
 	}
@@ -357,6 +357,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	s.deviceID = opts.DeviceID
 	s.macAddresses = opts.MACAddresses
 	s.totpSecret = opts.TOTPSecret
+	s.nonInteractive = opts.NonInteractive
 	s.challengeHandler = opts.ChallengeHandler
 	if s.challengeHandler == nil {
 		s.challengeHandler = authchallenge.NewCLIHandler(authchallenge.CLIOptions{})
@@ -407,11 +408,11 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 		return LoginResult{}, err
 	}
 
-	nextService := s.nextService
-	if nextService == "" {
-		nextService = "auth/authCheck"
+	step := s.nextStep
+	if step.Service == "" {
+		step.Service = "auth/authCheck"
 	}
-	err = s.continueAuth(authStep{Service: nextService})
+	err = s.continueAuth(step)
 	if err != nil {
 		return LoginResult{}, err
 	}

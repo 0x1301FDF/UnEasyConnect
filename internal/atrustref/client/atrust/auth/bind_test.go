@@ -84,3 +84,12 @@ func TestBindAuthDeviceWithoutQuota(t *testing.T) {
 		t.Fatalf("unexpected next step: %+v", step)
 	}
 }
+
+func TestNonInteractiveSMSStopsBeforeSending(t *testing.T) {
+	for _, service := range []string{"auth/sms", "auth/customSms"} {
+		s := Session{nonInteractive: true}
+		if err := s.continueAuth(authStep{Service: service, SMSMode: smsWithoutAuthID}); err == nil {
+			t.Fatal("unexpected success")
+		}
+	}
+}

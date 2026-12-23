@@ -106,7 +106,7 @@ func TestLoginClickCaptchaRetry(t *testing.T) {
 		}
 		prompts++
 		return fmt.Sprintf("[[%d,20],[30,40]]", prompts-1), nil
-	}}, "test")
+	}}, "test", "00112233445566778899aabbccddeeff")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/term"
+	"io"
 	"os"
+	"strconv"
+	"strings"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -34,6 +37,9 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		return "", err
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		if ch.Kind == "domain" {
+			return "", errors.New("多个密码认证域，请配置 vpn.atrust.auth_domain 或使用交互式终端")
+		}
 		return "", errors.New("additional authentication requires an interactive terminal")
 	}
 	prompt, err := beginPrompt(ctx)
@@ -54,17 +60,20 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		f.Close()
 		fmt.Fprintln(os.Stderr, "Open captcha image:", f.Name())
 	}
-	if ch.Kind == "click-captcha" {
-		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
-	} else {
-		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
-	}
 	fd := int(os.Stdin.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
 		return "", err
 	}
 	defer term.Restore(fd, state)
+	if ch.Kind == "domain" || ch.Kind == "device" {
+		return promptSelection(ch, os.Stderr, func() (string, error) { return prompt.read(ctx, fd) })
+	}
+	if ch.Kind == "click-captcha" {
+		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
+	} else {
+		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
+	}
 	return prompt.read(ctx, fd)
 }
 
@@ -114,5 +123,56 @@ func (p *terminalPrompt) read(ctx context.Context, fd int) (string, error) {
 			return "", errors.New("cannot read terminal input")
 		}
 		return string(r.value), ctx.Err()
+	}
+}
+
+func promptSelection(ch easyconnect.Challenge, out io.Writer, read func() (string, error)) (string, error) {
+	if ch.Required < 1 || ch.Required > len(ch.Choices) {
+		return "", errors.New("无效的选项数量")
+	}
+	if ch.Kind == "domain" {
+		fmt.Fprintln(out, "请选择密码认证域")
+	} else {
+		fmt.Fprintf(out, "可信设备数量已达上限，请选择 %d 台旧设备解绑。\n", ch.Required)
+	}
+	for i, label := range ch.Choices {
+		fmt.Fprintf(out, "%d) %s\n", i+1, label)
+	}
+	for {
+		fmt.Fprint(out, "输入编号（多个用英文逗号分隔，留空取消）：")
+		line, err := read()
+		if err != nil {
+			return "", err
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return "", context.Canceled
+		}
+		seen := map[int]bool{}
+		var labels []string
+		parts := strings.Split(line, ",")
+		for _, v := range parts {
+			n, e := strconv.Atoi(strings.TrimSpace(v))
+			if e != nil || n < 1 || n > len(ch.Choices) || seen[n] {
+				break
+			}
+			seen[n] = true
+			labels = append(labels, ch.Choices[n-1])
+		}
+		if len(labels) != ch.Required || len(labels) != len(parts) {
+			fmt.Fprintln(out, "请按要求输入有效且不重复的编号。")
+			continue
+		}
+		if ch.Kind == "device" {
+			fmt.Fprintf(out, "将解绑以下设备：\n%s\n确认解绑？[y/N] ", strings.Join(labels, "\n"))
+			yes, err := read()
+			if err != nil {
+				return "", err
+			}
+			if !strings.EqualFold(strings.TrimSpace(yes), "y") {
+				return "", context.Canceled
+			}
+		}
+		return line, nil
 	}
 }

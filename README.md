@@ -33,18 +33,19 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 | 网关要求 | EasyConnect | aTrust | 天融信 TopSAP（实验性） |
 |---|---|---|---|
-| 账号密码 | 支持 | 支持，多个密码认证域时需[指定认证域](CONFIGURATION.md#atrust) | 支持 NG 网关，需开启密码登录、关闭客户端检查 |
+| 账号密码 | 支持 | 支持，自动获取[密码认证域](CONFIGURATION.md#atrust)，多个时可选择 | 支持 NG 网关，需开启密码登录、关闭客户端检查 |
 | 输入图片中的字符 | 支持 | [未接入](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_username_password_randcode_auth.html) | 支持按需或始终显示验证码 |
 | 按顺序点选图片 | 协议未确认 | 支持，桌面版直接点选，命令行版输入坐标 | 协议未确认 |
-| 短信验证码 | 支持 | 未接入 | [未接入](https://xjzx.tjutcm.edu.cn/info/1037/1629.htm) |
+| 短信二次验证 | 支持 | 支持普通短信和自定义短信 | [未接入](https://xjzx.tjutcm.edu.cn/info/1037/1629.htm) |
 | 已绑定的 TOTP 动态口令 | 支持手动输入或自动生成 | 支持手动输入或自动生成 | 协议未确认，见下方说明 |
 | 首次绑定 TOTP | [未接入](https://nic.imust.edu.cn/info/1021/1667.htm)，请在官方入口绑定 | [未接入](https://download.sangfor.com.cn/860aa3df668a4f4ca1d5d44df5b67f7a.pdf#page=163)，请在浏览器绑定 | 协议未确认 |
 | 密码登录后追加客户端证书验证 | 支持 PEM 证书和私钥 | [未接入](https://download.sangfor.com.cn/860aa3df668a4f4ca1d5d44df5b67f7a.pdf#page=100) | 协议未确认（指先密码后证书） |
 | 网关要求修改密码 | 支持，改密后重新登录 | [未接入](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_username_password_auth.html) | 支持，改密后重新登录 |
 | CAS 或 OAuth 登录 | 协议未确认 | 未接入 | 协议未确认 |
-| 单独输入 RADIUS 二次口令 | 协议未确认 | 未接入 | 协议未确认 |
-| 设备标识与登记 | 支持自动采集或手动填写 HID，可验证和登记 | 每次登录生成新设备 ID，可提交绑定，超限解绑未接入 | 支持自动生成并复用设备 ID，也可手动指定 |
+| 单独输入 RADIUS 二次口令 | 协议未确认 | 支持 | 协议未确认 |
+| 设备标识与登记 | 支持自动采集或手动填写 HID，可验证和登记 | 支持复用或指定设备 ID，可信设备超限时可选择旧设备解绑 | 支持自动生成并复用设备 ID，也可手动指定 |
 
+- **aTrust** 默认按配置保存设备 ID。可信设备名额已满时，请核对设备信息后再确认解绑。取消会停止本次登录。详见[认证域与设备设置](CONFIGURATION.md#atrust)。
 - 天融信部分 [VPN 门户](https://vpn.zjxu.edu.cn/) 提供 Google 身份验证器绑定。尚未确认 TopSAP NG 客户端登录是否使用同一套 TOTP 流程。
 - EasyConnect 和 aTrust 已绑定 **TOTP** 的账号可留空 `vpn.totp_secret`，登录时输入当前口令。要自动生成，请填写绑定时获得的 Base32 密钥。
 - 命令行版需要**交互式终端**才能输入验证码或修改密码。网关确认改密成功后，桌面版和命令行版都会自动更新当前配置的 `vpn.password`。若保存失败，客户端会提示手动更新，并继续用新密码登录。
