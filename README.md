@@ -19,6 +19,8 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 点击菜单栏或系统托盘图标打开「连接概览」，可管理多个连接、查看系统路由或复制 SOCKS5 地址。左侧可新建配置或导入 YAML。填写网关地址后，可在保存前点击「检测网关」查看登录方式和兼容性，无需填写 VPN 账号密码。
 
+桌面版启动时及之后每 12 小时会向 GitHub 检查最新稳定版，也可右键点击菜单栏或系统托盘图标，选择「检查更新」。有新版时，主窗口左下角的退出按钮左侧会出现下载图标。点击图标，再选择「下载并安装」即可校验并安装对应系统和架构的更新。当前连接会保持，退出并重新打开应用后生效。若安装目录不可写，可点击「发布页」手动更新。
+
 ## 命令行版
 
 选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。aTrust 也可使用[手机号短信、CAS 或自定义 HTTPS OAuth2](CONFIGURATION.md#atrust)，无需填写 VPN 密码。

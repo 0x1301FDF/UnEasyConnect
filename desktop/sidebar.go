@@ -66,21 +66,20 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 					}
 					return []ui.SidebarSection{group}
 				}}),
-		box(footerClass+" px-3 gap-1",
-			ui.Button{Label: "添加配置", TestID: "添加配置", Text: "+", Variant: ui.ButtonGhost, Size: ui.SizeLarge, OnPress: func() { c.leave(cx, func() { c.dialog.Set("新建配置") }) }},
-			box("h-4 w-px bg-border"),
-			ui.Button{Label: "删除配置", TestID: "删除配置", Text: "−", Variant: ui.ButtonGhost, Size: ui.SizeLarge, Disabled: func() bool {
+		box(footerClass+" px-3 justify-between",
+			ui.Button{Label: "添加配置", TestID: "添加配置", Icon: lucide.Plus, IconSize: 17, Variant: ui.ButtonGhost, OnPress: func() { c.leave(cx, func() { c.dialog.Set("新建配置") }) }},
+			ui.Button{Label: "删除配置", TestID: "删除配置", Icon: lucide.Minus, IconSize: 17, Variant: ui.ButtonGhost, Disabled: func() bool {
 				c.refresh.Get()
 				c.changes.Get()
 				return c.overview.Get() || c.path == "" || c.pendingDelete != ""
 			}, OnPress: func() { c.dialog.Set("删除配置") }},
-			ui.Button{Label: "更多操作", TestID: "更多操作", Text: "…", Variant: ui.ButtonGhost, Size: ui.SizeLarge, Ref: more, OnPress: func() {
+			ui.Button{Label: "更多操作", TestID: "更多操作", Icon: lucide.Ellipsis, IconSize: 17, Variant: ui.ButtonGhost, Ref: more, OnPress: func() {
 				more.Measure(func(_, page core.Bounds, ok bool) {
 					if ok {
 						c.more(cx, page.Origin)
 					}
 				})
-			}}, box("flex-1"), iconAction("退出应用", lucide.Power, c.app.RequestQuit)))
+			}}, core.Dynamic(c.updateIcon), iconAction("退出应用", lucide.Power, c.app.RequestQuit)))
 }
 
 func (c *controller) modal(cx *core.Scope) core.Node {

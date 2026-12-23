@@ -13,12 +13,15 @@ class DesktopBuildTest(unittest.TestCase):
     def test_go_build_embeds_single_instance_id(self):
         config = (release.ROOT / "desktop/nsgo.yaml").read_text()
         app_id = next(line.split(":", 1)[1].strip() for line in config.splitlines() if line.startswith("id:"))
-        for system in ("darwin", "linux"):
+        for system in ("darwin", "linux", "windows"):
             with self.subTest(system=system), tempfile.TemporaryDirectory() as folder, \
                  patch.object(release.subprocess, "run") as run:
                 release.build(Path(folder), "v1.2.3", system, "arm64", True)
                 cmd = run.call_args.args[0]
-                self.assertIn(f"-X github.com/nsgo-dev/nsgo/core.appID={app_id}", cmd[cmd.index("-ldflags") + 1])
+                flags = cmd[cmd.index("-ldflags") + 1]
+                self.assertIn("-X main.releaseVersion=v1.2.3", flags)
+                if system != "windows":
+                    self.assertIn(f"-X github.com/nsgo-dev/nsgo/core.appID={app_id}", flags)
 
 
 class MacReleaseTest(unittest.TestCase):

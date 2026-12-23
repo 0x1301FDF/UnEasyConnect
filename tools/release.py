@@ -91,6 +91,7 @@ def build(staging, version, system, arch, desktop):
         subprocess.run([
             "nsgo", "build",
             "-release", "-installers=false", "-version", version[1:],
+            "-ldflags", f"-X main.releaseVersion={version}",
             "-target", target, "-output", str(output),
         ], cwd=ROOT / "desktop", check=True)
         binary = output / f"UnEasyConnect-{version[1:]}-{target}" / "UnEasyConnect.exe"
@@ -98,6 +99,7 @@ def build(staging, version, system, arch, desktop):
         flags = "-s -w"
         if desktop:
             # NSGo skips single-instance handoff without the compiled app ID.
+            flags += f" -X main.releaseVersion={version}"
             flags += f" -X github.com/nsgo-dev/nsgo/core.appID={APP_ID}"
         cmd = ["go", "build", "-trimpath", "-ldflags", flags, "-o", str(binary)]
         cmd += ["-tags", "nsgo_release", "."] if desktop else ["./cmd/uneasyconnect"]

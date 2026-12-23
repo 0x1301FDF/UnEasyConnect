@@ -57,6 +57,9 @@ func main() {
 }
 
 type controller struct {
+	updates                         *core.Signal[updateState]
+	updateContext                   context.Context
+	installDone                     <-chan struct{}
 	openWindows                     int
 	errorWindows                    map[string]*core.Window
 	seconds                         string
@@ -86,13 +89,17 @@ func App(app *core.Scope) {
 	if err != nil {
 		panic(err)
 	}
-	start(app, filepath.Join(dir, "UnEasyConnect", "profiles"))
+	c := start(app, filepath.Join(dir, "UnEasyConnect", "profiles"))
+	c.watchUpdates()
 }
 
 func start(app *core.Scope, dir string) *controller {
 	desktop.SetShutdownMode(app, desktop.ShutdownOnExplicit)
+	updateContext, cancelUpdates := context.WithCancel(app.Context())
 	c := &controller{
 		app:           app,
+		updates:       core.NewSignal(app, updateState{}),
+		updateContext: updateContext,
 		errorWindows:  make(map[string]*core.Window),
 		sessions:      make(map[string]*connection),
 		history:       make(map[string]string),
@@ -109,6 +116,15 @@ func start(app *core.Scope, dir string) *controller {
 		tab:           core.NewSignal(app, "VPN 网关"),
 		dialog:        core.NewSignal(app, ""),
 	}
+	app.OnQuit(func(ctx context.Context) {
+		cancelUpdates()
+		if c.installDone != nil {
+			select {
+			case <-c.installDone:
+			case <-ctx.Done():
+			}
+		}
+	})
 	var pool elevate.Pool
 	c.manager.AcquireTUN = pool.Acquire
 	c.manager.OnProfile = func(path, protocol, server string) {
@@ -182,6 +198,7 @@ func start(app *core.Scope, dir string) *controller {
 		Menu: func() []desktop.MenuItem {
 			return []desktop.MenuItem{
 				{Label: "显示主窗口", OnSelect: c.showOverview},
+				{Label: "检查更新", OnSelect: func() { c.checkUpdate(); c.showUpdate() }},
 				{Label: "退出", OnSelect: app.RequestQuit},
 			}
 		},

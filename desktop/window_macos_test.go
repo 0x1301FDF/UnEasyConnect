@@ -53,7 +53,7 @@ func TestMacWindowLifecycle(t *testing.T) {
 	check(0)
 	app.ClickTray("index:0", core.MouseButtonRight)
 	check(0)
-	if items := app.PopupMenu; len(items) != 2 || items[0].Label != "显示主窗口" || items[1].Label != "退出" {
+	if items := app.PopupMenu; len(items) != 3 || items[0].Label != "显示主窗口" || items[1].Label != "检查更新" || items[2].Label != "退出" {
 		t.Fatalf("unexpected tray menu: %+v", items)
 	}
 	app.ChoosePopup("显示主窗口")

@@ -7,7 +7,9 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/nsgo-dev/nsgo v0.7.0
 	github.com/xtaci/smux v1.5.63
+	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0
+	gopkg.in/yaml.v3 v3.0.1
 	uneasyconnect v0.0.0
 )
 
@@ -40,7 +42,6 @@ require (
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c // indirect
 	inet.af/netaddr v0.0.0-20230525184311-b8eac61e914a // indirect
 )
