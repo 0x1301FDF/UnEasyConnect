@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"uneasyconnect/internal/atrustref/log"
 )
@@ -17,6 +18,7 @@ import (
 type nodeRoute struct {
 	group   NodeGroup
 	gate    chan struct{}
+	check   chan struct{}
 	ranked  []measuredLine // only accessed by the holder of gate
 	mu      sync.Mutex
 	current nodeLine
@@ -26,7 +28,14 @@ type nodeRoute struct {
 
 func newNodeRoute(group NodeGroup) *nodeRoute {
 	group.RouteStrategy = group.RouteStrategy.defaults()
-	return &nodeRoute{group: group, gate: make(chan struct{}, 1)}
+	return &nodeRoute{group: group, gate: make(chan struct{}, 1), check: make(chan struct{}, 1)}
+}
+
+func (r *nodeRoute) requestCheck() {
+	select {
+	case r.check <- struct{}{}:
+	default:
+	}
 }
 
 func (r *nodeRoute) active() nodeLine {
@@ -181,6 +190,92 @@ func (r *nodeRoute) track(line nodeLine, conn *tcpTunnelConn) error {
 	return nil
 }
 
+func (c *Client) monitorRoutes(interval time.Duration) {
+	// Limit the number of groups doing DNS and latency checks at once.
+	workers := make(chan struct{}, 4)
+	for _, r := range c.routes {
+		period := interval
+		if period <= 0 {
+			period = time.Duration(r.group.RouteStrategy.ChangeCondition.DetectionInterval) * time.Second
+		}
+		c.monitors.Go(func() {
+			ctx := c.lifecycleCtx
+			defer r.close()
+			timer := time.NewTimer(period)
+			defer timer.Stop()
+			var lastCheck time.Time
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				case <-r.check:
+					// Coalesce simultaneous failures from a burst of connections.
+					if time.Since(lastCheck) < time.Second {
+						continue
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case workers <- struct{}{}:
+				}
+				c.refreshRoute(ctx, r)
+				<-workers
+				lastCheck = time.Now()
+				timer.Reset(period)
+			}
+		})
+	}
+}
+
+// Confirm sustained degradation before changing a live line. If all lines are
+// degraded, keep a working connection rather than oscillating between them.
+func (c *Client) refreshRoute(ctx context.Context, r *nodeRoute) {
+	select {
+	case r.gate <- struct{}{}:
+	default:
+		return
+	}
+	defer func() { <-r.gate }()
+	current := r.active()
+	ranked, _ := c.rankLines(ctx, r.group, 1)
+	if ctx.Err() != nil {
+		return
+	}
+	r.ranked = ranked
+	policy := r.group.RouteStrategy.ChangeCondition
+	limit := time.Duration(policy.Delay) * time.Millisecond
+	idx := slices.IndexFunc(ranked, func(m measuredLine) bool { return m.nodeLine == current })
+	if idx >= 0 {
+		delay, err := ranked[idx].delay, ranked[idx].err
+		for i := 0; ; i++ {
+			if err == nil {
+				err = c.pingLine(ctx, current)
+			}
+			if err == nil && delay <= limit {
+				return
+			}
+			if i == policy.DetectionTimes {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+			delay, err = c.measureLine(ctx, current, 1)
+		}
+		if err == nil {
+			ranked = slices.DeleteFunc(slices.Clone(ranked), func(m measuredLine) bool { return m.delay > limit })
+		}
+	}
+	next, err := c.chooseLine(ctx, ranked, map[nodeLine]bool{current: true})
+	if err == nil && ctx.Err() == nil {
+		c.switchLine(r, next)
+	}
+}
+
 // Only transport and tunnel negotiation errors may change the route. A server
 // denial (including a refused TCP destination) must reach the original caller.
 type lineError struct{ err error }
@@ -205,10 +300,17 @@ func withNode[T any](ctx context.Context, c *Client, group string, dial func(nod
 		}
 		line := r.active()
 		if tried[line] || line.target == "" {
+			r.requestCheck()
 			return zero, errNoLine
 		}
 		tried[line] = true
+		started := time.Now()
 		result, err := dial(line)
+		if err == nil && time.Since(started) > time.Duration(r.group.RouteStrategy.ChangeCondition.Delay)*time.Millisecond && r.active() == line {
+			// A slow application handshake is a hint, not a reason to switch
+			// without independent measurements of the gateway.
+			r.requestCheck()
+		}
 		var failure *lineError
 		if !errors.As(err, &failure) {
 			return result, err
@@ -227,6 +329,7 @@ func withNode[T any](ctx context.Context, c *Client, group string, dial func(nod
 			next, nextErr := c.chooseLine(ctx, r.ranked, tried)
 			if nextErr != nil {
 				<-r.gate
+				r.requestCheck()
 				var cert *NodeTLSError
 				if errors.As(nextErr, &cert) {
 					return zero, cert

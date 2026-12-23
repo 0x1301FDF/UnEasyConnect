@@ -244,6 +244,7 @@ func (t *L3Tunnel) evictConn(nodeGroupID string, conn *l3TunnelConn) {
 	if removed {
 		_ = conn.Close()
 		if r := t.client.route(nodeGroupID); r != nil && r.active() == conn.line {
+			r.requestCheck()
 			t.startReconnect(nodeGroupID)
 		}
 	}

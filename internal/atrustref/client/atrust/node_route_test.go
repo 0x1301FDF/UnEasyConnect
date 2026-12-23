@@ -208,7 +208,12 @@ func TestNodeDNSKeepsOriginalIdentity(t *testing.T) {
 	if err := c.pingLine(ctx, got[0].nodeLine); err != nil {
 		t.Fatal(err)
 	}
-
+	r := newNodeRoute(group)
+	r.current = nodeLine{addr, targets[1]}
+	c.refreshRoute(ctx, r)
+	if r.active().target != server.addr || r.active().address != addr {
+		t.Fatal("DNS refresh did not move to the new first answer", r.active())
+	}
 }
 
 func fixedRoute(c *Client, a, b *routeServer) *nodeRoute {
@@ -253,6 +258,40 @@ func TestFastLANCompetesWithReachableWAN(t *testing.T) {
 	}
 }
 
+func TestLatencySpikeRecoversBeforeSwitch(t *testing.T) {
+	c, a, b := routeFixture(t)
+	r := fixedRoute(c, a, b)
+	r.group.RouteStrategy.ChangeCondition.Delay = 100
+	d := &latencyDialer{target: a.addr}
+	c.underlayDialer = d
+	d.slowDials.Store(1)
+	c.refreshRoute(t.Context(), r)
+	if r.active().target != a.addr || a.pings.Load() != 2 || b.pings.Load() != 0 {
+		t.Fatal("changed after a transient delay")
+	}
+	// A slow real handshake triggers a check well before the next interval.
+	d.slowDials.Store(6)
+	c.monitorRoutes(time.Hour)
+	if err := c.getIP(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForRoute(t, r, b.addr)
+	if b.pings.Load() != 1 || a.pings.Load() != 4 {
+		t.Fatal("did not confirm high latency before switching")
+	}
+}
+
+func waitForRoute(t *testing.T, r *nodeRoute, target string) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for r.active().target != target && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if r.active().target != target {
+		t.Fatal("route not updated", r.active(), target)
+	}
+}
+
 func TestVIPAndTCPFailoverButNoRetryOnDenial(t *testing.T) {
 	for _, tcp := range []bool{false, true} {
 		for _, deny := range []bool{false, true} {
@@ -291,6 +330,24 @@ func TestVIPAndTCPFailoverButNoRetryOnDenial(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMonitorConfirmsFailuresAndStops(t *testing.T) {
+	c, a, b := routeFixture(t)
+	r := fixedRoute(c, a, b)
+	a.brokenPing.Store(true)
+	b.brokenPing.Store(true)
+	c.refreshRoute(t.Context(), r)
+	if r.active().target != a.addr || a.pings.Load() != 2 || b.pings.Load() != 1 {
+		t.Fatal("all failed", r.active(), a.pings.Load(), b.pings.Load())
+	}
+	b.brokenPing.Store(false)
+	c.monitorRoutes(20 * time.Millisecond)
+	waitForRoute(t, r, b.addr)
+	if a.pings.Load() < 4 {
+		t.Fatal("no periodic failover")
+	}
+	c.Close()
 }
 
 func TestL3SwitchWhileDialInFlight(t *testing.T) {
@@ -362,6 +419,7 @@ func TestSwitchRetainsShortTunnelsOnlyWhenRequested(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.routes = map[string]*nodeRoute{"g": r}
+		c.monitorRoutes(time.Hour)
 		c.switchLine(r, nodeLine{"b:441", "b:441"})
 		peer.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
 		_, err := peer.Read(make([]byte, 1))

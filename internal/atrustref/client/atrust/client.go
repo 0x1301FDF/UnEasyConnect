@@ -81,6 +81,7 @@ type Client struct {
 	routes         map[string]*nodeRoute
 	nodeTargets    []string
 	monitorMu      sync.Mutex
+	monitors       sync.WaitGroup
 	lookupNodeIPs  func(context.Context, string) ([]netip.Addr, error)
 
 	ipMu sync.RWMutex
@@ -128,9 +129,7 @@ func (c *Client) Close() {
 		c.lifecycleCancel()
 		c.monitorMu.Lock()
 		defer c.monitorMu.Unlock()
-		for _, r := range c.routes {
-			r.close()
-		}
+		c.monitors.Wait()
 		if c.refreshDone != nil {
 			<-c.refreshDone
 		}
@@ -407,6 +406,8 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 	if options.SessionRefreshInterval > 0 {
 		c.startSessionRefresh(sess.Refresh, clientAuthData, options.SaveClientData, options.SessionRefreshInterval)
 	}
+
+	c.monitorRoutes(options.BestNodesRefreshInterval)
 
 	return authData, nil
 }
