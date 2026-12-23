@@ -37,10 +37,12 @@ network:
 | `vpn.protocol` | 必填 | `easyconnect`、`atrust` 或 `topsec`，分别对应 EasyConnect、aTrust 和天融信 TopSAP。 |
 | `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
 | `vpn.username` | 连接时必填 | VPN 登录账号。 |
-| `vpn.password` | 连接时必填 | VPN 登录密码。命令行版改密后请手动更新此字段。桌面版会在改密成功后更新对应的本地配置。 |
+| `vpn.password` | 连接时必填 | VPN 登录密码。EasyConnect 或 TopSAP 网关确认改密成功后，桌面版和命令行版都会自动将新密码写入当前配置，再用新密码登录。 |
 | `vpn.totp_secret` | 可选 | EasyConnect 和 aTrust 共用。填写 Base32 密钥可自动生成动态口令。留空时，网关要求 TOTP 验证后，桌面版会弹窗，命令行版会在交互式终端提示输入。 |
 
-EasyConnect 仍可读取旧字段 `vpn.easyconnect.totp_secret`。新旧字段都填写时，密钥必须一致。桌面版保存配置时会统一使用新字段。
+如果连接期间配置文件被其他程序修改、文件只读或无法写入，客户端会提示你手动更新 `vpn.password`，并继续使用新密码登录。即使重新登录失败，网关已确认的密码修改仍然有效。
+
+EasyConnect 仍可读取旧字段 `vpn.easyconnect.totp_secret`。新旧字段都填写时，密钥必须一致。在桌面版配置编辑器中保存时会统一使用新字段。
 
 以下三个协议配置段均可省略。只保留与 `vpn.protocol` 匹配的段，切换协议时请删除原协议的配置段。
 

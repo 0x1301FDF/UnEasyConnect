@@ -34,7 +34,7 @@ func (ui *topsecPasswordUI) PasswordSaved(path string, file ProfileFile, err err
 }
 
 func TestTopsecPasswordChangeCLI(t *testing.T) {
-	for _, scenario := range []string{"success", "desktop", "cancel", "reject", "relogin-rejected", "ordinary-rejection", "nonterminal"} {
+	for _, scenario := range []string{"success", "desktop", "conflict", "cancel", "reject", "relogin-rejected", "ordinary-rejection", "nonterminal"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture, err := os.ReadFile("../../internal/topsec/testdata/auth_param.txt")
 			if err != nil {
@@ -77,20 +77,24 @@ func TestTopsecPasswordChangeCLI(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			cli := &topsecCLI{Client: client, cfg: &Config{Username: "admin", Password: "old-password"}}
-			if scenario == "desktop" {
-				path := filepath.Join(t.TempDir(), "vpn.yaml")
-				data := fmt.Sprintf("vpn: {protocol: topsec, server: '%s', username: admin, password: old-password}\nnetwork: {mode: socks, socks_listen: '127.0.0.1:0'}\n", server.URL)
-				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-					t.Fatal(err)
-				}
-				cfg, e := loadConfig(path)
-				if e != nil {
+			path := filepath.Join(t.TempDir(), "vpn.yaml")
+			data := fmt.Sprintf("vpn: {protocol: topsec, server: '%s', username: admin, password: old-password}\nnetwork: {mode: socks, socks_listen: '127.0.0.1:0'}\n", server.URL)
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, e := loadConfig(path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			cli := &topsecCLI{Client: client, cfg: &cfg}
+			if scenario == "conflict" {
+				if e := os.WriteFile(path, []byte(data+"# external edit\n"), 0600); e != nil {
 					t.Fatal(e)
 				}
+			}
+			if scenario == "desktop" {
 				ui := &topsecPasswordUI{}
 				cfg.passwordUI = ui
-				cli.cfg = &cfg
 				err = cli.Login(context.Background(), cfg.Username, cfg.Password)
 				prompts = ui.prompts
 				file, e := OpenProfile(path)
@@ -116,7 +120,15 @@ func TestTopsecPasswordChangeCLI(t *testing.T) {
 					return "new-password", nil
 				})
 			}
-			if scenario == "success" || scenario == "desktop" {
+			saved, e := loadConfig(path)
+			wantPassword := "old-password"
+			if scenario == "success" || scenario == "desktop" || scenario == "relogin-rejected" {
+				wantPassword = "new-password"
+			}
+			if e != nil || saved.Password != wantPassword {
+				t.Fatal("unexpected saved password", e)
+			}
+			if scenario == "success" || scenario == "desktop" || scenario == "conflict" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +137,7 @@ func TestTopsecPasswordChangeCLI(t *testing.T) {
 			}
 			wantLogins, wantChanges, wantPrompts := 1, 0, 1
 			switch scenario {
-			case "success", "desktop", "relogin-rejected":
+			case "success", "desktop", "conflict", "relogin-rejected":
 				wantLogins, wantChanges = 2, 1
 			case "reject":
 				wantChanges = 1

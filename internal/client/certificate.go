@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"gitee.com/Trisia/gotlcp/tlcp"
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/term"
-	"gopkg.in/yaml.v3"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -142,58 +140,16 @@ func terminalConfirmCertificate(ctx context.Context, fd int, message string) (bo
 	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
 }
 
-// Preserve comments, omitted fields and credentials in hand-written CLI profiles.
 func (cfg *Config) saveFingerprints(added []string) (ProfileFile, error) {
-	var file ProfileFile
-	data, err := os.ReadFile(cfg.profilePath)
-	if err != nil {
-		return file, err
-	}
-	if sha256.Sum256(data) != cfg.revision {
-		return file, errors.New("配置文件已修改，请重新打开后再连接")
-	}
-	var doc yaml.Node
-	if err = yaml.Unmarshal(data, &doc); err != nil {
-		return file, err
-	}
-	node := doc.Content[0]
-	for _, key := range []string{"connection", "tls", "fingerprint"} {
-		var child *yaml.Node
-		for i := 0; i < len(node.Content); i += 2 {
-			if node.Content[i].Value == key {
-				child = node.Content[i+1]
-				break
-			}
+	return cfg.updateProfileField([]string{"connection", "tls", "fingerprint"}, func(old string) string {
+		if old != "" {
+			added = append([]string{old}, added...)
 		}
-		if child == nil {
-			child = &yaml.Node{Kind: yaml.MappingNode}
-			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, child)
+		return strings.Join(added, ", ")
+	}, func(next Config) error {
+		if len(next.fingerprints) <= len(cfg.fingerprints) {
+			return errors.New("没有新的证书指纹")
 		}
-		node = child
-	}
-	if node.Value != "" {
-		added = append([]string{node.Value}, added...)
-	}
-	node.SetString(strings.Join(added, ", "))
-	data, err = yaml.Marshal(&doc)
-	if err != nil {
-		return file, err
-	}
-	next, err := parseCommandConfig(data, cfg.profilePath, "probe", "", false)
-	if err != nil {
-		return file, err
-	}
-	if len(next.fingerprints) <= len(cfg.fingerprints) {
-		return file, errors.New("没有新的证书指纹")
-	}
-	file.Path, file.revision = cfg.profilePath, cfg.revision
-	if err = doc.Decode(&file.Profile); err != nil {
-		return file, err
-	}
-	file.normalize(next)
-	if err = file.writeProfile(file.Path, data); err != nil {
-		return file, err
-	}
-	cfg.fingerprints, cfg.revision = next.fingerprints, file.revision
-	return file, nil
+		return nil
+	})
 }

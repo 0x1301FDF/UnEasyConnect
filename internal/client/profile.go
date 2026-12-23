@@ -65,6 +65,80 @@ func (f *ProfileFile) Save(path string) error {
 	return f.writeProfile(path, data)
 }
 
+// Preserve comments, omitted fields and credentials in hand-written CLI profiles.
+func (cfg *Config) updateProfileField(keys []string, edit func(string) string, validate func(Config) error) (ProfileFile, error) {
+	var file ProfileFile
+	data, err := os.ReadFile(cfg.profilePath)
+	if err != nil {
+		return file, err
+	}
+	if sha256.Sum256(data) != cfg.revision {
+		return file, errors.New("连接期间配置文件已被修改")
+	}
+	var doc yaml.Node
+	if err = yaml.Unmarshal(data, &doc); err != nil {
+		return file, err
+	}
+	node := doc.Content[0]
+	for _, key := range keys {
+		var child *yaml.Node
+		for i := 0; i < len(node.Content); i += 2 {
+			if node.Content[i].Value == key {
+				child = node.Content[i+1]
+				break
+			}
+		}
+		if child == nil {
+			child = &yaml.Node{Kind: yaml.MappingNode}
+			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, child)
+		}
+		node = child
+	}
+	node.SetString(edit(node.Value))
+	data, err = yaml.Marshal(&doc)
+	if err != nil {
+		return file, err
+	}
+	next, err := parseCommandConfig(data, cfg.profilePath, "probe", "", false)
+	if err != nil {
+		return file, err
+	}
+	if err = validate(next); err != nil {
+		return file, err
+	}
+	file.Path, file.revision = cfg.profilePath, cfg.revision
+	if err = doc.Decode(&file.Profile); err != nil {
+		return file, err
+	}
+	file.normalize(next)
+	if err = file.writeProfile(file.Path, data); err != nil {
+		return file, err
+	}
+	cfg.fingerprints, cfg.revision = next.fingerprints, file.revision
+	return file, nil
+}
+
+func (f *ProfileFile) prepareReplacement(tmp *os.File, path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("请选择普通配置文件")
+	}
+	if info.Mode().Perm()&0222 == 0 {
+		return errors.New("配置文件为只读")
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(original) != f.revision {
+		return errors.New("配置文件已修改，请重新打开后再保存")
+	}
+	return preserveProfileOwner(tmp, info)
+}
+
 func (f *ProfileFile) writeProfile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".uneasyconnect-*")
 	if err != nil {
@@ -72,6 +146,9 @@ func (f *ProfileFile) writeProfile(path string, data []byte) error {
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
+	if err == nil && path == f.Path {
+		err = f.prepareReplacement(tmp, path)
+	}
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -84,20 +161,6 @@ func (f *ProfileFile) writeProfile(path string, data []byte) error {
 			return errors.New("文件已存在，请先打开配置或更换文件名")
 		}
 	} else {
-		info, e := os.Lstat(path)
-		if e != nil {
-			return e
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("请选择普通配置文件")
-		}
-		original, e := os.ReadFile(path)
-		if e != nil {
-			return e
-		}
-		if sha256.Sum256(original) != f.revision {
-			return errors.New("配置文件已修改，请重新打开后再保存")
-		}
 		err = os.Rename(tmp.Name(), path)
 	}
 	if err != nil {

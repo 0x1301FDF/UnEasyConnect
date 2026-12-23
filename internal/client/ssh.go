@@ -177,7 +177,11 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 		}
 	}
 
-	defer func() { base.Password = cfg.Password; base.Listen = cfg.Listen }()
+	defer func() {
+		base.Password = cfg.Password
+		base.revision = cfg.revision
+		base.Listen = cfg.Listen
+	}()
 	timeout, _ := time.ParseDuration(cfg.Timeout)
 	setup, stop := context.WithTimeout(ctx, timeout)
 	defer stop()

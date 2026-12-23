@@ -72,23 +72,23 @@ func (cfg *Config) requestPassword(ctx context.Context, policy easyconnect.Passw
 
 func (cfg *Config) passwordChanged(next string) {
 	cfg.Password = next
-	if cfg.passwordUI == nil {
-		if cfg.profilePath != "" {
-			fmt.Fprintf(os.Stderr, "密码已修改，正在重新登录。请手动更新 %q 中的 vpn.password。\n", cfg.profilePath)
-		} else {
-			fmt.Fprintln(os.Stderr, "密码已修改，正在重新登录。请手动更新配置中的 vpn.password。")
+	file, err := cfg.updateProfileField([]string{"vpn", "password"}, func(string) string {
+		return next
+	}, func(saved Config) error {
+		if saved.Password != next {
+			return errors.New("新密码无法原样保存")
 		}
+		return nil
+	})
+	if cfg.passwordUI != nil {
+		cfg.passwordUI.PasswordSaved(cfg.profilePath, file, err)
 		return
 	}
-	file, err := OpenProfile(cfg.profilePath)
-	if err == nil && file.revision != cfg.revision {
-		err = errors.New("连接期间配置文件已被修改")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "网关密码已修改，但未能保存到 %q。请手动更新 vpn.password。正在使用新密码重新登录。\n", cfg.profilePath)
+		return
 	}
-	if err == nil {
-		file.VPN.Password = next
-		err = file.Save(cfg.profilePath)
-	}
-	cfg.passwordUI.PasswordSaved(cfg.profilePath, file, err)
+	fmt.Fprintf(os.Stderr, "密码已修改并保存到 %q，正在重新登录。\n", cfg.profilePath)
 }
 
 func promptNewPassword(policy easyconnect.PasswordPolicy, old string, read func(string) (string, error), out io.Writer) (string, error) {
