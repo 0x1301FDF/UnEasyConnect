@@ -77,6 +77,7 @@ type Options struct {
 	NonInteractive   bool // Do not initiate challenges requiring human input.
 	ChallengeHandler ChallengeHandler
 	TOTPSecret       string
+	TOTPProvider     func(context.Context) (string, error)
 	Certificate      *tls.Certificate
 	HID              *DeviceIdentity
 	Server           string
@@ -90,6 +91,7 @@ type Client struct {
 	nonInteractive  bool
 	challenge       ChallengeHandler
 	totpSecret      string
+	totpProvider    func(context.Context) (string, error)
 	certificate     *tls.Certificate
 	hid             *DeviceIdentity
 	cachedHID       *DeviceIdentity
@@ -133,7 +135,7 @@ func New(o Options) (*Client, error) {
 		cp := *o.HID
 		hidCopy = &cp
 	}
-	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, certificate: o.Certificate, hid: hidCopy, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, fingerprints: o.Fingerprints, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
+	return &Client{nonInteractive: o.NonInteractive, challenge: o.ChallengeHandler, totpSecret: o.TOTPSecret, totpProvider: o.TOTPProvider, certificate: o.Certificate, hid: hidCopy, server: net.JoinHostPort(u.Hostname(), port), dialer: o.Dialer, timeout: o.Timeout, tls: cfg, fingerprints: o.Fingerprints, http: &http.Client{Transport: tr, Timeout: o.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("VPN redirects are not supported") }}}, nil
 }
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()

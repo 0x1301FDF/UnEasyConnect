@@ -142,7 +142,7 @@ func (c *controller) importFile(path string) {
 	f.Path = ""
 	c.add(name, f)
 	// The CLI's example files can be imported before credentials are filled in.
-	if f.VPN.ATrust.BrowserLogin() || (f.VPN.ATrust != nil && (f.VPN.ATrust.LoginMethod == "cert" || f.VPN.ATrust.LoginMethod == "qrcode")) || f.VPN.Username != "" && (f.VPN.Password != "" || (f.VPN.ATrust != nil && f.VPN.ATrust.LoginMethod == "sms")) {
+	if len(f.Sources) > 0 || f.VPN.ATrust.BrowserLogin() || (f.VPN.ATrust != nil && (f.VPN.ATrust.LoginMethod == "cert" || f.VPN.ATrust.LoginMethod == "qrcode")) || f.VPN.Username != "" && (f.VPN.Password != "" || (f.VPN.ATrust != nil && f.VPN.ATrust.LoginMethod == "sms")) {
 		c.save()
 	}
 }

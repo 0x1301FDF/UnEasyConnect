@@ -74,6 +74,10 @@ func (c *controller) applyRules() error {
 		if _, ok := hosts[key]; ok {
 			return fmt.Errorf("映射域名「%s」重复", name)
 		}
+		if _, dynamic := c.file.Sources["network.hosts."+row.name]; dynamic && ip == "" {
+			hosts[key] = ""
+			continue
+		}
 		addr, e := netip.ParseAddr(ip)
 		if e != nil || !easyconnect.ValidHostIP(addr) {
 			return fmt.Errorf("请为「%s」填写有效的 IPv4 地址", name)

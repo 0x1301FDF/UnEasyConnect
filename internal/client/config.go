@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
@@ -28,6 +29,11 @@ type SSHOptions struct {
 }
 
 type Config struct {
+	sources          Sources
+	externalPassword bool
+	resolved         map[string]string
+	totpCode         string
+
 	ATrustCaptcha  string `json:"-" yaml:"-"`
 	probeSummary   bool
 	passwordUI     PasswordUI
@@ -76,6 +82,7 @@ type Profile struct {
 		Username    string              `yaml:"username"`
 		Password    string              `yaml:"password"`
 		TOTPSecret  string              `yaml:"totp_secret,omitempty"`
+		TOTPCode    string              `yaml:"totp_code,omitempty"`
 		Topsec      *TopsecOptions      `yaml:"topsec,omitempty"`
 		ATrust      *ATrustOptions      `yaml:"atrust,omitempty"`
 		EasyConnect *EasyConnectOptions `yaml:"easyconnect,omitempty"`
@@ -113,6 +120,10 @@ type Profile struct {
 func loadConfig(path string) (Config, error) { return loadCommandConfig(path, "", "", false) }
 
 func loadCommandConfig(path, diagnostic, target string, targetInsecure bool) (Config, error) {
+	return loadRuntime(context.Background(), path, diagnostic, target, targetInsecure, nil)
+}
+
+func loadRuntime(ctx context.Context, path, diagnostic, target string, targetInsecure bool, confirm ConfirmSource) (Config, error) {
 	var c Config
 	if path == "" {
 		return c, errors.New("-config is required; no default configuration file")
@@ -121,31 +132,89 @@ func loadCommandConfig(path, diagnostic, target string, targetInsecure bool) (Co
 	if err != nil {
 		return c, err
 	}
-	c, err = parseCommandConfig(b, path, diagnostic, target, targetInsecure)
+	c, err = runtimeConfig(ctx, b, path, diagnostic, target, targetInsecure, confirm)
 	c.profilePath = path
 	c.revision = sha256.Sum256(b)
 	return c, err
 }
 
 func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecure bool) (Config, error) {
-	var c Config
+	return runtimeConfig(context.Background(), b, path, diagnostic, target, targetInsecure, nil)
+}
+
+func decodeProfile(b []byte) (Profile, Sources, error) {
+	var raw Profile
+	refs := Sources{}
 	var doc yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	if dec.Decode(&doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return c, errors.New("configuration must be a YAML mapping")
+		return raw, nil, errors.New("configuration must be a YAML mapping")
 	}
 	var extra yaml.Node
 	if dec.Decode(&extra) != io.EOF {
-		return c, errors.New("configuration must contain exactly one document")
+		return raw, nil, errors.New("configuration must contain exactly one document")
 	}
 	if err := validateConfigNode(doc.Content[0]); err != nil {
-		return c, err
+		return raw, nil, err
 	}
-	var raw Profile
+	if err := extractSources(doc.Content[0], "", refs); err != nil {
+		return raw, nil, err
+	}
+	if len(refs) > 0 {
+		var err error
+		b, err = yaml.Marshal(&doc)
+		if err != nil {
+			return raw, nil, err
+		}
+	}
 	dec = yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	if dec.Decode(&raw) != nil {
-		return c, errors.New("configuration contains unknown fields or invalid field types; use the nested YAML examples in configs/")
+		return raw, nil, errors.New("configuration contains unknown fields or invalid field types; use the nested YAML examples in configs/")
+	}
+
+	has := func(k, v string) bool { return v != "" || refs[k].present() }
+	code := has("vpn.totp_code", raw.VPN.TOTPCode)
+	secret := has("vpn.totp_secret", raw.VPN.TOTPSecret)
+	legacy := raw.VPN.EasyConnect != nil && has("vpn.easyconnect.totp_secret", raw.VPN.EasyConnect.TOTPSecret)
+	if code && (secret || legacy) || secret && legacy && (refs["vpn.totp_secret"].present() || refs["vpn.easyconnect.totp_secret"].present()) {
+		return raw, nil, errors.New("TOTP 密钥与动态验证码只能配置一个来源")
+	}
+	if raw.VPN.Protocol == "topsec" && (code || secret || legacy) {
+		return raw, nil, errors.New("vpn.totp_secret and vpn.totp_code require easyconnect or atrust")
+	}
+	return raw, refs, nil
+}
+
+func runtimeConfig(ctx context.Context, b []byte, path, diagnostic, target string, targetInsecure bool, confirm ConfirmSource) (Config, error) {
+	raw, refs, err := decodeProfile(b)
+	if err != nil {
+		return Config{}, err
+	}
+	resolved := make(map[string]string)
+	if err = refs.resolve(ctx, &raw, path, diagnostic, confirm, resolved); err != nil {
+		return Config{}, err
+	}
+	if diagnostic == "probe" && refs.deferred() {
+		raw.Network = Profile{}.Network
+		raw.Network.Mode = "tun"
+	}
+	cfg, err := normalizeProfile(raw, refs, path, diagnostic, target, targetInsecure)
+	if len(resolved) > 0 {
+		if err != nil {
+			return Config{}, errors.New("动态配置校验失败，请检查字段来源、返回类型和配置组合")
+		}
+		cfg.resolved = resolved
+	}
+	return cfg, err
+}
+
+func normalizeProfile(raw Profile, refs Sources, path, diagnostic, target string, targetInsecure bool) (Config, error) {
+	c := Config{sources: refs, profilePath: path, totpCode: raw.VPN.TOTPCode}
+	hasUser := raw.VPN.Username != "" || refs["vpn.username"].present()
+	hasPassword := raw.VPN.Password != "" || refs["vpn.password"].present()
+	if raw.VPN.Protocol == "topsec" && c.otpProvider() != nil {
+		return c, errors.New("TopSAP 不支持 TOTP")
 	}
 	c.Protocol = raw.VPN.Protocol
 	c.Server = raw.VPN.Server
@@ -205,7 +274,7 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 		case "", "password":
 		case "sms":
 			c.ATrustMethod = "sms"
-			if c.Password != "" {
+			if hasPassword {
 				return c, errors.New("aTrust 手机号登录请留空 vpn.password")
 			}
 			if c.Username != "" {
@@ -215,7 +284,7 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			}
 		case "one_key", "portal", "dingtalk", "govDingtalk", "feishu", "qywechat", "cas", "https_oauth2", "oauth2", "qrcode", "cert":
 			c.ATrustMethod = raw.VPN.ATrust.LoginMethod
-			if c.Username != "" || c.Password != "" {
+			if hasUser || hasPassword {
 				return c, errors.New("该 aTrust 登录方式请留空 vpn.username 和 vpn.password")
 			}
 		default:
@@ -358,10 +427,10 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	default:
 		return c, errors.New("unknown debug command")
 	}
-	if c.Mode != "probe" && c.ATrustMethod == "sms" && c.Username == "" {
+	if c.Mode != "probe" && c.ATrustMethod == "sms" && !hasUser {
 		return c, errors.New("请在 vpn.username 填写手机号")
 	}
-	if c.Mode != "probe" && c.ATrustMethod == "" && (c.Username == "" || c.Password == "") {
+	if c.Mode != "probe" && c.ATrustMethod == "" && (!hasUser || !hasPassword) {
 		return c, errors.New("vpn.username and vpn.password required")
 	}
 	if c.Mode == "socks" {

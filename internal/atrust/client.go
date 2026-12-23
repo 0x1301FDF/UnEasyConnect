@@ -308,6 +308,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		DeviceID:         c.device,
 		MACAddresses:     []string{net.HardwareAddr{2, b[0], b[1], b[2], b[3], b[4]}.String()},
 		TOTPSecret:       c.opts.TOTPSecret,
+		TOTPProvider:     c.opts.TOTPProvider,
 		NonInteractive:   c.opts.NonInteractive || c.opts.ChallengeHandler == nil,
 		ChallengeHandler: c.challenges(ctx),
 	})

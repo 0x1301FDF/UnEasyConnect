@@ -143,6 +143,10 @@ func (cfg *Config) confirmGateway(ctx context.Context, failure error) error {
 }
 
 func terminalConfirmCertificate(ctx context.Context, fd int, message string) (bool, error) {
+	return terminalConfirm(ctx, fd, message, "加入当前配置的白名单并重试？")
+}
+
+func terminalConfirm(ctx context.Context, fd int, message, question string) (bool, error) {
 	prompt, err := beginPrompt(ctx)
 	if err != nil {
 		return false, err
@@ -153,7 +157,7 @@ func terminalConfirmCertificate(ctx context.Context, fd int, message string) (bo
 		return false, err
 	}
 	defer term.Restore(fd, state)
-	fmt.Fprint(os.Stderr, message, "\n加入当前配置的白名单并重试？[y/N] ")
+	fmt.Fprint(os.Stderr, message, "\n", question, "[y/N] ")
 	answer, err := prompt.read(ctx, fd)
 	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
 }

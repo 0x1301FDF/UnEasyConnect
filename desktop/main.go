@@ -58,6 +58,7 @@ func main() {
 }
 
 type controller struct {
+	sourceKey                 string
 	updates                   *core.Signal[updateState]
 	updateContext             context.Context
 	installDone               <-chan struct{}
@@ -163,6 +164,7 @@ func start(app *core.Scope, dir string) *controller {
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
 	c.manager.CertificateUI = c
+	c.manager.ConfirmSource = c.confirmSource
 	c.initProfiles(dir)
 	desktop.OnReopen(app, c.showOverview)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {
@@ -308,6 +310,8 @@ func (c *controller) save() bool {
 			return false
 		}
 		c.dirty = false
+		// Save rebuilds nested profile values. Bind controls to the saved copy.
+		c.redraw()
 		c.app.Storage().SetItem("profilePath", c.path)
 	}
 	c.notice.Set("配置已保存")
@@ -315,7 +319,8 @@ func (c *controller) save() bool {
 }
 
 func (c *controller) prepareEditor() bool {
-	if ec := c.file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
+	_, externalHID := c.file.Sources["vpn.easyconnect.hid.id"]
+	if ec := c.file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" && !externalHID {
 		c.tab.Set("VPN 网关")
 		c.notice.Set("请填写硬件特征码或关闭手动指定")
 		return false
@@ -338,6 +343,12 @@ func (c *controller) prepareEditor() bool {
 			}
 			c.file.Connection.Timeout = seconds + "s"
 		}
+	}
+	if _, external := c.file.Sources["connection.proxy_url"]; external {
+		if c.file.Connection.Transport == "" {
+			c.file.Connection.UseProxy = true
+		}
+		return true
 	}
 	raw, err := c.proxy.encode()
 	if err != nil {

@@ -30,6 +30,49 @@ network:
 - `reconnect`、`use_proxy` 和 `verify` 使用不带引号的布尔值 `true` 或 `false`。其他标量及列表元素均为字符串。纯数字账号、密码、设备 ID 等请加引号，避免被识别为数字。
 - 下表的默认值指省略字段时的行为。模板可能显式设置其他值。配置文件中可能包含密码和 TOTP 密钥，请妥善保管，分享前删除敏感信息。
 
+## 字段来源
+
+使用 1Password、Bitwarden 或 pass 时，请先阅读[密码管理器配置指南](desktop/PASSWORD_MANAGERS.md)。桌面版在「外部命令」中提供对应模板和离线说明。
+
+桌面版和命令行版使用相同的配置。原有的值可以继续直接填写，也可以为单个字段指定一种来源。配置段仍按原有层级组织。
+
+```yaml
+vpn:
+  protocol: atrust
+  server: {env: VPN_SERVER}
+  username: {env: VPN_USERNAME}
+  password:
+    command: ["op", "read", "op://Work/VPN/password"]
+  totp_secret: {file: "./secrets/vpn-totp"}
+connection:
+  reconnect: {env: VPN_RECONNECT}
+network:
+  mode: socks
+  socks_listen: "127.0.0.1:1080"
+```
+
+| 来源 | 填写方式 |
+|---|---|
+| `env` | 只写环境变量名。桌面版读取应用启动时继承的环境，可能与终端不同。 |
+| `file` | 填写普通文件的绝对路径，或相对于 YAML 文件所在目录的路径。导入桌面版时会保留对原文件的引用。 |
+| `command` | 只接受字符串数组。第一项为程序名或路径，其余每项为一个参数，含空格的参数也只写一项。程序直接执行，不自动启动 Shell，不展开变量、管道或通配符。 |
+
+字符串字段直接使用文本，布尔字段返回 `true` 或 `false`。列表字段返回 JSON 字符串数组，例如 `["10.0.0.1","10.0.0.2"]`。域名映射和隧道指纹可按条目指定来源，也可整张表返回 JSON 字符串映射。每个来源最多读取 64 KiB UTF-8 文本。文件和命令标准输出会去掉末尾的换行，保留其他空格。取值为空、类型不符、命令超过 60 秒或退出码非零都会终止本次操作。
+
+如果密码管理器直接提供当前六位动态验证码，可将上例中的 `password` 和 `totp_secret` 两项替换为以下配置。
+
+```yaml
+  password: {file: "/run/secrets/vpn_password"}
+  totp_code:
+    command: ["bw", "get", "totp", "Company VPN"]
+```
+
+请先安装并授权相应的密码管理器 CLI，确保它能在应用环境中运行。登录前读取账号和密码，网关要求验证时才读取 TOTP。检测网关不会读取这些登录凭据。取值失败不会回退到旧值。使用外部密码时，网关强制改密后请同步更新外部来源，客户端不会用新密码覆盖来源配置。
+
+**桌面版** 在字段右侧点击「⋯」选择来源。命令框填写 JSON 字符串数组。TOTP 行选择外部命令时默认获取当前验证码，其他来源默认提供密钥。其他字段可在「VPN 网关 → 高级设置 → 其他字段来源」按完整路径配置，例如 `network.dns.servers`。打开、导入和保存配置不会执行取值命令，依赖外部值的检查会在连接时完成。
+
+**授权** 桌面版在读取外部来源前请求确认。命令行版执行取值命令前会列出程序和参数，需要在交互式终端确认。授权仅对本次连接及其自动重连生效。请核对配置、网关和命令，只运行可信程序。不要把密码、令牌或密钥写入命令参数。无交互终端可使用环境变量或文件。
+
 ## vpn
 
 | 字段 | 要求 | 说明 |
@@ -37,8 +80,9 @@ network:
 | `vpn.protocol` | 必填 | `easyconnect`、`atrust` 或 `topsec`，分别对应 EasyConnect、aTrust 和天融信 TopSAP。 |
 | `vpn.server` | 必填 | HTTPS 网关入口，例如 `https://vpn.example.com:10443`。端口范围为 1–65535，省略时使用 HTTPS 默认端口 443。不要附加账号、登录页路径、查询参数或网址片段。 |
 | `vpn.username` | 密码和手机号登录必填 | VPN 登录账号。aTrust 手机号登录时填带引号的手机号，浏览器登录时留空。 |
-| `vpn.password` | 密码登录必填 | VPN 登录密码。网关确认改密成功后，桌面版和命令行版会将新密码写入当前配置。aTrust 继续本次验证，EasyConnect 和 TopSAP 使用新密码重新登录。 |
-| `vpn.totp_secret` | 可选 | EasyConnect 和 aTrust 共用。填写 Base32 密钥或 `otpauth://totp/` 链接可自动生成动态口令。留空时，网关要求 TOTP 验证后，桌面版会弹窗，命令行版会在交互式终端提示输入。 |
+| `vpn.password` | 密码登录必填 | VPN 登录密码。直接填写密码时，网关确认改密成功后，桌面版和命令行版会将新密码写入当前配置。aTrust 继续本次验证，EasyConnect 和 TopSAP 使用新密码重新登录。 |
+| `vpn.totp_secret` | 可选 | EasyConnect 和 aTrust 共用。填写 Base32 密钥或 `otpauth://totp/` 链接可自动生成动态口令。未配置密钥和动态验证码时，连接过程中会提示手动输入。 |
+| `vpn.totp_code` | 可选 | EasyConnect 和 aTrust 支持。提供六位动态验证码，推荐按需从外部命令获取。与 TOTP 密钥互斥。 |
 
 如果连接期间配置文件被其他程序修改、文件只读或无法写入，客户端会提示你手动更新 `vpn.password`，并继续使用新密码登录。即使重新登录失败，网关已确认的密码修改仍然有效。
 

@@ -94,6 +94,9 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 		}
 	}}
 	cancel := button("取消", false, nil, closeDialog)
+	if strings.HasPrefix(kind, "字段来源 · ") {
+		return c.sourceDialog(cx, panel, cancel)
+	}
 	if kind == "删除配置" {
 		path := c.path
 		label := "删除"

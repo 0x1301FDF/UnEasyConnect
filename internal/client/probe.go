@@ -28,17 +28,37 @@ func (p Profile) PrepareProbe(path string) (func(context.Context) (string, error
 	if err != nil {
 		return nil, err
 	}
-	cfg.probeSummary = true
+	return func(ctx context.Context) (string, error) { return runProbe(ctx, cfg, path) }, nil
+}
+
+func (f ProfileFile) PrepareSourceProbe(path string, confirm ConfirmSource) (func(context.Context) (string, error), error) {
+	if len(f.Sources) == 0 {
+		return f.Profile.PrepareProbe(path)
+	}
+	f.VPN.Username, f.VPN.Password = "", ""
+	data, err := marshalSources(f.Profile, f.Sources)
+	if err != nil {
+		return nil, err
+	}
 	return func(ctx context.Context) (string, error) {
-		ctx = diagnostic.Start(ctx, cfg.Protocol)
-		var out strings.Builder
-		err := connect(ctx, cfg, path, &out, nil)
-		if err == nil {
-			err = ctx.Err()
+		cfg, err := runtimeConfig(ctx, data, path, "probe", "", false, confirm)
+		if err != nil {
+			return "", err
 		}
-		diagnostic.Printf(ctx, "session.end result=%s", diagnostic.Result(err))
-		return out.String(), err
+		return runProbe(ctx, cfg, path)
 	}, nil
+}
+
+func runProbe(ctx context.Context, cfg Config, path string) (string, error) {
+	cfg.probeSummary = true
+	ctx = diagnostic.Start(ctx, cfg.Protocol)
+	var out strings.Builder
+	err := connect(ctx, cfg, path, &out, nil)
+	if err == nil {
+		err = ctx.Err()
+	}
+	diagnostic.Printf(ctx, "session.end result=%s", diagnostic.Result(err))
+	return out.String(), err
 }
 
 func probeLabel(value string) string {

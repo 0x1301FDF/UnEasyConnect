@@ -12,7 +12,7 @@ func (c *controller) probeGateway() {
 		return
 	}
 	path := c.path
-	probe, err := c.file.Profile.PrepareProbe(path)
+	probe, err := c.file.PrepareSourceProbe(path, c.confirmSource)
 	if err != nil {
 		c.notice.Set(err.Error())
 		return

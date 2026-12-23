@@ -61,7 +61,13 @@ func (s *Session) completeTOTP(step authStep) (authStep, error) {
 		ch.Message = "请用身份验证器扫描二维码，再输入动态口令"
 	case "auth", "rebinding":
 		ch.CanRebindTOTP = conf.Action == "auth" && bool(conf.AllowRebind)
-		if s.totpSecret != "" && conf.Action == "auth" {
+		if s.totpProvider != nil && conf.Action == "auth" {
+			var err error
+			code, err = s.totpProvider(s.ctx)
+			if err != nil {
+				return authStep{}, err
+			}
+		} else if s.totpSecret != "" && conf.Action == "auth" {
 			var err error
 			code, err = totp.GenerateCode(s.totpSecret, time.Now())
 			if err != nil {

@@ -10,8 +10,8 @@ import (
 	"syscall"
 )
 
-// sudo must not run the user's SSH config (including ProxyCommand) as root.
-func prepareSSH(cmd *exec.Cmd) (string, error) {
+// Run profile commands and SSH (including ProxyCommand) as the original sudo user.
+func prepareUserCommand(cmd *exec.Cmd) (string, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	id := os.Getenv("SUDO_UID")

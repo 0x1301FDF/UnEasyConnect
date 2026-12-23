@@ -13,6 +13,7 @@ import (
 
 // ProfileFile keeps a revision so a stale editor cannot silently replace an external edit.
 type ProfileFile struct {
+	Sources Sources
 	Profile
 	Path     string
 	revision [32]byte
@@ -24,15 +25,17 @@ func OpenProfile(path string) (ProfileFile, error) {
 	if err != nil {
 		return file, err
 	}
-	// Templates with blank credentials are editable.
-	cfg, err := parseCommandConfig(data, path, "probe", "", false)
+	file.Profile, file.Sources, err = decodeProfile(data)
 	if err != nil {
 		return file, err
 	}
-	if err = yaml.Unmarshal(data, &file.Profile); err != nil {
-		return file, err
+	if !file.Sources.deferred() {
+		cfg, err := normalizeProfile(file.Profile, file.Sources, path, "probe", "", false)
+		if err != nil {
+			return file, err
+		}
+		file.normalize(cfg)
 	}
-	file.normalize(cfg)
 	file.Path = path
 	file.revision = sha256.Sum256(data)
 	return file, nil
@@ -49,6 +52,17 @@ func (file *ProfileFile) normalize(cfg Config) {
 	}
 }
 
+// Never execute or read sources merely to edit a profile. Fields whose
+// types affect routing and authentication are checked once resolved.
+func (refs Sources) deferred() bool {
+	for k := range refs {
+		if !isCredential(k) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *ProfileFile) Save(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("请填写配置文件的绝对路径")
@@ -56,33 +70,35 @@ func (f *ProfileFile) Save(path string) error {
 	if ext := strings.ToLower(filepath.Ext(path)); ext != ".yaml" && ext != ".yml" {
 		return errors.New("配置文件名须以 .yaml 或 .yml 结尾")
 	}
-	data, err := yaml.Marshal(f.Profile)
+	data, err := marshalSources(f.Profile, f.Sources)
 	if err != nil {
 		return err
 	}
-	cfg, err := parseCommandConfig(data, path, "", "", false)
+	profile, refs, err := decodeProfile(data)
 	if err != nil {
 		return err
 	}
-	if _, err = cfg.loadTLSFiles(&easyconnect.Options{}); err != nil {
-		return err
-	}
-	// Discard URI labels and issuer metadata when saving the desktop profile.
-	profile := f.Profile
-	profile.VPN.TOTPSecret = cfg.TOTPSecret
-	if ec := profile.VPN.EasyConnect; ec != nil && ec.TOTPSecret != "" {
-		copyEC := *ec
-		copyEC.TOTPSecret = ""
-		profile.VPN.EasyConnect = &copyEC
-	}
-	data, err = yaml.Marshal(profile)
-	if err != nil {
-		return err
+	if !refs.deferred() {
+		cfg, err := normalizeProfile(profile, refs, path, "", "", false)
+		if err != nil {
+			return err
+		}
+		if _, err = cfg.loadTLSFiles(&easyconnect.Options{}); err != nil {
+			return err
+		}
+		profile.VPN.TOTPSecret = cfg.TOTPSecret
+		if ec := profile.VPN.EasyConnect; ec != nil {
+			ec.TOTPSecret = ""
+		}
+		data, err = marshalSources(profile, refs)
+		if err != nil {
+			return err
+		}
 	}
 	if err = f.writeProfile(path, data); err != nil {
 		return err
 	}
-	f.Profile = profile
+	f.Profile, f.Sources = profile, refs
 	return nil
 }
 
@@ -99,6 +115,11 @@ func (cfg *Config) updateProfileField(keys []string, edit func(string) string, v
 	var doc yaml.Node
 	if err = yaml.Unmarshal(data, &doc); err != nil {
 		return file, err
+	}
+	for i := range keys {
+		if cfg.sources[strings.Join(keys[:i+1], ".")].present() {
+			return file, errors.New("不能覆盖外部配置来源")
+		}
 	}
 	node := doc.Content[0]
 	for _, key := range keys {
@@ -120,7 +141,26 @@ func (cfg *Config) updateProfileField(keys []string, edit func(string) string, v
 	if err != nil {
 		return file, err
 	}
-	next, err := parseCommandConfig(data, cfg.profilePath, "probe", "", false)
+	file.Profile, file.Sources, err = decodeProfile(data)
+	if err != nil {
+		return file, err
+	}
+	raw := file.Profile
+	// Reuse the snapshot instead of invoking external commands during a write.
+	if len(cfg.resolved) > 0 {
+		// Decode a separate copy so resolved map entries and pointers never
+		// reach the editor or the persisted document.
+		raw, _, err = decodeProfile(data)
+		if err != nil {
+			return file, err
+		}
+		for key, value := range cfg.resolved {
+			if err = setSourceValue(&raw, key, value); err != nil {
+				return file, errors.New("无法验证动态配置")
+			}
+		}
+	}
+	next, err := normalizeProfile(raw, file.Sources, cfg.profilePath, "probe", "", false)
 	if err != nil {
 		return file, err
 	}
@@ -128,10 +168,9 @@ func (cfg *Config) updateProfileField(keys []string, edit func(string) string, v
 		return file, err
 	}
 	file.Path, file.revision = cfg.profilePath, cfg.revision
-	if err = doc.Decode(&file.Profile); err != nil {
-		return file, err
+	if !file.Sources.deferred() {
+		file.normalize(next)
 	}
-	file.normalize(next)
 	if err = file.writeProfile(file.Path, data); err != nil {
 		return file, err
 	}
@@ -197,6 +236,12 @@ func (f *ProfileFile) ResolvePaths() {
 	resolve := func(path *string) {
 		if *path != "" && !filepath.IsAbs(*path) {
 			*path = filepath.Join(filepath.Dir(f.Path), *path)
+		}
+	}
+	for k, src := range f.Sources {
+		if src.File != "" {
+			resolve(&src.File)
+			f.Sources[k] = src
 		}
 	}
 	if !strings.HasPrefix(f.Connection.SSH.ConfigFile, "~/") {

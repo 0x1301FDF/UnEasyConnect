@@ -70,8 +70,19 @@ func (cfg *Config) requestPassword(ctx context.Context, policy easyconnect.Passw
 	return next, req.Validate(next, next)
 }
 
+var ErrExternalPassword = errors.New("密码已修改，请在外部来源中更新密码。配置引用保持不变。")
+
 func (cfg *Config) passwordChanged(next string) {
 	cfg.Password = next
+	if cfg.sources["vpn.password"].present() {
+		cfg.externalPassword = true
+		if cfg.passwordUI != nil {
+			cfg.passwordUI.PasswordSaved(cfg.profilePath, ProfileFile{}, ErrExternalPassword)
+		} else {
+			fmt.Fprintln(os.Stderr, ErrExternalPassword)
+		}
+		return
+	}
 	file, err := cfg.updateProfileField([]string{"vpn", "password"}, func(string) string {
 		return next
 	}, func(saved Config) error {

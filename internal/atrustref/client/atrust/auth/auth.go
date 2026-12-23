@@ -102,6 +102,7 @@ type Session struct {
 	signKey        []byte
 	username       string
 	totpSecret     string
+	totpProvider   func(context.Context) (string, error)
 	nonInteractive bool
 
 	baseHost string
@@ -208,6 +209,7 @@ type LoginOptions struct {
 	MACAddresses     []string
 	Cookies          []Cookie
 	TOTPSecret       string
+	TOTPProvider     func(context.Context) (string, error)
 	NonInteractive   bool
 	ChallengeHandler authchallenge.Handler
 }
@@ -432,6 +434,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	s.deviceID = opts.DeviceID
 	s.macAddresses = opts.MACAddresses
 	s.totpSecret = opts.TOTPSecret
+	s.totpProvider = opts.TOTPProvider
 	s.captchaType = opts.CaptchaType
 	s.nonInteractive = opts.NonInteractive
 	s.passwordChange = opts.PasswordChange

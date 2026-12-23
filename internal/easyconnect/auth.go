@@ -125,7 +125,9 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 			hidSubmitted = stage == hidEnrollment
 		case next == "7" || service == "auth/token":
 			var code string
-			if c.totpSecret != "" {
+			if c.totpProvider != nil {
+				code, err = c.totpProvider(ctx)
+			} else if c.totpSecret != "" {
 				code, err = totp.GenerateCode(c.totpSecret, time.Now())
 			} else {
 				code, err = c.answer(ctx, Challenge{Kind: "totp"})

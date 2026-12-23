@@ -32,7 +32,7 @@ func (s SSHOptions) command(ctx context.Context, args ...string) (*exec.Cmd, err
 		return nil, errors.New(msg)
 	}
 	cmd := exec.CommandContext(ctx, bin)
-	home, err := prepareSSH(cmd)
+	home, err := prepareUserCommand(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +181,7 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 
 	defer func() {
 		base.Password = cfg.Password
+		base.externalPassword = cfg.externalPassword
 		base.ATrustDomain = cfg.ATrustDomain
 		base.ATrustDeviceID = cfg.ATrustDeviceID
 		base.TopsecDeviceID = cfg.TopsecDeviceID

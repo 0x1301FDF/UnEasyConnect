@@ -257,3 +257,29 @@ func TestAdditionalAuthFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalTOTP(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/por/login_token.csp" || r.FormValue("svpn_inputtoken") != "012345" {
+			t.Error("wrong token request")
+		}
+		fmt.Fprint(w, "<Auth><Message>Totp auth succ</Message><TwfID>authenticated</TwfID></Auth>")
+	}))
+	defer srv.Close()
+	reads := 0
+	c, err := New(Options{Server: srv.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true, NonInteractive: true, TOTPProvider: func(ctx context.Context) (string, error) {
+		reads++
+		return "012345", ctx.Err()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if reads != 0 {
+		t.Fatal("early read")
+	}
+	c.session = "initial"
+	if _, err = c.additionalAuth(t.Context(), map[string]string{"NextAuth": "7"}, false); err != nil || reads != 1 || c.session != "authenticated" {
+		t.Fatal("external TOTP", err)
+	}
+}

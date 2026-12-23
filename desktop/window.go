@@ -49,10 +49,17 @@ func (c *controller) choices(title string, current *string, options ...string) c
 		*current = value
 		if current == &c.file.VPN.Protocol {
 			if value == "topsec" {
-				c.file.VPN.TOTPSecret = ""
+				c.file.VPN.TOTPSecret, c.file.VPN.TOTPCode = "", ""
+				delete(c.file.Sources, "vpn.totp_secret")
+				delete(c.file.Sources, "vpn.totp_code")
 			}
 			if c.file.Network.Mode == "web" {
 				c.file.Network.Mode = "socks"
+			}
+			for key := range c.file.Sources {
+				if strings.HasPrefix(key, "vpn.atrust.") || strings.HasPrefix(key, "vpn.easyconnect.") || strings.HasPrefix(key, "vpn.topsec.") {
+					delete(c.file.Sources, key)
+				}
 			}
 			c.file.VPN.ATrust = nil
 			c.file.VPN.EasyConnect = nil
@@ -80,7 +87,7 @@ var aTrustLoginGroups = []struct {
 func (c *controller) gateway() ui.FormSection {
 	v := &c.file.VPN
 	form := section(c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
-		c.field("网关地址", &v.Server, "https://vpn.example.com", false))
+		c.sourceField("vpn.server", "网关地址", &v.Server, "https://vpn.example.com", false))
 	if v.Protocol == "atrust" {
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
@@ -94,6 +101,9 @@ func (c *controller) gateway() ui.FormSection {
 				return
 			}
 			v.Username, v.Password, v.ATrust.AuthDomain = "", "", ""
+			for _, k := range []string{"vpn.username", "vpn.password", "vpn.atrust.auth_domain", "vpn.atrust.login_method"} {
+				delete(c.file.Sources, k)
+			}
 			v.ATrust.LoginMethod = next
 			c.changed()
 			c.redraw()
@@ -117,7 +127,7 @@ func (c *controller) gateway() ui.FormSection {
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
-		form.Children = append(form.Children, c.field("手机号", &v.Username, "手机号或区号-手机号", false))
+		form.Children = append(form.Children, c.sourceField("vpn.username", "手机号", &v.Username, "手机号或区号-手机号", false))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
 		form.Children = append(form.Children, gatewayHint("连接时使用手机扫码并确认登录。"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
@@ -129,10 +139,10 @@ func (c *controller) gateway() ui.FormSection {
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
 		form.Children = append(form.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
 	default:
-		form.Children = append(form.Children, c.field("用户名", &v.Username, "VPN 账号", false), c.field("密码", &v.Password, "输入密码", true))
+		form.Children = append(form.Children, c.sourceField("vpn.username", "用户名", &v.Username, "VPN 账号", false), c.sourceField("vpn.password", "密码", &v.Password, "输入密码", true))
 	}
 	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
-		form.Children = append(form.Children, c.field("TOTP 密钥", &v.TOTPSecret, "Base32 密钥或 otpauth://totp/ 链接", true))
+		form.Children = append(form.Children, c.totpField())
 	}
 	switch v.Protocol {
 	case "easyconnect":
@@ -141,7 +151,7 @@ func (c *controller) gateway() ui.FormSection {
 		}
 	case "atrust":
 
-		form.Children = append(form.Children, c.field("认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择", false), c.field("设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用", false))
+		form.Children = append(form.Children, c.sourceField("vpn.atrust.auth_domain", "认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择", false), c.field("设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用", false))
 	case "topsec":
 		if v.Topsec == nil {
 			v.Topsec = &client.TopsecOptions{}
@@ -285,6 +295,7 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 				c.field("主机名", &hid.HostName, "可选，填写原文", false))
 		}
 	}
+	form.Children = append(form.Children, c.sourceSettings())
 	return form
 }
 
@@ -305,7 +316,7 @@ func (c *controller) editor() ui.FormSection {
 			if n.SocksListen == "" {
 				n.SocksListen = "127.0.0.1:1081"
 			}
-			form.Children = append(form.Children, c.field("本地监听地址", &n.SocksListen, "127.0.0.1:1081", false))
+			form.Children = append(form.Children, c.sourceField("network.socks_listen", "本地监听地址", &n.SocksListen, "127.0.0.1:1081", false))
 			form.Footer = "端口填 0 可自动分配，例如 127.0.0.1:0。"
 		} else {
 			form.Footer = "连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。"

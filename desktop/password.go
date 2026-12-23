@@ -93,6 +93,11 @@ func (c *controller) PasswordSaved(path string, file client.ProfileFile, err err
 			s.state = "重新登录中"
 			c.updateStatus()
 		}
+		if err == client.ErrExternalPassword {
+			c.log(path, err.Error())
+			c.showSessionError(path, "请更新外部密码", err.Error())
+			return
+		}
 		if err != nil {
 			const message = "密码已修改，但未能保存到本地。请手动更新配置中的密码。"
 			c.log(path, message+err.Error())

@@ -32,7 +32,8 @@ type WebApplication struct{ Name, Address string }
 // Manager owns reservations for the full lifetime of each Connect call,
 // including intervals between attempts. Its zero value is ready to use.
 type Manager struct {
-	OnWebApps func(string, []WebApplication)
+	ConfirmSource ConfirmSource
+	OnWebApps     func(string, []WebApplication)
 	// PasswordUI handles interactive changes for desktop sessions. Set before use.
 	PasswordUI    PasswordUI
 	ChallengeUI   ChallengeUI
@@ -98,7 +99,10 @@ func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, obser
 		return err
 	}
 	defer s.release()
-	cfg, err := loadConfig(path)
+	cfg, err := loadRuntime(ctx, path, "", "", false, m.ConfirmSource)
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return nil
+	}
 	ctx = diag.Start(ctx, cfg.Protocol)
 	diag.Printf(ctx, "config.load result=%s", diag.Result(err))
 	if err != nil {
