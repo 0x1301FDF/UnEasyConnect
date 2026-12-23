@@ -40,15 +40,28 @@ func New(t *easyconnect.Tunnel, dns []netip.Addr, hosts ...map[string][]netip.Ad
 		defer n.wg.Done()
 		buf := [][]byte{make([]byte, 65535)}
 		sizes := make([]int, 1)
+		draining := false
 		for {
 			_, err := device.Read(buf, sizes, 0)
 			if err != nil {
 				n.fail(err)
 				return
 			}
+			// netTun's output channel is unbuffered. TCP can still emit an
+			// ACK while holding its endpoint lock during shutdown. Keep a
+			// reader until device.Close finishes aborting those endpoints.
+			if draining {
+				continue
+			}
+			select {
+			case <-n.done:
+				draining = true
+				continue
+			default:
+			}
 			if err = t.WritePacket(buf[0][:sizes[0]]); err != nil {
 				n.fail(err)
-				return
+				draining = true
 			}
 		}
 	}()
