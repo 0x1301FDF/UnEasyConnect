@@ -11,7 +11,8 @@ func (c *controller) probeGateway() {
 	if c.locked() || c.path == "" || !c.prepareEditor() {
 		return
 	}
-	probe, err := c.file.Profile.PrepareProbe(c.path)
+	path := c.path
+	probe, err := c.file.Profile.PrepareProbe(path)
 	if err != nil {
 		c.notice.Set(err.Error())
 		return
@@ -24,7 +25,7 @@ func (c *controller) probeGateway() {
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, closeWindow)
 		result := core.NewSignal(cx, "正在读取网关登录信息…")
 		go func() {
-			summary, err := probe(ctx)
+			summary, err := probe(c.reportContext(ctx, path))
 			if err != nil {
 				summary = "检测失败\n" + primaryError(err)
 			}
@@ -37,6 +38,6 @@ func (c *controller) probeGateway() {
 		return box("flex-1 bg-background p-5 gap-4",
 			text("网关检测", "text-lg font-semibold"),
 			core.Scroll{Class: "flex-1", Children: []core.Node{core.Text{TestID: "检测结果", ContentFunc: result.Get, Class: "text-sm", Selectable: core.SelectableOn}}},
-			box("flex-row justify-end", button("关闭", true, nil, closeWindow)))
+			box("flex-row justify-end gap-2", button("日志", false, nil, func() { c.showLogs(path) }), button("关闭", true, nil, closeWindow)))
 	})
 }

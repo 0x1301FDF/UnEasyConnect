@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 // Handoff uses the official local service's explicit session exchange. No
@@ -71,7 +72,7 @@ func (s *Session) handoff(local *http.Client) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", s.baseURL)
-	resp, err := local.Do(req)
+	resp, err := diag.Do(s.ctx, local, req)
 	if err != nil {
 		return errors.New("无法验证本机 aTrust 服务，请确认官方客户端已启动并登录")
 	}

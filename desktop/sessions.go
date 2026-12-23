@@ -9,8 +9,10 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/desktop/internal/elevate"
 	"uneasyconnect/internal/client"
+	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -75,7 +77,8 @@ func (c *controller) connect(path string) {
 	go func() {
 		defer close(s.done)
 		defer cancel()
-		err := c.manager.Connect(ctx, path, sessionWriter{c, path}, func(ready bool, listen string) {
+		reportCtx := c.reportContext(ctx, path)
+		err := c.manager.Connect(reportCtx, path, sessionWriter{c, path}, func(ready bool, listen string) {
 			c.app.Post(func() {
 				if c.sessions[path] != s || s.state == "正在断开" {
 					return
@@ -171,6 +174,23 @@ func (c *controller) log(path, line string) {
 	c.logs.Set(appendEntry(c.logs.GetUntracked()))
 }
 
+func (c *controller) reportContext(ctx context.Context, path string) context.Context {
+	return diagnostic.WithSink(ctx, func(line string) { c.app.Post(func() { c.recordReport(path, line) }) })
+}
+
+// Reports have their own bounded history. Raw output, including errors that
+// look like DEBUG lines, must never enter the shareable clipboard payload.
+func (c *controller) recordReport(path, line string) {
+	for _, key := range []string{"", path} {
+		lines := append(c.reports[key], line)
+		if len(lines) > 500 {
+			lines = lines[len(lines)-500:]
+		}
+		c.reports[key] = lines
+	}
+	c.reportVersion.Set(c.reportVersion.GetUntracked() + 1)
+}
+
 func (c *controller) openLogs() { c.showLogs("") }
 func (c *controller) showLogs(path string) {
 	title := "会话日志"
@@ -179,7 +199,16 @@ func (c *controller) showLogs(path string) {
 	}
 	c.openWindow(desktop.WindowOptions{Key: "logs" + path, Title: title, Width: 680, Height: 420}, func(cx *core.Scope) core.Node {
 		scroll := &core.Ref{}
+		debugView := core.NewSignal(cx, false)
+		copied := core.NewSignal(cx, false)
+		report := core.NewMemo(cx, func() string { c.reportVersion.Get(); return strings.Join(c.reports[path], "\n") })
 		content := core.NewMemo(cx, func() string {
+			if debugView.Get() {
+				if v := report.Get(); v != "" {
+					return v
+				}
+				return "连接后将在这里显示 DEBUG 诊断记录"
+			}
 			log := c.logs.Get()
 			if path != "" {
 				log = c.history[path]
@@ -194,10 +223,22 @@ func (c *controller) showLogs(path string) {
 			// Scroll after the updated text has been laid out.
 			cx.RequestAnimationFrame(func(time.Time) { scroll.ScrollToEnd(false) })
 		})
-		return core.Scroll{
+		tabs := ui.Tabs[bool]{Label: "日志类型", Value: debugView.Get, OnChange: debugView.Set, Options: []ui.Option[bool]{{Value: false, Label: "会话记录"}, {Value: true, Label: "DEBUG"}}}
+		copyReport := button("复制报障日志", true, func() bool { return report.Get() == "" }, func() {
+			cx.SetClipboard(report.Get())
+			copied.Set(true)
+			cx.AfterFunc(2*time.Second, func() { copied.Set(false) })
+		})
+		status := core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: func() string {
+			if copied.Get() {
+				return "已复制 DEBUG 日志"
+			}
+			return "仅复制脱敏 DEBUG 记录"
+		}}
+		return box("flex-1 bg-background", box("flex-row items-center px-4 py-3 gap-3", tabs, status, copyReport), core.Scroll{
 			Ref: scroll, TestID: "session-logs", Class: "flex-1 bg-background p-5",
 			Children: []core.Node{core.Text{Class: "text-sm", ContentFunc: content.Get, Selectable: core.SelectableOn}},
-		}
+		})
 	})
 }
 

@@ -14,12 +14,14 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/term"
 
 	"uneasyconnect/internal/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/socks5"
 	"uneasyconnect/internal/systemtun"
@@ -27,7 +29,7 @@ import (
 	"uneasyconnect/internal/vpn"
 )
 
-func Run(ctx context.Context, args []string, out io.Writer) error {
+func Run(ctx context.Context, args []string, out io.Writer) (result error) {
 	diagnostic := ""
 	if len(args) > 0 && args[0] == "debug" {
 		if len(args) < 2 {
@@ -58,6 +60,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		f.BoolVar(&checkInsecure, "insecure", false, "skip target certificate verification (gateway uses configuration)")
 	}
 
+	debugPath := f.String("debug-log", "", "write only shareable DEBUG diagnostics to a new file (default stderr)")
 	var paths []string
 	f.Func("config", "YAML configuration file (repeat for multiple connections)", func(path string) error { paths = append(paths, path); return nil })
 	if err := f.Parse(args); err != nil {
@@ -69,21 +72,44 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	if len(paths) == 0 {
 		return errors.New("-config is required; no default configuration file")
 	}
-	if len(paths) > 1 {
-		if diagnostic != "" {
-			return errors.New("debug requires exactly one -config")
+	if len(paths) > 1 && diagnostic != "" {
+		return errors.New("debug requires exactly one -config")
+	}
+	sink := os.Stderr
+	if *debugPath != "" {
+		file, err := os.OpenFile(*debugPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return fmt.Errorf("创建诊断日志失败，请指定新文件：%w", err)
 		}
+		defer func() {
+			if err := file.Close(); err != nil {
+				result = errors.Join(result, err)
+			}
+		}()
+		sink = file
+	}
+	var failed atomic.Bool
+	ctx = diag.WithSink(ctx, func(line string) {
+		if _, err := fmt.Fprintln(sink, line); err != nil && *debugPath != "" && failed.CompareAndSwap(false, true) {
+			fmt.Fprintln(os.Stderr, "无法继续写入报障日志，请检查可用空间。")
+		}
+	})
+	if len(paths) > 1 {
 		return runMany(ctx, paths, out)
 	}
 	if diagnostic == "" {
 		return Connect(ctx, paths[0], out, nil)
 	}
+	ctx = diag.Start(ctx)
 	cfg, err := loadCommandConfig(paths[0], diagnostic, checkURL, checkInsecure)
 	if err != nil {
+		diag.Printf(ctx, "config.load result=%s", diag.Result(err))
 		return err
 	}
 	cfg.probeSummary = summary
-	return connect(ctx, cfg, paths[0], out, nil)
+	err = connect(ctx, cfg, paths[0], out, nil)
+	diag.Printf(ctx, "session.end result=%s", diag.Result(err))
+	return err
 }
 
 var defaultManager Manager
@@ -99,14 +125,20 @@ func Connect(ctx context.Context, path string, out io.Writer, observe func(bool)
 }
 
 func connect(ctx context.Context, cfg Config, path string, out io.Writer, observe func(bool)) error {
+	diag.Printf(ctx, "config protocol=%s mode=%s outbound=%s verify=%t pinned=%t custom_ca=%t client_cert=%t reconnect=%t timeout=%s", cfg.Protocol, cfg.Mode, cfg.Outbound, !cfg.Insecure, len(cfg.fingerprints) > 0, cfg.CA != "", cfg.ClientCert != "", cfg.Reconnect, cfg.Timeout)
+	attempt := 0
 	return superviseSessions(ctx, cfg.ATrustMethod == "" && cfg.Reconnect && (cfg.Mode == "connect" || cfg.Mode == "socks" || cfg.Mode == "web"), out,
 		func(ctx context.Context, reconnecting bool, ready func()) error {
 			if reconnecting && cfg.session != nil {
 				cfg.session.beginRetry()
 			}
+			attempt++
+			start := time.Now()
+			diag.Printf(ctx, "attempt.begin n=%d reconnecting=%t", attempt, reconnecting)
 			started := false
 			onReady := func() {
 				started = true
+				diag.Printf(ctx, "connection.ready elapsed_ms=%d", time.Since(start).Milliseconds())
 				ready()
 				if observe != nil {
 					observe(true)
@@ -119,6 +151,7 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 				} else {
 					err = runConfigured(ctx, &cfg, path, out, reconnecting, onReady)
 				}
+				diag.Printf(ctx, "attempt.end n=%d ready=%t result=%s", attempt, started, diag.Result(err))
 				// Never offer to pin an unrelated debug check target or replay an established session.
 				if err == nil || started || reconnecting || cfg.Mode == "check" || cfg.probeSummary || ctx.Err() != nil {
 					return err
@@ -135,6 +168,7 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 			if observe != nil {
 				observe(false)
 			}
+			diag.Printf(ctx, "reconnect.wait delay_ms=%d", d.Milliseconds())
 			return waitReconnect(ctx, d)
 		}, time.Now)
 }
@@ -165,6 +199,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	}
 	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: insecure, Fingerprints: cfg.fingerprints}
 	caPEM, err := cfg.loadTLSFiles(&opts)
+	diag.Printf(ctx, "tls.setup result=%s", diag.Result(err))
 	if err != nil {
 		return err
 	}
@@ -242,6 +277,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	}
 	defer c.Close()
 	if *mode == "probe" {
+		diag.Printf(ctx, "probe.begin")
 		var result any
 		var err error
 		switch v := c.(type) {
@@ -269,6 +305,12 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	duration, _ := time.ParseDuration(cfg.Timeout)
 	timeout := &duration
 	password := cfg.Password
+	loginStart := time.Now()
+	method := "password"
+	if cfg.Protocol == "atrust" {
+		method = atrust.AuthType(cfg.ATrustMethod)
+	}
+	diag.Printf(ctx, "login.begin method=%s reconnecting=%t", method, reconnecting)
 	var loginErr error
 	if ec, ok := c.(*easyconnect.Client); ok {
 		if reconnecting {
@@ -279,6 +321,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	} else {
 		loginErr = c.Login(ctx, *user, password)
 	}
+	diag.Printf(ctx, "login.end elapsed_ms=%d result=%s", time.Since(loginStart).Milliseconds(), diag.Result(loginErr))
 	if err := loginErr; err != nil {
 		if errors.Is(err, auth.ErrPasswordChange) {
 			return &stopReconnectError{err}
@@ -318,7 +361,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			case <-ctx.Done():
 				return nil
 			case <-ticks:
-				if err := c.KeepAlive(ctx); err != nil {
+				if err := checkKeepAlive(ctx, c); err != nil {
 					return err
 				}
 			}
@@ -332,6 +375,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		return errors.New("-target required in check mode")
 	}
 	fmt.Fprintln(out, "Authentication succeeded; establishing VPN tunnel...")
+	diag.Printf(ctx, "tunnel.begin")
 	var tunnel *easyconnect.Tunnel
 	var err error
 	if ec, ok := c.(*easyconnect.Client); ok && ec.HasEnrollmentSession() {
@@ -346,6 +390,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			return err
 		}
 	}
+	diag.Printf(ctx, "tunnel.connected")
 	defer tunnel.Close()
 	if ac, ok := c.(*atrust.Client); ok {
 		showWebApps(cfg, ac.WebApplications(), out, false)
@@ -375,6 +420,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 				}
 			}
 		}
+		diag.Printf(ctx, "tun.plan routes=%d excluded=%d dns=%d", len(p.Routes), len(p.Exclude), len(p.DNS))
 		if *mode == "plan" {
 			return json.NewEncoder(out).Encode(p)
 		}
@@ -382,7 +428,8 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	}
 	// Resource discovery is best-effort here, as before: manual DNS and hosts
 	// remain usable when another protocol cannot supply automatic resources.
-	resources, _ := networkResources(c, false)
+	resources, resourceErr := networkResources(c, false)
+	diag.Printf(ctx, "resources dns=%d hosts=%d result=%s", len(resources.DNS), len(resources.Hosts), diag.Result(resourceErr))
 	var dnsIPs []netip.Addr
 	if *dns == "auto" {
 		dnsIPs = resources.DNS
@@ -409,6 +456,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			return errors.New("-listen must use a loopback IP")
 		}
 		ln, err := net.Listen("tcp", *listen)
+		diag.Printf(ctx, "socks.listen result=%s", diag.Result(err))
 		if err != nil {
 			return &stopReconnectError{err}
 		}
@@ -438,7 +486,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			case err := <-result:
 				return err
 			case <-ticks:
-				if err := c.KeepAlive(ctx); err != nil {
+				if err := checkKeepAlive(ctx, c); err != nil {
 					cancel()
 					<-result
 					return fmt.Errorf("VPN keepalive: %w", err)
@@ -454,7 +502,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	if err != nil {
 		return err
 	}
-	response, err := client.Do(req)
+	response, err := diag.Do(ctx, client, req)
 	if err != nil {
 		select {
 		case tunnelErr := <-network.Errors():
@@ -478,6 +526,13 @@ type vpnClient interface {
 	OpenTunnel(context.Context) (*easyconnect.Tunnel, error)
 	Resources() (easyconnect.Resources, error)
 	KeepAlive(context.Context) error
+}
+
+func checkKeepAlive(ctx context.Context, c vpnClient) error {
+	start := time.Now()
+	err := c.KeepAlive(ctx)
+	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diag.Result(err))
+	return err
 }
 
 func showWebApps(cfg *Config, entries []atrust.Application, out io.Writer, list bool) int {

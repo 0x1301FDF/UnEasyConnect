@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -95,7 +96,7 @@ func (c *Client) Probe(ctx context.Context) (ProbeResult, error) {
 	if err != nil {
 		return result, err
 	}
-	res, err := c.http.Do(req)
+	res, err := diag.Do(ctx, c.http, req)
 	if err != nil {
 		return result, fmt.Errorf("TopSAP pre-authentication: %w", err)
 	}

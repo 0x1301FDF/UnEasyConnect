@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -18,7 +19,9 @@ type ChallengeUI interface {
 	PromptChallenge(context.Context, string, easyconnect.Challenge) (string, error)
 }
 
-func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (string, error) {
+func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (answer string, err error) {
+	diag.Printf(ctx, "challenge.begin kind=%s choices=%d", ch.Kind, len(ch.Choices))
+	defer func() { diag.Printf(ctx, "challenge.end kind=%s result=%s", ch.Kind, diag.Result(err)) }()
 	if cfg.session != nil && cfg.session.manager.ChallengeUI != nil {
 		answer, err := cfg.session.manager.ChallengeUI.PromptChallenge(ctx, cfg.profilePath, ch)
 		if err != nil {

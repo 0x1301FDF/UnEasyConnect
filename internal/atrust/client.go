@@ -21,6 +21,7 @@ import (
 	ref "uneasyconnect/internal/atrustref/client/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
+	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -288,7 +289,8 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	apps, _ := parseApplications(resource)
+	apps, parseErr := parseApplications(resource)
+	diagnostic.Printf(ctx, "atrust.resources bytes=%d apps=%d parse=%s", len(resource), len(apps), diagnostic.Result(parseErr))
 	for _, app := range apps {
 		if app.Address != "" {
 			c.webApps = append(c.webApps, app)
@@ -304,7 +306,9 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 		return nil, err
 	}
 	c.core = ref.NewClient(ref.ClientOptions{TLSConfig: c.d.config, UnderlayDialer: c.d, Session: ref.SessionOptions{SID: snapshot.SID, DeviceID: c.device, Username: c.login.Username}})
+	start := time.Now()
 	_, err = c.core.SetupContext(ctx, ref.SetupOptions{ServerAddress: c.host, ServerPort: c.port, ClientData: data, ResourceData: resource})
+	diagnostic.Printf(ctx, "atrust.setup elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diagnostic.Result(err))
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +321,7 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 		return nil, errors.New("invalid aTrust virtual IPv4")
 	}
 	conn, err := c.core.NewL3Conn()
+	diagnostic.Printf(ctx, "atrust.l3 result=%s", diagnostic.Result(err))
 	if err != nil {
 		return nil, err
 	}

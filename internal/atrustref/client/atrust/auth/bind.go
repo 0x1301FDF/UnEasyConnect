@@ -8,6 +8,7 @@ import (
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 type bindAuthDeviceResponse struct {
@@ -128,6 +129,7 @@ func (s *Session) requestBindAuthDevice(unbindList string) (bindAuthDeviceRespon
 	if result.Code == nil {
 		return bindAuthDeviceResponse{}, fmt.Errorf("aTrust 设备绑定缺少结果码")
 	}
+	diag.Printf(s.ctx, "atrust.bind code=%d", *result.Code)
 	switch *result.Code {
 	case previousEffectRequired:
 		if result.Data.Params.TaskID == "" {

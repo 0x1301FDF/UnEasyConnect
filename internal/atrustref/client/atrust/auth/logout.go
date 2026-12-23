@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 // Logout uses the latest cookie jar even after the tunnel context was canceled.
@@ -28,7 +30,7 @@ func (s *Session) Logout(ctx context.Context) error {
 	req.Header.Set("x-sdp-traceid", s.randSdpId())
 	client := *s.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	resp, err := diag.Do(s.ctx, &client, req)
 	if err != nil {
 		return err
 	}

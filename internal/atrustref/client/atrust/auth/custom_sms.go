@@ -10,6 +10,7 @@ import (
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 func (s *Session) completeCustomSMS(step authStep) (authStep, error) {
@@ -79,6 +80,7 @@ func (s *Session) sendCustomSMS(step authStep) error {
 	if err := json.Unmarshal(body, &result); err != nil {
 		return err
 	}
+	diag.Printf(s.ctx, "atrust.custom_sms code=%d", result.Code)
 	if result.Code != 0 {
 		return fmt.Errorf("sendCustomSMS failed with code %d: %s", result.Code, result.Message)
 	}
@@ -141,6 +143,7 @@ func (s *Session) customSMSCheckCode(step authStep, code string, skipSecondaryAu
 	if err := json.Unmarshal(body, &result); err != nil {
 		return authStep{}, err
 	}
+	diag.Printf(s.ctx, "atrust.custom_sms code=%d", result.Code)
 	if result.Code != 0 {
 		return authStep{}, fmt.Errorf("customSMSCheckCode failed with code %d: %s", result.Code, result.Message)
 	}

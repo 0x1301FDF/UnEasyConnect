@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 // ErrSessionExpired signals that HTTPS keepalive no longer accepts this session.
@@ -149,7 +151,7 @@ func (c *Client) requestRaw(ctx context.Context, method, path string, form url.V
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := diag.Do(ctx, c.http, req)
 	if err != nil {
 		// URL errors can include redirect locations with session credentials.
 		var uerr *url.Error
@@ -192,6 +194,9 @@ func (c *Client) request(ctx context.Context, method, path string, form url.Valu
 			kind = "HTML"
 		}
 		return nil, fmt.Errorf("VPN response decode: HTTP %d, %d bytes, %s body: %w", http.StatusOK, len(b), kind, err)
+	}
+	if code, err := strconv.Atoi(fields["ErrorCode"]); err == nil {
+		diag.Printf(ctx, "easyconnect.response code=%d", code)
 	}
 	return fields, nil
 }

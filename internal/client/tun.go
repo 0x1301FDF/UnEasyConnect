@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/systemtun"
 )
@@ -155,6 +156,7 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 		t.Policy.SetDNS(p.DNS)
 	}
 	session, err := runtime.open(t.IP, t, p)
+	diag.Printf(ctx, "tun.open result=%s", diag.Result(err))
 	if err != nil {
 		return &stopReconnectError{err}
 	}
@@ -184,6 +186,7 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 	}
 	defer func() { err = joinCleanup(err, session.close()) }()
 	closeHosts, hostErrors, err := runtime.hosts(ctx, c, t, session.name, p, hosts)
+	diag.Printf(ctx, "tun.hosts count=%d result=%s", len(hosts), diag.Result(err))
 	if err != nil {
 		return &stopReconnectError{err}
 	}
@@ -202,7 +205,7 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 		case err := <-session.errors:
 			return err
 		case <-runtime.ticks:
-			if err := c.KeepAlive(ctx); err != nil {
+			if err := checkKeepAlive(ctx, c); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "VPN session keepalive succeeded")

@@ -15,6 +15,7 @@ import (
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -114,6 +115,9 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 	if err != nil {
 		return 0, nil, err
 	}
+	if re.Code != nil {
+		diag.Printf(s.ctx, "atrust.config code=%d methods=%d refresh=%t", *re.Code, len(re.Data.AuthServerInfoList), refresh)
+	}
 	if re.Code != nil && *re.Code != 0 {
 		if *re.Code == 10000004 || *re.Code == 75500002 {
 			return 0, nil, fmt.Errorf("%w: authConfig code %d", ErrSessionInvalid, *re.Code)
@@ -134,7 +138,7 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 		if err := s.checkAntiMITMAuthConfig(ctx, resp, re.Data.AntiMITM, responseCSRFToken); err != nil {
 			// Official desktop and Android clients report this through their
 			// event/UI layer, but their authentication callers continue.
-			log.Printf("aTrust anti-MITM check failed: %v", err)
+			diag.Printf(s.ctx, "atrust.gateway_check result=%s", diag.Result(err))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -562,7 +566,7 @@ func (s *Session) authSms(step authStep) error {
 	log.DebugPrintf("Parsed send sms: %+v", re)
 
 	if re.Code != 0 && re.Code != 75500401 {
-		log.Printf("authSms failed with code %d: %s", re.Code, re.Message)
+		diag.Printf(s.ctx, "atrust.sms code=%d", re.Code)
 		return fmt.Errorf("authSms failed with code %d: %s", re.Code, re.Message)
 	}
 
@@ -650,7 +654,7 @@ func (s *Session) secondarySMSCheckCodeImpl(step authStep, code string, skipSeco
 	log.DebugPrintf("Parsed sms check: %+v", re)
 
 	if re.Code != 0 {
-		log.Printf("smsCheckCode failed with code %d", re.Code)
+		diag.Printf(s.ctx, "atrust.sms_check code=%d", re.Code)
 		return authStep{}, fmt.Errorf("smsCheckCode failed with code %d: %s", re.Code, re.Message)
 	}
 

@@ -163,6 +163,7 @@ func (c *controller) remove(path string) bool {
 	}
 	c.closeSessionError(path)
 	delete(c.history, path)
+	delete(c.reports, path)
 	c.app.Storage().RemoveItem("name:" + path)
 	c.paths = slices.DeleteFunc(c.paths, func(p string) bool { return p == path })
 	if last, _ := c.app.Storage().GetItem("profilePath"); last == path {

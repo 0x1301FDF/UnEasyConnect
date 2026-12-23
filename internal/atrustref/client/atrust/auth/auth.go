@@ -17,6 +17,7 @@ import (
 	"uneasyconnect/internal/atrustref/client"
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -158,7 +159,7 @@ func (s *Session) requestWithClient(client *http.Client, req *http.Request) (*ht
 	ctx, cancel := context.WithCancel(req.Context())
 	stop := context.AfterFunc(s.ctx, cancel)
 
-	resp, err := client.Do(req.WithContext(ctx))
+	resp, err := diag.Do(s.ctx, client, req.WithContext(ctx))
 	if err != nil {
 		stop()
 		cancel()
@@ -299,6 +300,7 @@ func (s *Session) GetAuthInfoList() ([]AuthInfo, error) {
 func (s *Session) continueAuth(step authStep) error {
 	var taskID, actionType string
 	for attempt := 0; ; attempt++ {
+		diag.Printf(s.ctx, "atrust.step n=%d service=%s options=%d report_env=%t", attempt+1, diag.Endpoint(step.Service), len(step.Options), step.ReportEnv)
 		log.DebugPrintf("Continue authentication: service=%s smsMode=%d", step.Service, step.SMSMode)
 
 		if step.ReportEnv {
@@ -500,7 +502,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 		return LoginResult{}, fmt.Errorf("auth type/login domain combination not found: auth type: %s, login domain: %s", method.AuthType(), method.LoginDomain())
 	}
 
-	log.Printf("Starting login with auth type: %s, login domain: %s", method.AuthType(), method.LoginDomain())
+	diag.Printf(s.ctx, "atrust.login method=%s", diag.Endpoint(method.AuthType()))
 	err = method.login(s, *foundAuthInfo)
 	if err != nil {
 		return LoginResult{}, err

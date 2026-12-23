@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+
+	diag "uneasyconnect/internal/diagnostic"
 )
 
 // ErrLoginUnconfirmed prevents automatic replay of a possibly submitted password.
@@ -162,6 +164,9 @@ func (c *Client) login(ctx context.Context, user, password, answer string, caPEM
 	session, err := parseLoginResponse(b, cookies)
 	if err != nil {
 		var ae *AuthError
+		if errors.As(err, &ae) {
+			diag.Printf(ctx, "topsec.response code=%d", ae.Code)
+		}
 		if errors.As(err, &ae) && ae.RequiresPasswordChange() && !c.passwordChangeAttempted {
 			c.passwordChangePending = true
 			c.passwordChangeCredential = credentialDigest(user, password)
@@ -253,7 +258,7 @@ func (c *Client) authRequestWithHeaders(ctx context.Context, endpoint *url.URL, 
 		req.Header.Set("Referer", origin+"/vone/login/user_pswd/")
 		req.GetBody = nil
 	}
-	res, err := c.authHTTP.Do(req)
+	res, err := diag.Do(ctx, c.authHTTP, req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -63,6 +64,10 @@ func (s *Session) passportJSON(path string, query url.Values, payload, result an
 	}
 	if json.Unmarshal(data, result) != nil {
 		return fmt.Errorf("aTrust %s 返回的认证数据无效", path)
+	}
+	var meta struct{ Code *int }
+	if json.Unmarshal(data, &meta) == nil && meta.Code != nil {
+		diag.Printf(s.ctx, "atrust.response endpoint=%s code=%d", diag.Endpoint(path), *meta.Code)
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"uneasyconnect/internal/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
+	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/topsec"
 )
@@ -29,11 +30,13 @@ func (p Profile) PrepareProbe(path string) (func(context.Context) (string, error
 	}
 	cfg.probeSummary = true
 	return func(ctx context.Context) (string, error) {
+		ctx = diagnostic.Start(ctx)
 		var out strings.Builder
 		err := connect(ctx, cfg, path, &out, nil)
 		if err == nil {
 			err = ctx.Err()
 		}
+		diagnostic.Printf(ctx, "session.end result=%s", diagnostic.Result(err))
 		return out.String(), err
 	}, nil
 }
