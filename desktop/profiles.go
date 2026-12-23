@@ -248,5 +248,8 @@ func (c *controller) more(cx *core.Scope, at core.Point) {
 				}
 			})
 		}},
+		{Separator: true},
+		{Label: "检查更新", OnSelect: c.checkAndShowUpdate},
+		{Label: aboutTitle, OnSelect: c.showAbout},
 	}, at, nil)
 }

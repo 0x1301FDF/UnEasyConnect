@@ -194,16 +194,20 @@ func start(app *core.Scope, dir string) *controller {
 			}
 		}
 	})
-	template := app.Env().OS() == core.OSMacOS
+	macOS := app.Env().OS() == core.OSMacOS
+	if macOS {
+		c.setMacMenu()
+	}
 	idle, left, right, connected := trayImages(app.Env().OS())
 	trayOptions := desktop.TrayOptions{
 		Tooltip: "UnEasyConnect", Width: 24,
-		Icon: idle.png, Template: template,
+		Icon: idle.png, Template: macOS,
 		OnClick: c.showOverview,
 		Menu: func() []desktop.MenuItem {
 			return []desktop.MenuItem{
 				{Label: "显示主窗口", OnSelect: c.showOverview},
-				{Label: "检查更新", OnSelect: func() { c.checkUpdate(); c.showUpdate() }},
+				{Label: "检查更新", OnSelect: c.checkAndShowUpdate},
+				{Label: aboutTitle, OnSelect: c.showAbout},
 				{Label: "退出", OnSelect: app.RequestQuit},
 			}
 		},
@@ -230,7 +234,7 @@ func start(app *core.Scope, dir string) *controller {
 			glyph.Set(frame.svg)
 		}
 		// Keep the PNG fallback in sync if native view rendering is unavailable.
-		tray.SetIcon(frame.png, template)
+		tray.SetIcon(frame.png, macOS)
 	}
 	app.Effect(func() {
 		switch status := c.status.Get(); {

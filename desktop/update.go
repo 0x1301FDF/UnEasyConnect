@@ -46,8 +46,10 @@ func currentVersion() string {
 var updateClient = &http.Client{}
 
 const (
-	releasesURL = "https://github.com/NemoAlex/UnEasyConnect/releases"
-	latestURL   = "https://api.github.com/repos/NemoAlex/UnEasyConnect/releases/latest"
+	githubRepo    = "NemoAlex/UnEasyConnect"
+	repositoryURL = "https://github.com/" + githubRepo
+	releasesURL   = repositoryURL + "/releases"
+	latestURL     = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
 )
 
 type githubRelease struct {
@@ -173,6 +175,11 @@ func (c *controller) watchUpdates() {
 	}
 	c.checkUpdate()
 	c.app.AfterFunc(12*time.Hour, c.watchUpdates)
+}
+
+func (c *controller) checkAndShowUpdate() {
+	c.checkUpdate()
+	c.showUpdate()
 }
 
 func (c *controller) checkUpdate() {

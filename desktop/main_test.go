@@ -20,6 +20,33 @@ import (
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
+func TestAbout(t *testing.T) {
+	opts := []nsgotest.Option{nsgotest.Storage(map[string]string{})}
+	if nsgotest.Target() == "" {
+		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	}
+	dir := t.TempDir()
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir) }, opts...)
+	app.Surface("title:UnEasyConnect").Press("id:更多操作")
+	app.ChoosePopup("关于 UnEasyConnect")
+	about := app.Surface("title:关于 UnEasyConnect")
+	about.Find("text:版本 " + currentVersion())
+	about.Find("text:github.com/NemoAlex/UnEasyConnect")
+	about.Find("text:检查更新")
+	if nsgotest.Target() != "" {
+		about.Screenshot("about")
+		return
+	}
+	about.Press("github.com/NemoAlex/UnEasyConnect")
+	if urls := app.OpenedURLs; len(urls) != 1 || urls[0] != "https://github.com/NemoAlex/UnEasyConnect" {
+		t.Fatalf("opened URLs = %v", urls)
+	}
+	about.Key("escape")
+	if requests := about.Window(); len(requests) == 0 || requests[len(requests)-1].Action != nsgotest.WindowClose {
+		t.Fatalf("Escape did not close About: %v", requests)
+	}
+}
+
 func TestTraySettings(t *testing.T) {
 	opts := []nsgotest.Option{nsgotest.Storage(map[string]string{})}
 	if nsgotest.Target() == "" {

@@ -126,6 +126,27 @@ func TestUpdateSidebar(t *testing.T) {
 	result.Press("重试")
 	result.WaitFor("text:已是最新版", time.Second)
 	w.WaitForGone("下载更新", time.Second)
+	result.Close()
+
+	// A different tag per action catches shortcuts that only show the previous result.
+	checkFrom := func(tag string, action func()) {
+		t.Helper()
+		responses <- fmt.Sprintf(`{"tag_name":%q}`, tag)
+		action()
+		window := app.Surface("title:检查更新")
+		window.WaitFor("text:发现新版本 "+tag, time.Second)
+		window.Close()
+	}
+	checkFrom("v0.10.1", func() {
+		w.Press("id:更多操作")
+		app.ChoosePopup("检查更新")
+	})
+	checkFrom("v0.10.2", func() {
+		w.Press("id:更多操作")
+		app.ChoosePopup("关于 UnEasyConnect")
+		app.Surface("title:关于 UnEasyConnect").Press("检查更新")
+	})
+	checkFrom("v0.10.3", func() { app.ChooseMenu("UnEasyConnect", "检查更新") })
 }
 
 func TestUnpackExecutable(t *testing.T) {
