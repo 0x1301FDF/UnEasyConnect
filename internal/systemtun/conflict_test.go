@@ -20,6 +20,7 @@ func TestConflict(t *testing.T) {
 		{"route to peer IP", ip("10.0.0.9"), Plan{}, true},
 		{"default DNS", b, Plan{DNS: []netip.Addr{ip("10.3.0.1")}}, true},
 		{"mapping", b, Plan{Domains: []string{"App.internal"}}, true},
+		{"mapping suffix", b, Plan{Mappings: []string{".app.internal"}}, true},
 		{"split DNS", b, Plan{DNS: []netip.Addr{ip("10.3.0.1")}, Domains: []string{"other.internal"}}, false},
 		{"disjoint", b, Plan{Routes: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}}, false},
 	} {

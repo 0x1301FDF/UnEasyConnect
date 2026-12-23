@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -152,7 +153,10 @@ func ConfigureMappingDNS(name string, address netip.AddrPort, domains []string, 
 	if !address.Addr().IsLoopback() || address.Port() == 0 || len(domains) == 0 {
 		return nil, errors.New("invalid local mapping DNS configuration")
 	}
-	for _, domain := range domains {
+	domains = slices.Clone(domains)
+	for i, domain := range domains {
+		domain = strings.TrimPrefix(domain, ".")
+		domains[i] = domain
 		if _, err := easyconnect.NormalizeHost(domain); err != nil {
 			return nil, err
 		}
@@ -160,5 +164,6 @@ func ConfigureMappingDNS(name string, address netip.AddrPort, domains []string, 
 			return nil, errors.New("invalid mapping domain")
 		}
 	}
-	return configureDNSKey("State:/Network/Service/UnEasyConnect-"+name+"-Hosts/DNS", Plan{DNS: []netip.Addr{address.Addr()}, Domains: domains}, address.Port())
+	slices.Sort(domains)
+	return configureDNSKey("State:/Network/Service/UnEasyConnect-"+name+"-Hosts/DNS", Plan{DNS: []netip.Addr{address.Addr()}, Domains: slices.Compact(domains)}, address.Port())
 }

@@ -236,6 +236,14 @@ func TestRejectInvalidSetup(t *testing.T) {
 	if _, err := validatePlan(r); err == nil {
 		t.Fatal("accepted invalid name")
 	}
+	r.Mappings = []string{".app.test"}
+	if p, err := validatePlan(r); err != nil || p.Mappings[0] != ".app.test" {
+		t.Fatal("lost suffix mapping", err)
+	}
+	r.Mappings = []string{"..app.test"}
+	if _, err := validatePlan(r); err == nil {
+		t.Fatal("accepted invalid suffix")
+	}
 	r.Mappings = nil
 	p.Routes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	if _, err := validatePlan(r); err == nil {

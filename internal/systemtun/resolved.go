@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // resolved routes by longest suffix. Keep the original split domains (or
@@ -13,6 +14,9 @@ func installResolved(name string, address netip.AddrPort, domains []string, p Pl
 		return nil, errors.New("invalid local mapping DNS configuration")
 	}
 	routes := slices.Clone(domains)
+	for i, d := range routes {
+		routes[i] = strings.TrimPrefix(d, ".")
+	}
 	if len(p.DNS) > 0 {
 		if len(p.Domains) == 0 {
 			routes = append(routes, ".")

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,24 +27,52 @@ type Server struct {
 	errors    chan error
 	slots     chan struct{}
 	mu        sync.RWMutex
-	resolvers map[string]*vpn.HostResolver
+	resolvers map[string]resolver
 	upstream  []netip.Addr
 }
 
-func Start(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.Addr, policy *easyconnect.ResourcePolicy) (*Server, error) {
-	resolver, err := vpn.NewHostResolver(nil, policy, hosts)
+type resolver interface {
+	Lookup(context.Context, string) (netip.Addr, error)
+}
+
+// Dynamic names use a leading dot for suffixes. Their resolver belongs to
+// the VPN session, including when several sessions share a Windows listener.
+type Dynamic interface {
+	resolver
+	MappingNames() []string
+}
+
+func mappingResolvers(hosts map[string][]netip.Addr, policy *easyconnect.ResourcePolicy, dynamic []Dynamic) (map[string]resolver, error) {
+	static, err := vpn.NewHostResolver(nil, policy, hosts)
 	if err != nil {
 		return nil, err
 	}
-	resolvers := make(map[string]*vpn.HostResolver, len(hosts))
+	resolvers := make(map[string]resolver, len(hosts))
 	for name := range hosts {
 		host, _ := easyconnect.NormalizeHost(name)
-		resolvers[host] = resolver
+		resolvers[host] = static
+	}
+	for _, d := range dynamic {
+		for _, name := range d.MappingNames() {
+			bare := strings.TrimPrefix(name, ".")
+			if normalized, err := easyconnect.NormalizeHost(bare); err != nil || normalized != bare {
+				return nil, errors.New("invalid dynamic mapping name")
+			}
+			resolvers[name] = d
+		}
+	}
+	return resolvers, nil
+}
+
+func Start(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.Addr, policy *easyconnect.ResourcePolicy, dynamic ...Dynamic) (*Server, error) {
+	resolvers, err := mappingResolvers(hosts, policy, dynamic)
+	if err != nil {
+		return nil, err
 	}
 	return listen(ctx, netip.MustParseAddrPort("127.0.0.1:0"), resolvers, upstream)
 }
 
-func listen(ctx context.Context, address netip.AddrPort, resolvers map[string]*vpn.HostResolver, upstream []netip.Addr) (*Server, error) {
+func listen(ctx context.Context, address netip.AddrPort, resolvers map[string]resolver, upstream []netip.Addr) (*Server, error) {
 	tcp, err := net.Listen("tcp4", address.String())
 	if err != nil {
 		return nil, err
@@ -142,10 +171,18 @@ func (s *Server) serveTCP() {
 		}()
 	}
 }
-func (s *Server) resolverFor(host string) *vpn.HostResolver {
+func (s *Server) resolverFor(host string) resolver {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.resolvers[host]
+	if r := s.resolvers[host]; r != nil {
+		return r
+	}
+	for i, c := range host {
+		if c == '.' && s.resolvers[host[i:]] != nil {
+			return s.resolvers[host[i:]]
+		}
+	}
+	return nil
 }
 func (s *Server) reply(query []byte, network string) []byte {
 	var request dnsmessage.Message
@@ -182,7 +219,10 @@ func (s *Server) reply(query []byte, network string) []byte {
 	return reply
 }
 func (s *Server) forward(query []byte, network string, address netip.AddrPort) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	return exchangeDNS(s.ctx, query, network, address)
+}
+func exchangeDNS(parent context.Context, query []byte, network string, address netip.AddrPort) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, network, address.String())
 	if err != nil {
@@ -217,7 +257,28 @@ func validReply(query, reply []byte, err error) ([]byte, error) {
 		return nil, err
 	}
 	var q, r dnsmessage.Message
-	if q.Unpack(query) != nil || r.Unpack(reply) != nil || !r.Header.Response || r.Header.ID != q.Header.ID || len(r.Questions) != 1 || r.Questions[0] != q.Questions[0] {
+	if q.Unpack(query) != nil || len(q.Questions) != 1 {
+		return nil, errors.New("invalid DNS query")
+	}
+	// A truncated UDP response can end in the middle of a record. Keep
+	// the verified question and TC bit so the resolver can retry over TCP.
+	if r.Unpack(reply) != nil {
+		var parser dnsmessage.Parser
+		h, e := parser.Start(reply)
+		if e != nil || !h.Truncated {
+			return nil, errors.New("invalid upstream DNS reply")
+		}
+		questions, e := parser.AllQuestions()
+		if e != nil {
+			return nil, e
+		}
+		r = dnsmessage.Message{Header: h, Questions: questions}
+		reply, e = r.Pack()
+		if e != nil {
+			return nil, e
+		}
+	}
+	if !r.Header.Response || r.Header.ID != q.Header.ID || len(r.Questions) != 1 || r.Questions[0] != q.Questions[0] {
 		return nil, errors.New("invalid upstream DNS reply")
 	}
 	return reply, nil

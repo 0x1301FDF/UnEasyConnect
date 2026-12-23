@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/xtaci/smux"
@@ -51,6 +52,7 @@ func validatePlan(req request) (systemtun.Plan, error) {
 		}
 	}
 	for _, name := range req.Mappings {
+		name = strings.TrimPrefix(name, ".")
 		if normalized, err := easyconnect.NormalizeHost(name); err != nil || normalized != name {
 			return p, errors.New("invalid TUN mapping hostname")
 		}

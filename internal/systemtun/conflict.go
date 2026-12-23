@@ -22,10 +22,10 @@ func Conflict(ip netip.Addr, p Plan, other netip.Addr, q Plan) error {
 	}
 	names := map[string]bool{}
 	for _, a := range slices.Concat(p.Domains, p.Mappings) {
-		names[strings.ToLower(a)] = true
+		names[strings.TrimPrefix(strings.ToLower(a), ".")] = true
 	}
 	for _, b := range slices.Concat(q.Domains, q.Mappings) {
-		if names[strings.ToLower(b)] {
+		if names[strings.TrimPrefix(strings.ToLower(b), ".")] {
 			return fmt.Errorf("duplicate DNS domain %s", b)
 		}
 	}

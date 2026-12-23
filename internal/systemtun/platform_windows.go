@@ -88,10 +88,17 @@ func configureDNS(name string, p Plan) (func() error, error) {
 			servers = append(servers, "'"+ip.String()+"'")
 		}
 		for _, domain := range p.Domains {
-			namespace := "'." + domain + "'"
+			var namespaces []string
 			if !slices.Contains(p.Mappings, domain) {
-				namespace = "'" + domain + "'," + namespace
+				namespaces = append(namespaces, "'"+domain+"'")
 			}
+			if !slices.Contains(p.Mappings, "."+domain) {
+				namespaces = append(namespaces, "'."+domain+"'")
+			}
+			if len(namespaces) == 0 {
+				continue
+			}
+			namespace := strings.Join(namespaces, ",")
 			script := "Add-DnsClientNrptRule -Namespace " + namespace + " -NameServers " + strings.Join(servers, ",") + " -DisplayName '" + marker + "' -ErrorAction Stop"
 			if err := command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
 				cleanup()

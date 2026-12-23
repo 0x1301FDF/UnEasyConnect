@@ -108,6 +108,23 @@ func TestMalformedAndMismatchedDNS(t *testing.T) {
 	if _, err := validReply(q, reply, nil); err == nil {
 		t.Fatal("accepted mismatched upstream reply")
 	}
+	m.Header.ID--
+	m.Header.Truncated = true
+	m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Class: dnsmessage.ClassINET, Type: dnsmessage.TypeA}, Body: &dnsmessage.AResource{A: [4]byte{10, 0, 0, 1}}}}
+	reply, err = m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := reply[:len(reply)-1]
+	b, err := validReply(q, partial, nil)
+	var truncated dnsmessage.Message
+	if err != nil || truncated.Unpack(b) != nil || !truncated.Truncated || len(truncated.Answers) != 0 {
+		t.Fatal("lost TCP retry signal", err)
+	}
+	partial[1]++
+	if _, err := validReply(q, partial, nil); err == nil {
+		t.Fatal("accepted mismatched truncated reply")
+	}
 }
 func TestShutdownWithIdleTCPClient(t *testing.T) {
 	s, err := Start(context.Background(), map[string][]netip.Addr{}, nil, nil)
@@ -148,5 +165,72 @@ func TestUpstreamForwardUDPAndTCP(t *testing.T) {
 		if err = m.Unpack(reply); err != nil || len(m.Answers) != 1 || m.Answers[0].Body.(*dnsmessage.AResource).A != [4]byte{10, 0, 0, 9} {
 			t.Fatalf("%+v %v", m, err)
 		}
+	}
+}
+
+type dynamicZone struct {
+	name   string
+	answer netip.Addr
+}
+
+func (z dynamicZone) MappingNames() []string                             { return []string{z.name} }
+func (z dynamicZone) Lookup(context.Context, string) (netip.Addr, error) { return z.answer, nil }
+
+func TestDynamicZones(t *testing.T) {
+	var pool sharedDNS
+	addr := netip.MustParseAddrPort("127.0.0.1:0")
+	ip := netip.MustParseAddr
+	first, err := pool.acquire(map[string][]netip.Addr{"a.test": {ip("10.0.0.1")}}, nil, addr, dynamicZone{".a.test", ip("198.18.0.1")}, dynamicZone{"www.a.test", ip("198.18.0.2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := pool.acquire(nil, nil, addr, dynamicZone{".b.test", ip("198.18.1.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if _, err := pool.acquire(nil, nil, addr, dynamicZone{".a.test", ip("198.18.1.2")}); err == nil {
+		t.Fatal("duplicate suffix")
+	}
+	for _, network := range []string{"udp", "tcp"} {
+		for name, want := range map[string]string{"A.Test.": "10.0.0.1", "www.a.test.": "198.18.0.2", "sub.app.a.test.": "198.18.0.1", "host.b.test.": "198.18.1.1"} {
+			r := exchange(t, pool.server, network, name, dnsmessage.TypeA)
+			if len(r.Answers) != 1 || r.Answers[0].Body.(*dnsmessage.AResource).A != ip(want).As4() {
+				t.Fatal(name, r)
+			}
+		}
+		for _, name := range []string{"b.test.", "badb.test."} {
+			if got := exchange(t, pool.server, network, name, dnsmessage.TypeA); got.RCode != dnsmessage.RCodeServerFailure {
+				t.Fatal(got)
+			}
+		}
+		if got := exchange(t, pool.server, network, "app.b.test.", dnsmessage.TypeAAAA); got.RCode != dnsmessage.RCodeSuccess || len(got.Answers) != 0 {
+			t.Fatal(got)
+		}
+	}
+	first.Close()
+	if got := exchange(t, pool.server, "udp", "www.a.test.", dnsmessage.TypeA); len(got.Answers) != 0 {
+		t.Fatal(got)
+	}
+	if got := exchange(t, pool.server, "udp", "host.b.test.", dnsmessage.TypeA); len(got.Answers) != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestDomainAnswerFollowsOnlyMatchingCNAME(t *testing.T) {
+	entry := func(name string, body dnsmessage.ResourceBody) dnsmessage.Resource {
+		return dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Class: dnsmessage.ClassINET}, Body: body}
+	}
+	msg := dnsmessage.Message{Answers: []dnsmessage.Resource{
+		entry("other.test.", &dnsmessage.AResource{A: [4]byte{10, 1, 0, 1}}),
+		entry("service.test.", &dnsmessage.AResource{A: [4]byte{10, 1, 0, 2}}),
+		entry("app.test.", &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("Service.test.")}),
+	}}
+	if ip, ok := answerIPv4(msg, "APP.test."); !ok || ip.String() != "10.1.0.2" {
+		t.Fatal(ip)
+	}
+	if _, ok := answerIPv4(msg, "unknown.test."); ok {
+		t.Fatal("accepted unrelated address")
 	}
 }

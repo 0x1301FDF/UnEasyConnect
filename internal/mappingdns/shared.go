@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"uneasyconnect/internal/easyconnect"
-	"uneasyconnect/internal/vpn"
 )
 
 type Listener interface {
@@ -22,11 +21,11 @@ type Listener interface {
 // sockets: every exact hostname retains its own session's resource policy.
 var windowsDNS sharedDNS
 
-func StartTUN(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.Addr, policy *easyconnect.ResourcePolicy) (Listener, error) {
+func StartTUN(ctx context.Context, hosts map[string][]netip.Addr, upstream []netip.Addr, policy *easyconnect.ResourcePolicy, dynamic ...Dynamic) (Listener, error) {
 	if runtime.GOOS != "windows" {
-		return Start(ctx, hosts, upstream, policy)
+		return Start(ctx, hosts, upstream, policy, dynamic...)
 	}
-	return windowsDNS.acquire(hosts, policy, netip.MustParseAddrPort("127.0.0.53:53"))
+	return windowsDNS.acquire(hosts, policy, netip.MustParseAddrPort("127.0.0.53:53"), dynamic...)
 }
 
 type sharedDNS struct {
@@ -67,8 +66,8 @@ func (r *registration) Close() error {
 	return nil
 }
 
-func (d *sharedDNS) acquire(hosts map[string][]netip.Addr, policy *easyconnect.ResourcePolicy, addr netip.AddrPort) (*registration, error) {
-	resolver, err := vpn.NewHostResolver(nil, policy, hosts)
+func (d *sharedDNS) acquire(hosts map[string][]netip.Addr, policy *easyconnect.ResourcePolicy, addr netip.AddrPort, dynamic ...Dynamic) (*registration, error) {
+	resolvers, err := mappingResolvers(hosts, policy, dynamic)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +77,7 @@ func (d *sharedDNS) acquire(hosts map[string][]netip.Addr, policy *easyconnect.R
 		return nil, d.failure
 	}
 	if d.server == nil {
-		s, err := listen(context.Background(), addr, make(map[string]*vpn.HostResolver), nil)
+		s, err := listen(context.Background(), addr, make(map[string]resolver), nil)
 		if err != nil {
 			return nil, fmt.Errorf("cannot bind local mapping DNS %s (requires free TCP and UDP ports): %w", addr, err)
 		}
@@ -90,15 +89,14 @@ func (d *sharedDNS) acquire(hosts map[string][]netip.Addr, policy *easyconnect.R
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := &registration{owner: d, address: s.Address(), failures: make(chan error, 1)}
-	for name := range hosts {
-		h, _ := easyconnect.NormalizeHost(name)
+	for h := range resolvers {
 		if s.resolvers[h] != nil {
 			return nil, errors.New("duplicate DNS mapping: " + h)
 		}
 		r.domains = append(r.domains, h)
 	}
 	for _, h := range r.domains {
-		s.resolvers[h] = resolver
+		s.resolvers[h] = resolvers[h]
 	}
 	d.clients[r] = true
 	return r, nil
