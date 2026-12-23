@@ -18,12 +18,14 @@ import (
 )
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
-	label := map[string]string{"captcha": "图形验证码", "sms": "短信验证码", "totp": "动态口令"}[ch.Kind]
+	label := map[string]string{"captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令"}[ch.Kind]
 	if label == "" {
 		return "", errors.New("不支持的认证方式")
 	}
-	if ch.Kind == "captcha" {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(ch.Image))
+	var cfg image.Config
+	if ch.Kind == "captcha" || ch.Kind == "click-captcha" {
+		var err error
+		cfg, _, err = image.DecodeConfig(bytes.NewReader(ch.Image))
 		if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 2048 || cfg.Height > 2048 {
 			return "", errors.New("验证码图片无效或尺寸过大")
 		}
@@ -39,7 +41,12 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		s.state = "等待验证"
 		c.updateStatus()
 		var win *core.Window
-		win = c.openWindow(desktop.WindowOptions{Title: label + " · " + c.name(path), Width: 440, Height: 300, Constraints: desktop.WindowConstraints{MinWidth: 380, MinHeight: 300}}, func(cx *core.Scope) core.Node {
+		opts := desktop.WindowOptions{Title: label + " · " + c.name(path), Width: 440, Height: 300, Constraints: desktop.WindowConstraints{MinWidth: 380, MinHeight: 300}}
+		if ch.Kind == "click-captcha" {
+			opts.Width, opts.Height = 500, 490
+			opts.Constraints = desktop.WindowConstraints{MinWidth: opts.Width, MinHeight: opts.Height}
+		}
+		win = c.openWindow(opts, func(cx *core.Scope) core.Node {
 			var answer string
 			stop := context.AfterFunc(ctx, func() { c.app.Post(func() { win.Close() }) })
 			cx.Cleanup(func() {
@@ -57,6 +64,14 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			})
 			cancel := func() { win.Close() }
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
+			if ch.Kind == "click-captcha" {
+				return clickCaptcha(cx, ch.Image, cfg, cancel, func(value string) {
+					if ctx.Err() == nil {
+						answer = value
+					}
+					win.Close()
+				})
+			}
 			body := box("flex-1 bg-background p-5 gap-4 justify-center")
 			input := core.NewSignal(cx, "")
 			submit := func() {

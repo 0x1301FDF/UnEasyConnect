@@ -41,7 +41,7 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		return "", err
 	}
 	defer prompt.close()
-	if ch.Kind == "captcha" {
+	if ch.Kind == "captcha" || ch.Kind == "click-captcha" {
 		f, err := os.CreateTemp("", "uneasyconnect-captcha-*")
 		if err != nil {
 			return "", err
@@ -54,7 +54,11 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		f.Close()
 		fmt.Fprintln(os.Stderr, "Open captcha image:", f.Name())
 	}
-	fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
+	if ch.Kind == "click-captcha" {
+		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
+	} else {
+		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
+	}
 	fd := int(os.Stdin.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
