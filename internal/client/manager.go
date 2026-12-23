@@ -165,6 +165,21 @@ func (s *session) protect(ip netip.Addr) error {
 	return nil
 }
 
+// DNS may have rotated since the connection was opened. Keep actual socket
+// endpoints outside broad routes as well as the currently advertised nodes.
+func (s *session) excludeEndpoints(p systemtun.Plan) (systemtun.Plan, error) {
+	if s != nil {
+		s.manager.mu.Lock()
+		for ip := range s.endpoints {
+			if p.Contains(ip) {
+				p.Exclude = append(p.Exclude, ip)
+			}
+		}
+		s.manager.mu.Unlock()
+	}
+	return systemtun.Normalize(p)
+}
+
 func contains(routes []netip.Prefix, ip netip.Addr) bool {
 	for _, r := range routes {
 		if r.Contains(ip) {

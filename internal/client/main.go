@@ -415,11 +415,11 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 					}
 					p.Exclude = append(p.Exclude, ips...)
 				}
-				p, err = systemtun.Normalize(p)
-				if err != nil {
-					return err
-				}
 			}
+		}
+		p, err = cfg.session.excludeEndpoints(p)
+		if err != nil {
+			return err
 		}
 		diag.Printf(ctx, "tun.plan routes=%d excluded=%d dns=%d", len(p.Routes), len(p.Exclude), len(p.DNS))
 		if *mode == "plan" {

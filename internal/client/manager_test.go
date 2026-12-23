@@ -289,3 +289,18 @@ func TestTunnelUpdates(t *testing.T) {
 		t.Fatal(updates)
 	}
 }
+
+func TestGlobalPlanExcludesConnectedEndpoint(t *testing.T) {
+	s := testSession(t, new(Manager), "global")
+	actual := netip.MustParseAddr("192.0.2.4")
+	if err := s.protect(actual); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.excludeEndpoints(systemtun.Plan{Routes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, Exclude: []netip.Addr{netip.MustParseAddr("192.0.2.5")}})
+	if err != nil || p.Contains(actual) || p.Contains(netip.MustParseAddr("192.0.2.5")) || !p.Contains(netip.MustParseAddr("192.0.2.6")) {
+		t.Fatal(p, err)
+	}
+	if err := s.reserve(netip.MustParseAddr("10.1.1.1"), p); err != nil {
+		t.Fatal(err)
+	}
+}
