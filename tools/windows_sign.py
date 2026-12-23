@@ -32,7 +32,7 @@ def gh(*args, data=None):
 def fetch(run_id, root):
     run = json.loads(gh("api", f"repos/{REPO}/actions/runs/{run_id}"))
     tag = run["head_branch"]
-    if (run["path"] != ".github/workflows/release.yml" or run["event"] != "push"
+    if (run["path"] != ".github/workflows/release.yml" or run["event"] not in ("push", "workflow_dispatch")
             or run["conclusion"] != "success" or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?", tag)):
         raise ValueError("Expected a successful Release tag build")
     if gh("api", f"repos/{REPO}/commits/refs/tags/{tag}", "--jq", ".sha") != run["head_sha"]:
@@ -91,7 +91,7 @@ def detach(original, signed):
     return blob
 
 
-def sign(tag, run_id, files, root):
+def sign_files(files, root):
     arch, digest = SSIGN[platform.machine()]
     archive = root / f"ssign-macos-{arch}.tar.gz"
     gh("release", "download", "v0.1.13", "-R", "le-syl21/ssign", "-p", archive.name, "-D", str(root))
@@ -113,8 +113,12 @@ def sign(tag, run_id, files, root):
     subprocess.run([tool, "--cert-serial", SERIAL, *files.values()], check=True,
                    env={"PATH": os.environ["PATH"], "HOME": str(root), "XDG_RUNTIME_DIR": str(root),
                         "CERTUM_EMAIL": email, "CERTUM_TOKEN": token})
-    signatures = {name: base64.b64encode(detach(originals[name], path.read_bytes())).decode()
-                  for name, path in files.items()}
+    return {name: base64.b64encode(detach(originals[name], path.read_bytes())).decode()
+            for name, path in files.items()}
+
+
+def sign(files, root):
+    signatures = sign_files(files, root)
     public = base64.b64encode(zlib.compress(json.dumps(signatures).encode())).decode()
     if len(public) > 64000:
         raise ValueError("Signature payload exceeds workflow dispatch limit")
@@ -173,7 +177,7 @@ if __name__ == "__main__":
         elif args.retry:
             dispatch(args.run_id, saved.read_text(encoding="ascii"))
         else:
-            public = sign(tag, args.run_id, files, Path(temp))
+            public = sign(files, Path(temp))
             saved.parent.mkdir(exist_ok=True)
             saved.write_text(public, encoding="ascii")
             dispatch(args.run_id, public)
