@@ -190,16 +190,8 @@ func (c *Client) prepareAuth(ctx context.Context, caPEM []byte) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case p.Version != "ngvone":
-		return errors.New("TopSAP 仅支持 NG 网关（ngvone）")
-	case p.Password != "on":
-		return errors.New("TopSAP 网关未开启账号密码登录")
-	case p.ClientCheck != "off":
-		return errors.New("TopSAP 网关要求登录前客户端检查，当前不支持，请使用官方客户端")
-	}
-	if p.Captcha != "auto" && p.Captcha != "off" && p.Captcha != "on" {
-		return errors.New("TopSAP 网关的图形验证码策略不受支持")
+	if err := p.LoginPolicyError(); err != nil {
+		return err
 	}
 	c.authHTTP = c.http
 	if p.AuthProtocol == "1" {
@@ -322,4 +314,19 @@ func parseLoginResponse(b []byte, cookies []*http.Cookie) (string, error) {
 // IsBase64Needed/GetVaildCharacter agree on Base64 UTF-8 then URL encoding.
 func passwordForm(user, password string) url.Values {
 	return url.Values{"U": {base64.StdEncoding.EncodeToString([]byte(user))}, "P": {base64.StdEncoding.EncodeToString([]byte(password))}, "HASH": {""}, "S_CODE": {""}, "AUTH_CODE": {""}}
+}
+
+func (p ProbeResult) LoginPolicyError() error {
+	switch {
+	case p.Version != "ngvone":
+		return errors.New("TopSAP 仅支持 NG 网关（ngvone）")
+	case p.Password != "on":
+		return errors.New("TopSAP 网关未开启账号密码登录")
+	case p.ClientCheck != "off":
+		return errors.New("TopSAP 网关要求登录前客户端检查，当前不支持，请使用官方客户端")
+	}
+	if p.Captcha != "auto" && p.Captcha != "off" && p.Captcha != "on" {
+		return errors.New("TopSAP 网关的图形验证码策略不受支持")
+	}
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -108,6 +109,21 @@ func displayLabel(s string) string {
 	}, s)
 }
 
+func LoginMethodName(kind string) string {
+	switch kind {
+	case "auth/psw":
+		return "账号密码"
+	case "auth/smsCheckCode":
+		return "手机号短信"
+	case "auth/cas":
+		return "CAS（未接入）"
+	case "auth/httpsOauth2":
+		return "OAuth2（未接入）"
+	default:
+		return "其他（未接入）"
+	}
+}
+
 func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (string, error) {
 	kind := "auth/psw"
 	if c.sms {
@@ -129,7 +145,17 @@ func (c *Client) chooseDomain(ctx context.Context, infos []auth.AuthInfo) (strin
 	}
 	switch len(domains) {
 	case 0:
-		return "", errors.New("网关未提供所选登录方式的认证域")
+		var methods []string
+		for _, info := range infos {
+			name := LoginMethodName(info.AuthType)
+			if !slices.Contains(methods, name) {
+				methods = append(methods, name)
+			}
+		}
+		if len(methods) == 0 {
+			return "", errors.New("aTrust 网关未返回登录方式")
+		}
+		return "", errors.New("aTrust 网关未提供" + LoginMethodName(kind) + "登录，可用方式：" + strings.Join(methods, "、"))
 	case 1:
 		return domains[0], nil
 	}
@@ -242,6 +268,13 @@ func (c *Client) Resources() (easyconnect.Resources, error) {
 			r.Routes = append(r.Routes, v)
 		}
 	}
+	// The parser already includes these IPv4 destinations in its IP set.
+	mappings, _ := c.core.DNSResource()
+	r.Hosts = staticHosts(mappings)
+	for name := range r.Hosts {
+		r.Domains = append(r.Domains, name)
+	}
+	slices.Sort(r.Domains)
 	servers, _ := c.core.DNSServers()
 	for _, s := range servers {
 		a, err := netip.ParseAddr(s)
@@ -251,6 +284,27 @@ func (c *Client) Resources() (easyconnect.Resources, error) {
 	}
 	return r, nil
 }
+func staticHosts(mappings map[string][]net.IP) map[string][]netip.Addr {
+	var hosts map[string][]netip.Addr
+	for name, ips := range mappings {
+		host, err := easyconnect.NormalizeHost(name)
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			addr, ok := netip.AddrFromSlice(ip.To4())
+			if !ok || !easyconnect.ValidHostIP(addr) || slices.Contains(hosts[host], addr) {
+				continue
+			}
+			if hosts == nil {
+				hosts = make(map[string][]netip.Addr)
+			}
+			hosts[host] = append(hosts[host], addr)
+		}
+	}
+	return hosts
+}
+
 func (c *Client) KeepAlive(ctx context.Context) error {
 	if c.session == nil {
 		return errors.New("not authenticated")

@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -47,6 +46,10 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "Usage: uneasyconnect -config FILE [-config FILE ...]\n       uneasyconnect debug {probe|login|routes|check} -config FILE")
 		f.PrintDefaults()
 	}
+	var summary bool
+	if diagnostic == "probe" {
+		f.BoolVar(&summary, "summary", false, "show a readable gateway compatibility summary")
+	}
 	var checkURL string
 	var checkInsecure bool
 	if diagnostic == "check" {
@@ -78,6 +81,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	cfg.probeSummary = summary
 	return connect(ctx, cfg, paths[0], out, nil)
 }
 
@@ -115,7 +119,7 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 					err = runConfigured(ctx, &cfg, path, out, reconnecting, onReady)
 				}
 				// Never offer to pin an unrelated debug check target or replay an established session.
-				if err == nil || started || reconnecting || cfg.Mode == "check" || ctx.Err() != nil {
+				if err == nil || started || reconnecting || cfg.Mode == "check" || cfg.probeSummary || ctx.Err() != nil {
 					return err
 				}
 				if err = cfg.confirmGateway(ctx, err); err != nil {
@@ -159,20 +163,9 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		d = proxyDialer
 	}
 	opts := easyconnect.Options{Server: *server, Dialer: d, Timeout: *timeout, Insecure: insecure, Fingerprints: cfg.fingerprints}
-	var caPEM []byte
-	if !insecure && len(cfg.fingerprints) == 0 && cfg.CA != "" {
-		caPEM, err = os.ReadFile(cfg.CA)
-		if err != nil {
-			return err
-		}
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(caPEM) {
-			return errors.New("CA file contains no valid PEM certificate")
-		}
-		opts.RootCAs = pool
+	caPEM, err := cfg.loadTLSFiles(&opts)
+	if err != nil {
+		return err
 	}
 	opts.ChallengeHandler = cfg.challenge
 	if reconnecting {
@@ -183,13 +176,6 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	}
 	opts.TOTPSecret = cfg.TOTPSecret
 	opts.HID = cfg.EasyConnectHID
-	if cfg.ClientCert != "" {
-		cert, e := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
-		if e != nil {
-			return e
-		}
-		opts.Certificate = &cert
-	}
 	if insecure {
 		fmt.Fprintln(os.Stderr, "Gateway TLS certificate verification disabled (connection.tls.verify: false).")
 	}
@@ -203,7 +189,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(result)
+		return writeProbe(out, cfg, result)
 	}
 	var c vpnClient
 	if cfg.Protocol == "topsec" {
@@ -261,7 +247,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(result)
+		return writeProbe(out, cfg, result)
 	}
 	return runClientSession(ctx, cfg, c, out, reconnecting, ready)
 }

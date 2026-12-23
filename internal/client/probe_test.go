@@ -1,0 +1,72 @@
+package client
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestGatewaySummary(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := os.ReadFile("../topsec/testdata/auth_param.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.ContentLength > 0 {
+			t.Error("unexpected credential submission")
+		}
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, "<Auth><TwfID>private-session</TwfID><RSA_ENCRYPT_KEY>%x</RSA_ENCRYPT_KEY><RndImg>1</RndImg></Auth>", key.N)
+		case "/passport/v1/public/authConfig":
+			fmt.Fprint(w, `{"code":0,"data":{"authServerInfoList":[{"authType":"auth/cas","loginUrl":"https://private-login/"},{"authType":"auth/smsCheckCode","loginDomain":"mobile"}]}}`)
+		case "/vone/login/auth_param":
+			w.Write(policy)
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	for protocol, want := range map[string]string{"easyconnect": "需要图形验证码", "atrust": "手机号短信", "topsec": "SM4"} {
+		t.Run(protocol, func(t *testing.T) {
+			path := writeConfig(t, fmt.Sprintf("vpn: {protocol: %s, server: '%s'}\nconnection: {tls: {verify: false}}\nnetwork: {mode: tun}\n", protocol, srv.URL))
+			var out strings.Builder
+			if err := Run(t.Context(), []string{"debug", "probe", "-config", path, "-summary"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "private-") {
+				t.Fatal(out.String())
+			}
+			profile, err := OpenProfile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe, err := profile.PrepareProbe(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary, err := probe(t.Context())
+			if err != nil || summary != out.String() {
+				t.Fatal(summary, err)
+			}
+			out.Reset()
+			if err := Run(t.Context(), []string{"debug", "probe", "-config", path}, &out); err != nil || strings.Contains(out.String(), "private-") {
+				t.Fatal(out.String(), err)
+			}
+			for _, suffix := range []string{".atrust-device-id", ".topsec-device-id"} {
+				if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+					t.Fatal("probe created device ID")
+				}
+			}
+		})
+	}
+}

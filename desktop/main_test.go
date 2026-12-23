@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -57,6 +59,11 @@ func TestTraySettings(t *testing.T) {
 		t.Fatal("fingerprint did not round-trip", err)
 	}
 	window.Clear("id:网关证书指纹")
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	if err := os.WriteFile(filepath.Join(dir, "office.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 	window.Type("id:CA 证书路径", "office.pem")
 	for _, wantVerify := range []bool{false, true} {
 		window.Press("id:忽略网关证书错误")

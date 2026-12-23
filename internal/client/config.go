@@ -25,6 +25,7 @@ type SSHOptions struct {
 }
 
 type Config struct {
+	probeSummary   bool
 	passwordUI     PasswordUI
 	profilePath    string
 	revision       [32]byte
@@ -151,11 +152,23 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	if c.Protocol == "topsec" && c.TOTPSecret != "" {
 		return c, errors.New("vpn.totp_secret requires easyconnect or atrust")
 	}
+	if c.TOTPSecret != "" {
+		secret, err := parseTOTPSecret(c.TOTPSecret)
+		if err != nil {
+			return c, err
+		}
+		c.TOTPSecret = secret
+	}
 	if raw.VPN.Topsec != nil {
 		if c.Protocol != "topsec" {
 			return c, errors.New("vpn.topsec requires protocol topsec")
 		}
 		c.TopsecDeviceID = raw.VPN.Topsec.DeviceID
+		if c.TopsecDeviceID != "" {
+			if _, err := validateDeviceID(c.TopsecDeviceID); err != nil {
+				return c, errors.New("vpn.topsec.device_id 必须是 32 位十六进制字符串")
+			}
+		}
 	}
 	if raw.VPN.ATrust != nil {
 		if c.Protocol != "atrust" {
@@ -188,10 +201,14 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			return c, errors.New("vpn.easyconnect requires protocol easyconnect")
 		}
 		if legacy := strings.TrimSpace(raw.VPN.EasyConnect.TOTPSecret); legacy != "" {
-			if c.TOTPSecret != "" && c.TOTPSecret != legacy {
+			secret, err := parseTOTPSecret(legacy)
+			if err != nil {
+				return c, err
+			}
+			if c.TOTPSecret != "" && c.TOTPSecret != secret {
 				return c, errors.New("conflicting vpn.totp_secret and vpn.easyconnect.totp_secret")
 			}
-			c.TOTPSecret = legacy
+			c.TOTPSecret = secret
 		}
 		c.ClientCert = raw.VPN.EasyConnect.Certificate.Cert
 		c.ClientKey = raw.VPN.EasyConnect.Certificate.Key
@@ -375,17 +392,6 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	default:
 		return c, errors.New("unknown debug command")
 	}
-	if c.TOTPSecret != "" {
-		secret := strings.ToUpper(c.TOTPSecret)
-		encoding := base32.StdEncoding
-		if !strings.Contains(secret, "=") {
-			encoding = encoding.WithPadding(base32.NoPadding)
-		}
-		decoded, err := encoding.DecodeString(secret)
-		if err != nil || len(decoded) == 0 || encoding.EncodeToString(decoded) != secret {
-			return c, errors.New("vpn.totp_secret 必须是有效的 Base32 密钥，请勿填写动态码或二维码链接")
-		}
-	}
 	if c.Mode != "probe" && c.ATrustSMS && c.Username == "" {
 		return c, errors.New("请在 vpn.username 填写手机号")
 	}
@@ -462,6 +468,47 @@ func validateConfigNodeValues(n *yaml.Node, hostValues bool) error {
 		return errors.New("configuration aliases are not supported")
 	}
 	return nil
+}
+
+// Accept only the parameters supported by both protocol clients. Never echo a URI.
+func parseTOTPSecret(input string) (string, error) {
+	if strings.HasPrefix(strings.ToLower(input), "otpauth:") {
+		invalid := errors.New("vpn.totp_secret 需要 otpauth://totp/ 链接，且只能包含一个有效的 secret")
+		u, err := url.Parse(input)
+		if err != nil || !strings.EqualFold(u.Host, "totp") || u.User != nil || strings.Trim(u.Path, "/ ") == "" || u.Fragment != "" {
+			return "", invalid
+		}
+		params, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(params["secret"]) != 1 {
+			return "", invalid
+		}
+		for key, values := range params {
+			if len(values) != 1 {
+				return "", invalid
+			}
+			switch key {
+			case "secret", "issuer":
+			case "algorithm", "digits", "period":
+				expected := map[string]string{"algorithm": "SHA1", "digits": "6", "period": "30"}[key]
+				if !strings.EqualFold(values[0], expected) {
+					return "", errors.New("TOTP 链接仅支持 SHA1、6 位、30 秒周期")
+				}
+			default:
+				return "", errors.New("TOTP 链接包含不支持的参数")
+			}
+		}
+		input = params.Get("secret")
+	}
+	secret := strings.ToUpper(input)
+	encoding := base32.StdEncoding
+	if !strings.Contains(secret, "=") {
+		encoding = encoding.WithPadding(base32.NoPadding)
+	}
+	decoded, err := encoding.DecodeString(secret)
+	if err != nil || len(decoded) == 0 || encoding.EncodeToString(decoded) != secret {
+		return "", errors.New("vpn.totp_secret 必须是有效的 Base32 密钥或 otpauth://totp/ 链接")
+	}
+	return secret, nil
 }
 
 type TopsecOptions struct {

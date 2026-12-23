@@ -140,3 +140,14 @@ func TestKeepAliveSessionExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStaticHosts(t *testing.T) {
+	ip := net.ParseIP("10.0.0.1")
+	got := staticHosts(map[string][]net.IP{
+		"Intranet.Example.": {ip, ip, net.ParseIP("10.0.0.2"), net.ParseIP("127.0.0.1"), net.ParseIP("::1"), nil},
+		"*.example":         {ip}, "10.0.0.3": {ip}, "bad name": {ip},
+	})
+	if len(got) != 1 || fmt.Sprint(got["intranet.example"]) != "[10.0.0.1 10.0.0.2]" {
+		t.Fatal(got)
+	}
+}

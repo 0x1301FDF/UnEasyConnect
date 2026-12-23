@@ -264,51 +264,8 @@ func (c *controller) save() bool {
 		return false
 	}
 	if c.dirty || c.file.Path != c.path {
-		if ec := c.file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
-			c.tab.Set("VPN 网关")
-			c.notice.Set("请填写硬件特征码或关闭手动指定")
+		if !c.prepareEditor() {
 			return false
-		}
-		if err := c.applyHosts(); err != nil {
-			c.notice.Set(err.Error())
-			return false
-		}
-		seconds := strings.TrimSpace(c.seconds)
-		if seconds != timeoutSeconds(c.file.Connection.Timeout) {
-			if seconds == "" {
-				c.file.Connection.Timeout = ""
-			} else {
-				d, err := time.ParseDuration(seconds + "s")
-				if err != nil || d <= 0 || strings.Trim(seconds, "0123456789.") != "" {
-					c.tab.Set("出站方式")
-					c.notice.Set("连接超时请填写大于 0 的秒数")
-					return false
-				}
-				c.file.Connection.Timeout = seconds + "s"
-			}
-		}
-		raw, err := c.proxy.encode()
-		if err != nil {
-			c.tab.Set("出站方式")
-			c.notice.Set(err.Error())
-			return false
-		}
-		c.file.Connection.Transport = ""
-		if c.proxy.mode == "ssh" {
-			c.file.Connection.Transport = "ssh"
-		} else {
-			c.file.Connection.SSH = client.SSHOptions{}
-		}
-		c.file.Connection.ProxyURL = raw
-		c.file.Connection.UseProxy = raw != ""
-		if c.file.Network.Routes.Mode != "manual" {
-			c.file.Network.Routes.Include = nil
-		}
-		if c.file.Network.DNS.Mode != "manual" {
-			c.file.Network.DNS.Servers = nil
-		}
-		if c.file.Network.DNS.Mode == "disabled" {
-			c.file.Network.DNS.Domains = nil
 		}
 		if err := c.file.Save(c.path); err != nil {
 			c.notice.Set(err.Error())
@@ -318,5 +275,55 @@ func (c *controller) save() bool {
 		c.app.Storage().SetItem("profilePath", c.path)
 	}
 	c.notice.Set("配置已保存")
+	return true
+}
+
+func (c *controller) prepareEditor() bool {
+	if ec := c.file.VPN.EasyConnect; ec != nil && ec.HID != nil && strings.TrimSpace(ec.HID.ID) == "" {
+		c.tab.Set("VPN 网关")
+		c.notice.Set("请填写硬件特征码或关闭手动指定")
+		return false
+	}
+	if err := c.applyHosts(); err != nil {
+		c.notice.Set(err.Error())
+		return false
+	}
+	seconds := strings.TrimSpace(c.seconds)
+	if seconds != timeoutSeconds(c.file.Connection.Timeout) {
+		if seconds == "" {
+			c.file.Connection.Timeout = ""
+		} else {
+			d, err := time.ParseDuration(seconds + "s")
+			if err != nil || d <= 0 || strings.Trim(seconds, "0123456789.") != "" {
+				c.tab.Set("出站方式")
+				c.notice.Set("连接超时请填写大于 0 的秒数")
+				return false
+			}
+			c.file.Connection.Timeout = seconds + "s"
+		}
+	}
+	raw, err := c.proxy.encode()
+	if err != nil {
+		c.tab.Set("出站方式")
+		c.notice.Set(err.Error())
+		return false
+	}
+	c.file.Connection.Transport = ""
+	if c.proxy.mode == "ssh" {
+		c.file.Connection.Transport = "ssh"
+	} else {
+		c.file.Connection.SSH = client.SSHOptions{}
+	}
+	c.file.Connection.ProxyURL = raw
+	c.file.Connection.UseProxy = raw != ""
+	if c.file.Network.Routes.Mode != "manual" {
+		c.file.Network.Routes.Include = nil
+	}
+	if c.file.Network.DNS.Mode != "manual" {
+		c.file.Network.DNS.Servers = nil
+	}
+	if c.file.Network.DNS.Mode == "disabled" {
+		c.file.Network.DNS.Domains = nil
+	}
 	return true
 }

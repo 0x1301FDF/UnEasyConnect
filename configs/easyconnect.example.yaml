@@ -3,7 +3,7 @@ vpn:
   server: "https://vpn.example.com:10443"  # HTTPS 网关地址
   username: ""
   password: ""
-  totp_secret: ""  # 可选，Base32 密钥
+  totp_secret: ""  # 可选，Base32 密钥或 otpauth://totp/ 链接
   easyconnect:
     client_certificate:  # 可选；cert 和 key 须同时填写
       cert: ""  # 证书认证时填写，PEM 路径

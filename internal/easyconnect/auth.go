@@ -109,7 +109,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 				return nil, err
 			}
 			if !strings.Contains(string(body), "验证码已发送到您的手机") && !strings.Contains(string(body), "请输入验证码：") && !strings.Contains(string(body), "<USER_PHONE>") {
-				return nil, errors.New("unexpected SMS challenge response")
+				return nil, errors.New("未能确认 EasyConnect 短信验证码是否发送，请检查网关短信验证设置")
 			}
 			sms, _ := parseXML(body)
 			code, e := c.answer(ctx, Challenge{Kind: "sms", Recipient: MaskPhone(sms["USER_PHONE"])})
@@ -136,7 +136,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 			body, err = c.requestRaw(ctx, "POST", "/por/login_token.csp", url.Values{"svpn_inputtoken": {code}})
 		case next == "0":
 			if c.certificate == nil {
-				return nil, errors.New("gateway requires client certificate; configure client_cert and client_key")
+				return nil, errors.New("EasyConnect 要求客户端证书，请配置 vpn.easyconnect.client_certificate 下的 cert 和 key")
 			}
 			tr := c.http.Transport.(*http.Transport).Clone()
 			tr.TLSClientConfig = c.tls.Clone()
@@ -149,7 +149,7 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 			tr.CloseIdleConnections()
 			c.http.Transport = old
 		default:
-			return nil, errors.New("unsupported additional EasyConnect authentication")
+			return nil, errors.New("EasyConnect 网关要求当前客户端尚未支持的追加认证")
 		}
 		if err != nil {
 			return nil, err
@@ -179,7 +179,15 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 			if next == "4" || service == "auth/hid" {
 				return nil, hidDiagnostic(stage, parsed, parseErr)
 			}
-			return nil, errors.New("additional authentication rejected")
+			switch {
+			case next == "2" || service == "auth/sms":
+				return nil, errors.New("EasyConnect 短信验证未通过，请检查验证码是否正确、是否已过期")
+			case next == "7" || service == "auth/token":
+				return nil, errors.New("EasyConnect 动态口令验证未通过，请检查口令、TOTP 密钥和系统时间")
+			case next == "0":
+				return nil, errors.New("EasyConnect 客户端证书验证未通过，请检查证书有效期和账号绑定")
+			}
+			return nil, errors.New("EasyConnect 追加认证未通过")
 		}
 		fields = parsed
 		if hasNextAuth(fields) {
@@ -190,5 +198,5 @@ func (c *Client) additionalAuth(ctx context.Context, fields map[string]string, v
 		}
 		return fields, nil
 	}
-	return nil, errors.New("too many authentication steps")
+	return nil, errors.New("EasyConnect 追加认证步骤超过上限，请检查网关认证策略")
 }

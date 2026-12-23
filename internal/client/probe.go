@@ -1,0 +1,118 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"unicode"
+
+	"gopkg.in/yaml.v3"
+	"uneasyconnect/internal/atrust"
+	"uneasyconnect/internal/atrustref/client/atrust/auth"
+	"uneasyconnect/internal/easyconnect"
+	"uneasyconnect/internal/topsec"
+)
+
+// PrepareProbe snapshots an editable profile before network I/O starts.
+// Never require, save or send VPN credentials for this operation.
+func (p Profile) PrepareProbe(path string) (func(context.Context) (string, error), error) {
+	p.VPN.Username, p.VPN.Password = "", ""
+	data, err := yaml.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := parseCommandConfig(data, path, "probe", "", false)
+	if err != nil {
+		return nil, err
+	}
+	cfg.probeSummary = true
+	return func(ctx context.Context) (string, error) {
+		var out strings.Builder
+		err := connect(ctx, cfg, path, &out, nil)
+		if err == nil {
+			err = ctx.Err()
+		}
+		return out.String(), err
+	}, nil
+}
+
+func probeLabel(value string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
+func writeProbe(out io.Writer, cfg *Config, result any) error {
+	// Callback URLs can contain session state. Neither output format needs them.
+	if list, ok := result.([]auth.AuthInfo); ok {
+		for i := range list {
+			list[i].LoginURL = ""
+		}
+	}
+	if !cfg.probeSummary {
+		return json.NewEncoder(out).Encode(result)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "网关  %s\n", probeLabel(cfg.Server))
+	if cfg.Insecure {
+		b.WriteString("已关闭网关证书验证\n")
+	}
+	switch p := result.(type) {
+	case easyconnect.ProbeResult:
+		b.WriteString("EasyConnect · 支持账号密码登录\n")
+		if p.Version != "" {
+			fmt.Fprintf(&b, "版本  %s\n", probeLabel(p.Version))
+		}
+		if p.CaptchaRequired {
+			b.WriteString("需要图形验证码\n")
+		} else {
+			b.WriteString("当前未要求图形验证码\n")
+		}
+	case []auth.AuthInfo:
+		b.WriteString("aTrust · 网关公布的登录方式和认证域\n")
+		selected := "auth/psw"
+		if cfg.ATrustSMS {
+			selected = "auth/smsCheckCode"
+		}
+		match := false
+		for _, item := range p {
+			name := atrust.LoginMethodName(item.AuthType)
+			if item.AuthType == selected && (cfg.ATrustDomain == "" || item.LoginDomain == cfg.ATrustDomain) {
+				match = true
+			}
+			fmt.Fprintf(&b, "%s  %s  %s\n", name, probeLabel(item.AuthName), probeLabel(item.LoginDomain))
+		}
+		if match {
+			b.WriteString("当前登录方式和认证域可用\n")
+		} else {
+			b.WriteString("未找到与当前配置匹配的登录方式或认证域\n")
+		}
+	case topsec.ProbeResult:
+		fmt.Fprintf(&b, "TopSAP · %s\n", probeLabel(p.Version))
+		if err := p.LoginPolicyError(); err != nil {
+			fmt.Fprintln(&b, err)
+		} else {
+			b.WriteString("支持账号密码登录\n")
+		}
+		if policy := (map[string]string{"on": "始终要求", "off": "关闭", "auto": "按需"})[p.Captcha]; policy != "" {
+			fmt.Fprintf(&b, "验证码  %s\n", policy)
+		}
+		if p.Certificate == "on" {
+			b.WriteString("网关提供证书认证，本客户端未接入\n")
+		}
+		if p.TwoFactor == "on" {
+			b.WriteString("网关启用了双因素认证选项，具体方式需登录后确认\n")
+		}
+		protocol := map[string]string{"0": "TLS", "1": "TLCP"}
+		fmt.Fprintf(&b, "认证通道  %s    数据通道  %s\n", protocol[p.AuthProtocol], protocol[p.DataProtocol])
+		b.WriteString("数据隧道还需 NG、SM4 和关闭压缩\n")
+	}
+	b.WriteString("\n仅检测公开登录信息，未验证账号或建立 VPN 隧道。\n")
+	_, err := io.WriteString(out, b.String())
+	return err
+}

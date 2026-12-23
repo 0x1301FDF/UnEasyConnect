@@ -3,7 +3,7 @@ vpn:
   server: "https://vpn.example.com:443"  # HTTPS 网关地址
   username: ""  # sms 登录时填写带引号的手机号
   password: ""  # sms 登录时留空
-  totp_secret: ""  # 可选，Base32 密钥
+  totp_secret: ""  # 可选，Base32 密钥或 otpauth://totp/ 链接
   atrust:
     login_method: password  # password 或 sms，手机号短信登录需手动重连
     auth_domain: ""  # 留空自动获取，多个认证域时交互选择，也可指定 loginDomain

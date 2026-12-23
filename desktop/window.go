@@ -90,7 +90,7 @@ func (c *controller) gateway() ui.FormSection {
 		form.Children = append(form.Children, c.field("用户名", &v.Username, "VPN 账号", false), c.field("密码", &v.Password, "输入密码", true))
 	}
 	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
-		form.Children = append(form.Children, c.field("TOTP 密钥", &v.TOTPSecret, "可选，Base32 密钥", true))
+		form.Children = append(form.Children, c.field("TOTP 密钥", &v.TOTPSecret, "Base32 密钥或 otpauth://totp/ 链接", true))
 	}
 	switch v.Protocol {
 	case "easyconnect":
@@ -341,7 +341,7 @@ func (c *controller) window(cx *core.Scope) core.Node {
 				core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.notice.Get(); return c.flow() }),
 				core.Dynamic(c.editorPane)),
 			box(footerClass+" px-6 gap-3", core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
-				button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
+				button("检测网关", false, c.locked, c.probeGateway), button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
 				button("保存配置", true, c.locked, func() { c.save() })))
 	}), core.Dynamic(func(*core.Scope) core.Node { return c.modal(cx) }))
 	root.OnFileDrop = func(uris []string) {

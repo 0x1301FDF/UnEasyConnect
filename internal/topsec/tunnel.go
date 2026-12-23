@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -40,7 +41,7 @@ func (c *Client) dialData(ctx context.Context) (net.Conn, error) {
 		}
 		return DialTLCP(ctx, c.opts.Dialer, c.dataEndpoint, c.opts.Timeout, cfg)
 	default:
-		return nil, errors.New("unsupported TopSAP data protocol")
+		return nil, errors.New("TopSAP 数据通道仅支持 TLS 或 TLCP")
 	}
 }
 
@@ -60,8 +61,15 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 			Compress string `json:"compress"`
 		} `json:"user_param"`
 	}
-	if json.Unmarshal(c.loginInfo, &policy) != nil || policy.User.Version != "ngvone" || policy.User.SM != "SM4" || policy.User.Compress != "off" {
-		return nil, errors.New("unsupported TopSAP tunnel policy")
+	switch {
+	case json.Unmarshal(c.loginInfo, &policy) != nil:
+		return nil, errors.New("无法解析 TopSAP 登录响应中的隧道策略")
+	case policy.User.Version != "ngvone":
+		return nil, errors.New("TopSAP 数据隧道仅支持 NG（ngvone），网关未返回兼容版本")
+	case policy.User.SM != "SM4":
+		return nil, errors.New("TopSAP 数据隧道仅支持 SM4，网关未指定该加密方式")
+	case policy.User.Compress != "off":
+		return nil, errors.New("TopSAP 数据隧道要求关闭压缩，网关未返回 compress=off")
 	}
 	config, err := parseNetworkConfig(c.loginInfo)
 	if err != nil {
@@ -101,7 +109,7 @@ func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	}
 	// The verified SM4 gateway assigns network parameters during authentication.
 	if len(ack.Payload) != 0 {
-		return nil, errors.New("unsupported TopSAP ACK configuration")
+		return nil, errors.New("TopSAP 握手确认包包含尚不支持的网络配置")
 	}
 	if !stop() || setup.Err() != nil {
 		return nil, setup.Err()
@@ -180,8 +188,11 @@ func (p *packetConn) Read(b []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if f.Return != 0 || f.Compressed() || f.Version > 1 {
-			return 0, errors.New("unsupported TopSAP data envelope")
+		if f.Return != 0 {
+			return 0, fmt.Errorf("TopSAP 数据通道返回错误码 %d", f.Return)
+		}
+		if f.Compressed() || f.Version > 1 {
+			return 0, errors.New("TopSAP 数据帧版本或压缩方式不受支持")
 		}
 		switch f.Type {
 		case 15:
@@ -199,7 +210,7 @@ func (p *packetConn) Read(b []byte) (int, error) {
 		case 8:
 			return 0, validateTunnelLoginAck(f)
 		default:
-			return 0, errors.New("unsupported TopSAP control frame")
+			return 0, errors.New("收到尚不支持的 TopSAP 隧道控制帧")
 		}
 	}
 }

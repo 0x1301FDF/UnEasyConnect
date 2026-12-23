@@ -70,7 +70,7 @@ func TestAdditionalAuth(t *testing.T) {
 func TestUnknownAuthentication(t *testing.T) {
 	c := &Client{}
 	_, e := c.additionalAuth(context.Background(), map[string]string{"NextAuth": "99"}, false)
-	if e == nil || !strings.Contains(e.Error(), "unsupported") {
+	if e == nil || !strings.Contains(e.Error(), "尚未支持") {
 		t.Fatal(e)
 	}
 }
@@ -232,5 +232,28 @@ func TestNonInteractiveDoesNotSendSMS(t *testing.T) {
 	_, err = c.additionalAuth(context.Background(), map[string]string{"NextAuth": "2"}, false)
 	if err == nil || !strings.Contains(err.Error(), "SMS authentication required") {
 		t.Fatalf("should stop before contacting SMS endpoint: %v", err)
+	}
+}
+
+func TestAdditionalAuthFailures(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/por/login_sms.csp" {
+			fmt.Fprint(w, "<USER_PHONE>13812345678</USER_PHONE>")
+			return
+		}
+		fmt.Fprint(w, "<Auth><Result>0</Result><Message>secret-value</Message></Auth>")
+	}))
+	defer server.Close()
+	for next, want := range map[string]string{"2": "短信", "7": "动态口令", "0": "客户端证书"} {
+		c, err := New(Options{Server: server.URL, Dialer: &net.Dialer{}, Insecure: true, Certificate: &tls.Certificate{}, Timeout: time.Second, ChallengeHandler: func(context.Context, Challenge) (string, error) { return "123456", nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.session = "initial"
+		_, err = c.additionalAuth(t.Context(), map[string]string{"NextAuth": next}, false)
+		c.Close()
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret-value") {
+			t.Fatal(next, err)
+		}
 	}
 }

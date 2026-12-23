@@ -4,7 +4,7 @@ vpn:
   username: ""
   password: ""
   topsec:
-    device_id: ""  # 可选；留空时自动生成并保存
+    device_id: ""  # 可选，32 位十六进制字符串，留空自动生成并保存
 
 connection:  # 可选
   reconnect: true  # 可选，默认 true；断线后自动重新登录并恢复 TUN 或 SOCKS5

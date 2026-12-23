@@ -267,3 +267,39 @@ func TestATrustLoginMethodValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestTOTPLinkImport(t *testing.T) {
+	const key = "JBSWY3DPEHPK3PXP"
+	const link = "otpauth://totp/Private:demo?secret=" + key + "&issuer=Private"
+	for _, invalid := range []string{link + "&digits=8", link + "&period=60", link + "&algorithm=SHA256", link + "&secret=" + key, link + "&bad=%", strings.Replace(link, "totp/", "hotp/", 1), "otpauth://totp/Private?issuer=demo"} {
+		if _, err := parseTOTPSecret(invalid); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "Private") {
+			t.Fatal("invalid link accepted or echoed")
+		}
+	}
+	for _, protocol := range []string{"atrust", "easyconnect"} {
+		path := writeConfig(t, strings.Replace(minimalConfig, "easyconnect", protocol, 1))
+		f, err := OpenProfile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.VPN.TOTPSecret = link + "&algorithm=SHA1&digits=6&period=30"
+		if err = f.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || strings.Contains(string(data), "Private") || f.VPN.TOTPSecret != key {
+			t.Fatal("link not normalized")
+		}
+		cfg, err := loadConfig(path)
+		if err != nil || cfg.TOTPSecret != key {
+			t.Fatal("invalid persisted key", err)
+		}
+	}
+}
+
+func TestTopsecDeviceValidation(t *testing.T) {
+	path := writeConfig(t, strings.Replace(minimalConfig, "easyconnect", "topsec\n  topsec: {device_id: invalid}", 1))
+	if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "vpn.topsec.device_id") {
+		t.Fatal(err)
+	}
+}

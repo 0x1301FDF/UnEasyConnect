@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"uneasyconnect/internal/easyconnect"
 )
 
 // ProfileFile keeps a revision so a stale editor cannot silently replace an external edit.
@@ -59,10 +60,30 @@ func (f *ProfileFile) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = parseCommandConfig(data, path, "", "", false); err != nil {
+	cfg, err := parseCommandConfig(data, path, "", "", false)
+	if err != nil {
 		return err
 	}
-	return f.writeProfile(path, data)
+	if _, err = cfg.loadTLSFiles(&easyconnect.Options{}); err != nil {
+		return err
+	}
+	// Discard URI labels and issuer metadata when saving the desktop profile.
+	profile := f.Profile
+	profile.VPN.TOTPSecret = cfg.TOTPSecret
+	if ec := profile.VPN.EasyConnect; ec != nil && ec.TOTPSecret != "" {
+		copyEC := *ec
+		copyEC.TOTPSecret = ""
+		profile.VPN.EasyConnect = &copyEC
+	}
+	data, err = yaml.Marshal(profile)
+	if err != nil {
+		return err
+	}
+	if err = f.writeProfile(path, data); err != nil {
+		return err
+	}
+	f.Profile = profile
+	return nil
 }
 
 // Preserve comments, omitted fields and credentials in hand-written CLI profiles.

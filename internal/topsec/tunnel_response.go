@@ -10,13 +10,15 @@ import (
 // TunnelError does not include the server's echoed session identifier.
 type TunnelError struct{ Code int }
 
-func (e *TunnelError) Error() string { return fmt.Sprintf("TopSAP tunnel rejected (code %d)", e.Code) }
+func (e *TunnelError) Error() string {
+	return fmt.Sprintf("TopSAP 网关拒绝建立数据隧道（错误码 %d）", e.Code)
+}
 
 // validateTunnelLoginAck follows ProcessReceivedDataFromServer/IsLoginAck.
 // In particular a type 8 error may have a zero outer Return field.
 func validateTunnelLoginAck(f Frame) error {
 	if f.Version != 1 || f.Compressed() {
-		return errors.New("unsupported TopSAP login response envelope")
+		return errors.New("TopSAP 隧道握手响应版本或压缩方式不受支持")
 	}
 	if f.Type == 8 {
 		var v struct {
@@ -43,10 +45,10 @@ func validateTunnelLoginAck(f Frame) error {
 		return &TunnelError{Code: -(400 + code)}
 	}
 	if f.Return != 0 {
-		return errors.New("TopSAP tunnel returned failure")
+		return fmt.Errorf("TopSAP 隧道握手失败（返回码 %d）", f.Return)
 	}
 	if f.Type != 2 && f.Type != 4 {
-		return errors.New("unexpected TopSAP tunnel login response")
+		return fmt.Errorf("TopSAP 隧道握手响应类型不受支持（类型 %d）", f.Type)
 	}
 	return nil
 }

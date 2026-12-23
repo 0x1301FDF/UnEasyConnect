@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,5 +75,18 @@ func TestPacketConnWireAndShortBuffer(t *testing.T) {
 	go func() { raw, _ := f.MarshalBinary(); writeAll(b, raw) }()
 	if _, err = p.Read(make([]byte, 10)); !errors.Is(err, io.ErrShortBuffer) {
 		t.Fatal("missing short buffer error")
+	}
+}
+
+func TestTunnelCompatibilityErrors(t *testing.T) {
+	for data, want := range map[string]string{
+		`{}`: "ngvone",
+		`{"user_param":{"vpn_version":"ngvone","sm_priority":"secret-value"}}`:        "SM4",
+		`{"user_param":{"vpn_version":"ngvone","sm_priority":"SM4","compress":"on"}}`: "压缩",
+	} {
+		c := &Client{session: "test", dataEndpoint: "example.invalid", loginInfo: []byte(data)}
+		if _, err := c.OpenTunnel(t.Context()); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret-value") {
+			t.Fatal(err)
+		}
 	}
 }
