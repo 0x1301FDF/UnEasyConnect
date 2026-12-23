@@ -44,6 +44,12 @@ func validatePlan(req request) (systemtun.Plan, error) {
 		return systemtun.Plan{}, errors.New("invalid TUN setup")
 	}
 	p := *req.Plan
+	// The client expands /0 into non-reserved prefixes before crossing IPC.
+	for _, route := range p.Routes {
+		if route.Bits() == 0 {
+			return p, errors.New("expected normalized TUN routes")
+		}
+	}
 	for _, name := range req.Mappings {
 		if normalized, err := easyconnect.NormalizeHost(name); err != nil || normalized != name {
 			return p, errors.New("invalid TUN mapping hostname")

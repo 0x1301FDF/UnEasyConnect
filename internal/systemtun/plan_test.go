@@ -23,7 +23,7 @@ func TestExcludeUnderlayWithoutLosingOtherHosts(t *testing.T) {
 	}
 }
 func TestPlanRejectsUnsafeInput(t *testing.T) {
-	for _, prefix := range []string{"0.0.0.0/0", "127.0.0.0/8", "224.0.0.0/3", "::/0"} {
+	for _, prefix := range []string{"0.0.0.0/8", "127.0.0.0/8", "224.0.0.0/3", "::/0"} {
 		if _, err := Normalize(Plan{Routes: []netip.Prefix{netip.MustParsePrefix(prefix)}}); err == nil {
 			t.Fatal(prefix)
 		}
@@ -104,5 +104,26 @@ func TestBypassNetworkSubtraction(t *testing.T) {
 	_, err = Normalize(Plan{Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}, Bypass: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
 	if err == nil {
 		t.Fatal("accepted fully excluded plan")
+	}
+}
+
+func TestFullRouteExclusions(t *testing.T) {
+	for _, input := range []string{"0.0.0.0/0", "0.0.0.0/1,128.0.0.0/1"} {
+		routes, err := ParsePrefixes(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ip := netip.MustParseAddr("10.0.0.53")
+		p, err := Normalize(Plan{Routes: routes, DNS: []netip.Addr{ip}, Exclude: []netip.Addr{ip}})
+		if err != nil || len(p.DNS) != 0 || p.Contains(ip) || !p.Contains(netip.MustParseAddr("223.255.255.255")) {
+			t.Fatal(p, err)
+		}
+		for _, r := range p.Routes {
+			for _, reserved := range reservedPrefixes {
+				if r.Overlaps(reserved) {
+					t.Fatal(r, reserved)
+				}
+			}
+		}
 	}
 }

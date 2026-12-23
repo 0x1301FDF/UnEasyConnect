@@ -52,7 +52,7 @@ func TestRouteACLRejectsUnsupportedData(t *testing.T) {
 	}{
 		{"bad mask", "d_mask", "255.0.255.0"}, {"IPv6", "d_ip_v6", "2001:db8::1"},
 		{"bad extended overrides valid IPv4", "d_ip_v6", "not-an-address"},
-		{"default", "d_mask", "0.0.0.0"}, {"unknown action", "action", 2},
+		{"unknown action", "action", 2},
 		{"missing action", "action", nil}, {"bad exclusion", "exclusive_addr", "10.0.0.1"},
 		{"prefix exclusion unsupported", "exclusive_addr", "10.0.0.1/24"},
 	} {
@@ -111,4 +111,15 @@ func TestAuthorizedCapturedRoutes(t *testing.T) {
 		}
 	}
 	t.Fatal("capture routes do not cover supplied target")
+}
+
+func TestRouteACLFullIPv4(t *testing.T) {
+	doc := routeFixture()
+	item := doc["acl_list"].([]map[string]any)[0]
+	item["d_ip_v6"], item["d_mask"] = "0.0.0.0", "0.0.0.0"
+	data, _ := json.Marshal(doc)
+	r, err := parseRouteResources(data)
+	if err != nil || len(r.Routes) != 1 || r.Routes[0].String() != "0.0.0.0/0" {
+		t.Fatal(r, err)
+	}
 }

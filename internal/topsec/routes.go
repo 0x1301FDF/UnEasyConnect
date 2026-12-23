@@ -63,9 +63,6 @@ func parseRouteResources(data []byte) (easyconnect.Resources, error) {
 		}
 		// Native ConfigureRouteForACL skips this unspecified /32 sentinel.
 		if !(prefix.Addr().IsUnspecified() && prefix.Bits() == 32) {
-			if prefix.Bits() == 0 {
-				return easyconnect.Resources{}, errors.New("TopSAP automatic default routes are not supported")
-			}
 			if !seen[prefix] {
 				result.Routes = append(result.Routes, prefix)
 				seen[prefix] = true

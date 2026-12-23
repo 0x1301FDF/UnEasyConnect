@@ -9,6 +9,7 @@ import (
 )
 
 type Plan struct {
+	Manual   bool           `json:"-"` // Do not learn extra routes from gateway domains.
 	Mappings []string       `json:"-"`
 	Bypass   []netip.Prefix `json:",omitempty"`
 	Routes   []netip.Prefix
@@ -24,6 +25,24 @@ var reservedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("224.0.0.0/3"),
+}
+
+func IsReserved(ip netip.Addr) bool {
+	for _, prefix := range reservedPrefixes {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Plan) Contains(ip netip.Addr) bool {
+	for _, r := range p.Routes {
+		if r.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func ParsePrefixes(s string) ([]netip.Prefix, error) {
@@ -44,8 +63,8 @@ func ParsePrefixes(s string) ([]netip.Prefix, error) {
 func Normalize(p Plan) (Plan, error) {
 
 	for _, ip := range p.DNS {
-		if !ip.Is4() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
-			return p, errors.New("VPN DNS must be a unicast IPv4 address")
+		if !ip.Is4() || IsReserved(ip) {
+			return p, errors.New("VPN DNS must be a non-reserved IPv4 address")
 		}
 		p.Routes = append(p.Routes, netip.PrefixFrom(ip, 32))
 	}
@@ -79,8 +98,8 @@ func Normalize(p Plan) (Plan, error) {
 	}
 	var routes []netip.Prefix
 	for _, r := range p.Routes {
-		if !r.Addr().Is4() || r.Bits() == 0 {
-			return p, errors.New("TUN supports IPv4 split routes only; default routes are not accepted")
+		if !r.IsValid() || !r.Addr().Is4() {
+			return p, errors.New("TUN supports IPv4 routes only")
 		}
 		r = r.Masked()
 		pieces := []netip.Prefix{r}
@@ -133,7 +152,17 @@ func Normalize(p Plan) (Plan, error) {
 		}
 	}
 	if len(p.Routes) == 0 {
-		return p, errors.New("no VPN routes remain after excluding underlay endpoints")
+		return p, errors.New("no VPN routes remain after exclusions")
+	}
+	var dns []netip.Addr
+	for _, ip := range p.DNS {
+		if p.Contains(ip) {
+			dns = append(dns, ip)
+		}
+	}
+	p.DNS = dns
+	if len(p.Domains) > 0 && len(dns) == 0 {
+		return p, errors.New("no VPN DNS server remains for configured domains")
 	}
 	return p, nil
 }
