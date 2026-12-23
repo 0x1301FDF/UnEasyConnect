@@ -146,6 +146,9 @@ func TestTraySettings(t *testing.T) {
 	window.Find("text:连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。")
 	window.Press("分流规则")
 	window.Find("text:路由模式")
+	window.Press("自定义")
+	window.Find("text:包含网段")
+	window.Press("网关下发")
 	if nsgotest.Target() != "" {
 		window.Screenshot("routing-default")
 	}

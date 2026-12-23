@@ -93,7 +93,7 @@ func (c *controller) selectFile(path string, f client.ProfileFile) {
 	c.dirty = f.Path == ""
 	c.notice.Set("")
 	c.tab.Set("VPN 网关")
-	c.hosts = hostText(f.Network.Hosts)
+	c.resetRules()
 	if !c.dirty {
 		c.app.Storage().SetItem("profilePath", path)
 	}

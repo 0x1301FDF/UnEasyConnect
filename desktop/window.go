@@ -1,10 +1,6 @@
 package main
 
 import (
-	"errors"
-	"sort"
-	"strings"
-
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -270,73 +266,6 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 	return form
 }
 
-func hostText(hosts map[string]string) string {
-	var lines []string
-	for k, v := range hosts {
-		lines = append(lines, k+"="+v)
-	}
-	sort.Strings(lines)
-	return strings.Join(lines, ", ")
-}
-
-func (c *controller) applyHosts() error {
-	hosts := map[string]string{}
-	for _, entry := range strings.FieldsFunc(c.hosts, separator) {
-		k, v, ok := strings.Cut(entry, "=")
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		if !ok || k == "" || v == "" || hosts[k] != "" {
-			return errors.New("域名映射格式应为 域名=IP，多项用逗号分隔，域名不可重复")
-		}
-		hosts[k] = v
-	}
-	c.file.Network.Hosts = hosts
-	return nil
-}
-
-func separator(r rune) bool { return r == ',' || r == '，' || r == '\n' }
-
-func (c *controller) listField(label string, values *[]string, hint string) core.Node {
-	return ui.FormField{Title: label, Input: base.Input{DefaultValue: strings.Join(*values, ", "), Label: label, TestID: label, Placeholder: hint, Disabled: c.locked, OnChange: func(s string) {
-		parts := strings.FieldsFunc(s, separator)
-		*values = nil
-		for _, v := range parts {
-			if v = strings.TrimSpace(v); v != "" {
-				*values = append(*values, v)
-			}
-		}
-		c.changed()
-	}}}
-}
-
-func (c *controller) rules() ui.FormSection {
-	n := &c.file.Network
-	form := section()
-	if n.Mode == "tun" {
-		r := &n.Routes
-		if r.Mode == "" {
-			r.Mode = "auto"
-		}
-		form.Children = append(form.Children, c.choices("路由模式", &r.Mode, "auto", "自动获取", "manual", "手动配置"))
-		if r.Mode == "manual" {
-			form.Children = append(form.Children, c.listField("包含网段", &r.Include, "10.0.0.0/8, 192.168.0.0/16"))
-		}
-		form.Children = append(form.Children, c.listField("排除地址", &r.Exclude, "多个 IPv4 地址用逗号分隔"))
-	}
-	d := &n.DNS
-	if d.Mode == "" {
-		d.Mode = "disabled"
-	}
-	form.Children = append(form.Children, c.choices("DNS 模式", &d.Mode, "auto", "自动", "manual", "手动", "disabled", "禁用"))
-	if d.Mode == "manual" {
-		form.Children = append(form.Children, c.listField("DNS 服务器", &d.Servers, "多个 IPv4 地址用逗号分隔"))
-	}
-	if d.Mode != "disabled" {
-		form.Children = append(form.Children, c.listField("分域后缀", &d.Domains, "example.com, internal.example"))
-	}
-	form.Children = append(form.Children, c.field("域名映射", &c.hosts, "app.internal=10.20.0.8，多个映射用逗号分隔", false))
-	return form
-}
-
 func (c *controller) editor() ui.FormSection {
 	n := &c.file.Network
 	switch c.tab.Get() {
@@ -382,9 +311,11 @@ func (c *controller) flow() core.Node {
 		mode, summary = "网页应用", "浏览器设置"
 	}
 	if n.Mode == "tun" {
-		mode, rules, summary = "系统 TUN", "分流规则", "自动路由"
-		if n.Routes.Mode == "manual" {
-			summary = "手动路由"
+		mode, rules, summary = "系统 TUN", "分流规则", "网关下发"
+		if n.Routes.Mode == "global" {
+			summary = "全局代理"
+		} else if n.Routes.Mode == "manual" {
+			summary = "自定义路由"
 		}
 	}
 	protocol := protocolName(c.file.VPN.Protocol)

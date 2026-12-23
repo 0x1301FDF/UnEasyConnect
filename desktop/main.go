@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,32 +58,33 @@ func main() {
 }
 
 type controller struct {
-	updates                         *core.Signal[updateState]
-	updateContext                   context.Context
-	installDone                     <-chan struct{}
-	openWindows                     int
-	errorWindows                    map[string]*core.Window
-	seconds                         string
-	proxy                           proxyForm
-	app                             *core.Scope
-	file                            client.ProfileFile
-	path, dir, hosts, pendingDelete string
-	paths                           []string
-	dialog                          *core.Signal[string]
-	dirty                           bool
-	advanced                        *core.Signal[bool]
-	suspendedFingerprint            string
-	pinChanged                      *core.Signal[int]
-	refresh                         *core.Signal[int]
-	overview                        *core.Signal[bool]
-	status, notice, logs, tab       *core.Signal[string]
-	manager                         client.Manager
-	sessions                        map[string]*connection
-	history                         map[string]string
-	reports                         map[string][]string
-	reportVersion                   *core.Signal[int]
-	changes                         *core.Signal[int]
-	quitting                        bool
+	updates                   *core.Signal[updateState]
+	updateContext             context.Context
+	installDone               <-chan struct{}
+	openWindows               int
+	errorWindows              map[string]*core.Window
+	seconds                   string
+	proxy                     proxyForm
+	app                       *core.Scope
+	file                      client.ProfileFile
+	path, dir, pendingDelete  string
+	rulesDraft                networkDraft
+	paths                     []string
+	dialog                    *core.Signal[string]
+	dirty                     bool
+	advanced                  *core.Signal[bool]
+	suspendedFingerprint      string
+	pinChanged                *core.Signal[int]
+	refresh                   *core.Signal[int]
+	overview                  *core.Signal[bool]
+	status, notice, logs, tab *core.Signal[string]
+	manager                   client.Manager
+	sessions                  map[string]*connection
+	history                   map[string]string
+	reports                   map[string][]string
+	reportVersion             *core.Signal[int]
+	changes                   *core.Signal[int]
+	quitting                  bool
 }
 
 func App(app *core.Scope) {
@@ -298,6 +300,10 @@ func (c *controller) save() bool {
 			return false
 		}
 		if err := c.file.Save(c.path); err != nil {
+			var ruleErr *client.NetworkRuleError
+			if errors.As(err, &ruleErr) {
+				c.showRules()
+			}
 			c.notice.Set(err.Error())
 			return false
 		}
@@ -314,7 +320,8 @@ func (c *controller) prepareEditor() bool {
 		c.notice.Set("请填写硬件特征码或关闭手动指定")
 		return false
 	}
-	if err := c.applyHosts(); err != nil {
+	if err := c.applyRules(); err != nil {
+		c.showRules()
 		c.notice.Set(err.Error())
 		return false
 	}
@@ -346,14 +353,5 @@ func (c *controller) prepareEditor() bool {
 	}
 	c.file.Connection.ProxyURL = raw
 	c.file.Connection.UseProxy = raw != ""
-	if c.file.Network.Routes.Mode != "manual" {
-		c.file.Network.Routes.Include = nil
-	}
-	if c.file.Network.DNS.Mode != "manual" {
-		c.file.Network.DNS.Servers = nil
-	}
-	if c.file.Network.DNS.Mode == "disabled" {
-		c.file.Network.DNS.Domains = nil
-	}
 	return true
 }
