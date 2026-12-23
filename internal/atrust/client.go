@@ -62,6 +62,7 @@ type Client struct {
 	d              *transport
 	session        *auth.Session
 	core           *ref.Client
+	tunOptions     ref.TUNOptions
 	device         string
 	login          auth.LoginResult
 }

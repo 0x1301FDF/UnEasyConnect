@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"uneasyconnect/internal/atrust"
 	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/systemtun"
@@ -114,6 +115,11 @@ func tunPlan(ctx context.Context, c vpnClient, routes, dns, domains, exclude, un
 		// identifies VPN endpoints that must stay on the underlying network.
 		p.Bypass = append(p.Bypass, prefix)
 	}
+	if ac, ok := c.(*atrust.Client); ok {
+		if err := ac.PlanTUN(&p, dns != ""); err != nil {
+			return p, err
+		}
+	}
 	return systemtun.Normalize(p)
 }
 
@@ -161,6 +167,17 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 	hosts, domains, e := prepareTUNHosts(p, t.IP, routedGatewayHosts(p, t.IP, resources.Hosts), hosts)
 	if e != nil {
 		return &stopReconnectError{e}
+	}
+	if ac, ok := c.(*atrust.Client); ok {
+		if err := ac.EnableTUN(ctx, t, p, hosts); err != nil {
+			return &stopReconnectError{err}
+		}
+		defer t.Close()
+		if mapper, ok := t.PacketConn.(interface{ MappingNames() []string }); ok {
+			domains = append(domains, mapper.MappingNames()...)
+		}
+		slices.Sort(domains)
+		domains = slices.Compact(domains)
 	}
 	p.Mappings = domains
 	if e := owner.reserve(t.IP, p); e != nil {
