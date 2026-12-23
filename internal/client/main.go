@@ -262,6 +262,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
 		if err == nil {
 			ac.SetLoginMethod(cfg.ATrustMethod)
+			ac.SetCaptchaType(cfg.ATrustCaptcha)
 			if cfg.ATrustMethod == "" && !reconnecting && !opts.NonInteractive {
 				ac.PasswordChange = &auth.PasswordChange{Old: cfg.Password, Prompt: func() (string, error) {
 					return cfg.requestPassword(ctx, easyconnect.PasswordPolicy{}, cfg.Password)

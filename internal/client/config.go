@@ -26,6 +26,7 @@ type SSHOptions struct {
 }
 
 type Config struct {
+	ATrustCaptcha  string `json:"-" yaml:"-"`
 	probeSummary   bool
 	passwordUI     PasswordUI
 	profilePath    string
@@ -174,6 +175,12 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	if raw.VPN.ATrust != nil {
 		if c.Protocol != "atrust" {
 			return c, errors.New("vpn.atrust requires protocol atrust")
+		}
+		switch raw.VPN.ATrust.CaptchaType {
+		case "", "auto", "text", "click":
+			c.ATrustCaptcha = raw.VPN.ATrust.CaptchaType
+		default:
+			return c, errors.New("vpn.atrust.captcha_type must be auto, text or click")
 		}
 		switch raw.VPN.ATrust.LoginMethod {
 		case "", "password":
@@ -540,6 +547,7 @@ type TopsecOptions struct {
 }
 
 type ATrustOptions struct {
+	CaptchaType string `yaml:"captcha_type,omitempty"`
 	Certificate struct {
 		Cert string `yaml:"cert"`
 		Key  string `yaml:"key"`

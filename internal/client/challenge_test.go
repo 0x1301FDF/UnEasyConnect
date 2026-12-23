@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 )
 
@@ -91,5 +92,50 @@ func TestTopsecRefreshLogin(t *testing.T) {
 	}
 	if images.Load() != 2 || posts.Load() != 2 || prompts != 2 {
 		t.Fatal("unexpected refresh count")
+	}
+}
+
+func TestATrustCaptchaCommands(t *testing.T) {
+	for _, tc := range []struct{ kind, cmd string }{{"captcha", "/click"}, {"click-captcha", "/text"}} {
+		ch := easyconnect.Challenge{Kind: tc.kind, CanSwitchCaptcha: true}
+		if _, err := challengeAnswer(ch, tc.cmd, nil); err != easyconnect.ErrSwitchCaptcha {
+			t.Fatal(err)
+		}
+		if _, err := challengeAnswer(ch, "/refresh", nil); err != easyconnect.ErrRefreshCaptcha {
+			t.Fatal(err)
+		}
+		ch.CanSwitchCaptcha = false
+		if got, err := challengeAnswer(ch, tc.cmd, nil); err != nil || got != tc.cmd {
+			t.Fatal(got, err)
+		}
+	}
+	for _, mode := range []string{"auto", "text", "click", "invalid"} {
+		path := writeConfig(t, fmt.Sprintf("vpn: {protocol: atrust, server: https://example.org, username: demo, password: example, atrust: {captcha_type: %s}}\nnetwork: {mode: socks, socks_listen: '127.0.0.1:1081'}\n", mode))
+		cfg, err := loadConfig(path)
+		if mode == "invalid" {
+			if err == nil {
+				t.Fatal("invalid mode accepted")
+			}
+			continue
+		}
+		if err != nil || cfg.ATrustCaptcha != mode {
+			t.Fatal(err, cfg.ATrustCaptcha)
+		}
+	}
+}
+
+func TestCaptchaActionDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		action error
+		want   string
+	}{{easyconnect.ErrSwitchCaptcha, "switch"}, {easyconnect.ErrRefreshCaptcha, "refresh"}} {
+		var log strings.Builder
+		ctx := diagnostic.Start(diagnostic.WithSink(t.Context(), func(line string) { log.WriteString(line) }))
+		manager := Manager{ChallengeUI: challengePromptFunc(func(easyconnect.Challenge) (string, error) { return "secret-answer", tc.action })}
+		cfg := Config{session: &session{manager: &manager}}
+		_, err := cfg.challenge(ctx, easyconnect.Challenge{Kind: "captcha", CanSwitchCaptcha: true})
+		if err == nil || !strings.Contains(log.String(), "result="+tc.want) || strings.Contains(log.String(), "secret-answer") {
+			t.Fatal(log.String())
+		}
 	}
 }

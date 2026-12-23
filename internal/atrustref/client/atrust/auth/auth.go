@@ -114,6 +114,7 @@ type Session struct {
 	pubKeyExp      string
 	antiReplayRand string
 
+	captchaType    string
 	nextStep       authStep
 	passwordChange *PasswordChange
 	certificate    *tls.Certificate
@@ -197,6 +198,7 @@ type PasswordChange struct {
 	Saved  func(string)
 }
 type LoginOptions struct {
+	CaptchaType      string
 	PasswordChange   *PasswordChange
 	Certificate      *tls.Certificate
 	DeviceID         string
@@ -239,7 +241,7 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 
 	for attempt := 1; graphCheckCodeEnable == 1 && attempt <= maxAttempts; {
 		if s.nonInteractive {
-			return fmt.Errorf("aTrust 需要点选验证码，请手动连接")
+			return fmt.Errorf("aTrust 需要图片验证码，请手动连接")
 		}
 		if attempt > 1 {
 			log.Printf("Captcha attempt %d/%d", attempt, maxAttempts)
@@ -255,24 +257,16 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 			return err
 		}
 
-		captchaResponse, err := s.challengeHandler.HandleClickCaptcha(authchallenge.ClickCaptchaChallenge{
-			Image:      imgData,
-			OutputPath: graphCodeFile,
-			Message:    "Please enter the graph check code JSON:",
-		})
+		graphCheckCode, err := s.promptGraphCode(imgData, graphCodeFile)
 		if errors.Is(err, easyconnect.ErrRefreshCaptcha) {
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("complete aTrust captcha challenge: %w", err)
 		}
-		graphCheckCode, err := graphCheckCodeFromResponse(captchaResponse, imgData)
-		if err != nil {
-			return fmt.Errorf("encode aTrust captcha response: %w", err)
+		if err := s.ctx.Err(); err != nil {
+			return err
 		}
-
-		log.DebugPrintf("graphCheckCode submitted: %s", graphCheckCode)
-
 		graphCheckCodeEnable, err = process(graphCheckCode)
 		if err != nil {
 			return err
@@ -435,6 +429,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	s.deviceID = opts.DeviceID
 	s.macAddresses = opts.MACAddresses
 	s.totpSecret = opts.TOTPSecret
+	s.captchaType = opts.CaptchaType
 	s.nonInteractive = opts.NonInteractive
 	s.passwordChange = opts.PasswordChange
 	defer func() { s.passwordChange = nil }()

@@ -723,20 +723,28 @@ func (s *Session) checkCode() ([]byte, error) {
 	params := WithSharedParams(url.Values{
 		"rnd": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
 	})
-	req, _ := http.NewRequest("GET", u+"?"+params.Encode(), nil)
+	req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, u+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
-
+	req.Header.Set("Accept", "image/png,image/jpeg,image/gif")
 	resp, err := s.request(req)
 	if err != nil {
 		return nil, err
 	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
-	log.DebugPrintf("Received check code image: %d bytes", len(body))
-
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("aTrust 验证码下载失败: %w", &easyconnect.HTTPStatusError{Status: resp.StatusCode})
+	}
+	const maxSize = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("aTrust 验证码读取失败: %w", err)
+	}
+	if len(body) == 0 || len(body) > maxSize {
+		return nil, fmt.Errorf("aTrust 验证码图片为空或超过 4 MiB")
+	}
 	return body, nil
 }
 

@@ -155,6 +155,13 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 			},
 		}})
 	if v.ATrust != nil {
+		captcha := &v.ATrust.CaptchaType
+		form.Children = append(form.Children, choiceRow("图片验证码", func() string {
+			if *captcha == "" {
+				return "auto"
+			}
+			return *captcha
+		}, func(mode string) { *captcha = mode; c.changed(); c.redraw() }, c.locked, "auto", "自动", "text", "字符", "click", "点选"))
 		cert := &v.ATrust.Certificate
 		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))
 	}

@@ -25,6 +25,9 @@ import (
 
 func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyconnect.Challenge) (string, error) {
 	label := map[string]string{"one_key": "一键登录", "portal": "浏览器会话交接", "alert": "网关策略告警", "qrcode": "扫码登录", "test-device": "设备验证", "cas": "CAS 登录", "oauth2": "HTTPS OAuth2 登录", "captcha": "图形验证码", "click-captcha": "点选验证码", "sms": "短信验证码", "totp": "动态口令", "custom-token": "自定义令牌码", "bind-totp": "绑定动态口令", "radius": "RADIUS 口令", "secondary": "选择二次认证方式", "domain": "选择认证域", "device": "解绑可信设备"}[ch.Kind]
+	if ch.CanSwitchCaptcha && ch.Kind == "captcha" {
+		label = "字符验证码"
+	}
 	if ch.LoginURL != "" {
 		if u, err := url.Parse(ch.LoginURL); err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
 			return "", errors.New("无效的登录地址")
@@ -53,7 +56,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 		}
 	}
 	result := make(chan string, 1)
-	var refreshing bool
+	var action error
 	c.app.Post(func() {
 		s := c.sessions[path]
 		if s == nil || ctx.Err() != nil || c.quitting {
@@ -89,7 +92,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 			cx.Cleanup(func() {
 				stop()
 				if c.sessions[path] == s && s.state == "等待验证" {
-					if answer == "" && !refreshing {
+					if answer == "" && action == nil {
 						c.log(path, "已取消"+label)
 						c.stop(path)
 					} else {
@@ -100,7 +103,11 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				result <- answer
 			})
 			cancel := func() { win.Close() }
-			refresh := func() { refreshing = true; win.Close() }
+			refresh := func() { action = easyconnect.ErrRefreshCaptcha; win.Close() }
+			var switchMode func()
+			if ch.CanSwitchCaptcha {
+				switchMode = func() { action = easyconnect.ErrSwitchCaptcha; win.Close() }
+			}
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
 			if selection {
 				return selectionForm(cx, ch, cancel, func(v string) {
@@ -111,7 +118,7 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				})
 			}
 			if ch.Kind == "click-captcha" {
-				return clickCaptcha(cx, ch.Image, cfg, cancel, refresh, func(value string) {
+				return clickCaptcha(cx, ch.Image, cfg, cancel, refresh, switchMode, func(value string) {
 					if ctx.Err() == nil {
 						answer = value
 					}
@@ -175,6 +182,9 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 				}))
 			}
 			if ch.Kind == "captcha" {
+				if switchMode != nil {
+					actions.Children = append(actions.Children, button("改为点选", false, nil, switchMode))
+				}
 				actions.Children = append(actions.Children, button("换一张", false, nil, refresh))
 			}
 			actions.Children = append(actions.Children, button("取消", false, nil, cancel), button("验证", true, func() bool { return strings.TrimSpace(input.Get()) == "" }, submit))
@@ -186,8 +196,8 @@ func (c *controller) PromptChallenge(ctx context.Context, path string, ch easyco
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case answer := <-result:
-		if refreshing {
-			return "", easyconnect.ErrRefreshCaptcha
+		if action != nil {
+			return "", action
 		}
 		if answer == "" {
 			return "", context.Canceled

@@ -21,7 +21,16 @@ type ChallengeUI interface {
 
 func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (answer string, err error) {
 	diag.Printf(ctx, "challenge.begin kind=%s choices=%d", ch.Kind, len(ch.Choices))
-	defer func() { diag.Printf(ctx, "challenge.end kind=%s result=%s", ch.Kind, diag.Result(err)) }()
+	defer func() {
+		result := diag.Result(err)
+		switch {
+		case errors.Is(err, easyconnect.ErrSwitchCaptcha):
+			result = "switch"
+		case errors.Is(err, easyconnect.ErrRefreshCaptcha):
+			result = "refresh"
+		}
+		diag.Printf(ctx, "challenge.end kind=%s result=%s", ch.Kind, result)
+	}()
 	if cfg.session != nil && cfg.session.manager.ChallengeUI != nil {
 		answer, err := cfg.session.manager.ChallengeUI.PromptChallenge(ctx, cfg.profilePath, ch)
 		if err != nil {
@@ -63,7 +72,14 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 			return "", err
 		}
 		f.Close()
-		fmt.Fprintln(os.Stderr, "Open captcha image:", f.Name(), "（输入 /refresh 换一张）")
+		fmt.Fprintln(os.Stderr, "请打开验证码图片", f.Name(), "（输入 /refresh 换一张）")
+		if ch.CanSwitchCaptcha {
+			if ch.Kind == "captcha" {
+				fmt.Fprintln(os.Stderr, "输入 /click 切换为点选验证码。")
+			} else {
+				fmt.Fprintln(os.Stderr, "输入 /text 切换为字符验证码。")
+			}
+		}
 	}
 	fd := int(os.Stdin.Fd())
 	state, err := term.GetState(fd)
@@ -115,11 +131,23 @@ func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (ans
 	} else if ch.Kind == "custom-token" {
 		fmt.Fprint(os.Stderr, "请输入令牌设备上的动态口令：")
 	} else if ch.Kind == "click-captcha" {
-		fmt.Fprint(os.Stderr, "Enter ordered pixel coordinates from the top left, e.g. [[12,34],[56,78]]: ")
+		fmt.Fprint(os.Stderr, "请按顺序输入原图坐标，例如 [[12,34],[56,78]]：")
+	} else if ch.Kind == "captcha" {
+		fmt.Fprint(os.Stderr, "请输入图中字符：")
 	} else {
 		fmt.Fprintf(os.Stderr, "%s code: ", ch.Kind)
 	}
 	answer, err = prompt.read(ctx, fd)
+	return challengeAnswer(ch, answer, err)
+}
+
+func challengeAnswer(ch easyconnect.Challenge, answer string, err error) (string, error) {
+	if ch.CanSwitchCaptcha && err == nil {
+		cmd := strings.TrimSpace(answer)
+		if ch.Kind == "captcha" && cmd == "/click" || ch.Kind == "click-captcha" && cmd == "/text" {
+			return "", easyconnect.ErrSwitchCaptcha
+		}
+	}
 	return terminalAnswer(ch.Kind, answer, err)
 }
 

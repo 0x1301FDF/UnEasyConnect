@@ -56,6 +56,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 |---|---|---|
 | 账号密码登录 | ✅ 支持 | 自动获取[认证域](CONFIGURATION.md#atrust)，有多个时可选择。网关要求改密时可按提示修改 |
 | 手机号短信登录 | ✅ 支持 | 需网关提供短信登录入口。用户名填手机号，密码留空，每次连接手动输入验证码 |
+| 字符图片验证码 | 🧪 实验性 | 默认按图片比例预选验证方式，可在弹窗或[命令行](CONFIGURATION.md#atrust)切换 |
 | 图片点选验证码 | ✅ 支持 | 桌面版按顺序点选，命令行版输入坐标。点击「换一张」或输入 `/refresh` 可刷新 |
 | 短信二次验证 | ✅ 支持 | 支持普通短信和自定义短信 |
 | TOTP 动态口令 | ✅ 支持 | 手动输入或自动生成，可[扫码绑定](CONFIGURATION.md#atrust)。网关允许时，可在手动输入口令时重新绑定 |
@@ -70,7 +71,6 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | CAS、OAuth2、自定义 HTTPS OAuth2 登录 | 🧪 实验性 | 需按提示[粘贴完整回调地址](CONFIGURATION.md#atrust)，地址须匹配当前网关和登录方式 |
 | 钉钉、浙政钉、企业微信、飞书登录 | 🧪 实验性 | 需网关提供对应入口，并手动粘贴浏览器返回的完整、未使用的回调地址 |
 | 一键登录与浏览器交接 | 🧪 实验性 | 本机官方客户端须已登录同一网关。需验证网关证书、留空认证域并[手动确认交接](CONFIGURATION.md#atrust) |
-| 字符图片验证码 | ❌ 未接入 | 暂不支持[输入图片中的字符](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_username_password_randcode_auth.html) |
 | U-Key 登录 | ❌ 不支持 | 目前仅支持文件证书 |
 
 ### 天融信 TopSAP（实验性）

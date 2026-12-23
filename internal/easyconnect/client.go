@@ -38,6 +38,7 @@ type Dialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
 
+var ErrSwitchCaptcha = errors.New("switch captcha mode")
 var ErrRefreshCaptcha = errors.New("refresh captcha")
 
 // MaskPhone returns only a validated suffix, never raw gateway text.
@@ -54,14 +55,15 @@ func MaskPhone(phone string) string {
 }
 
 type Challenge struct {
-	Message       string
-	CanRebindTOTP bool
-	LoginURL      string
-	Recipient     string
-	Kind          string
-	Image         []byte
-	Choices       []string // Ordered labels. Return one-based indices separated by commas.
-	Required      int
+	CanSwitchCaptcha bool
+	Message          string
+	CanRebindTOTP    bool
+	LoginURL         string
+	Recipient        string
+	Kind             string
+	Image            []byte
+	Choices          []string // Ordered labels. Return one-based indices separated by commas.
+	Required         int
 }
 type ChallengeHandler func(context.Context, Challenge) (string, error)
 type Options struct {

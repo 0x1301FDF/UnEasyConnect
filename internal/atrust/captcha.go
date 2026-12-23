@@ -23,7 +23,7 @@ func (c *Client) clickCaptcha(ctx context.Context, data []byte) (authchallenge.C
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 2048 || cfg.Height > 2048 {
 		return empty, errors.New("invalid aTrust captcha image or dimensions")
 	}
-	raw, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "click-captcha", Image: data})
+	raw, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "click-captcha", Image: data, CanSwitchCaptcha: true})
 	if err != nil {
 		return empty, err
 	}

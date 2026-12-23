@@ -3,13 +3,17 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"strings"
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
+	"uneasyconnect/internal/diagnostic"
+	"uneasyconnect/internal/easyconnect"
 )
 
 type graphCheckCodePayload struct {
@@ -76,4 +80,55 @@ func marshalGraphCheckCode(payload graphCheckCodePayload) (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+// The desktop protocol's enable flag doesn't distinguish the two formats.
+// A narrow banner is a hint only. Never probe the gateway with trial answers.
+func captchaMode(preference string, width, height int) string {
+	if preference == "click" || preference == "text" {
+		return preference
+	}
+	if width*2 >= height*5 {
+		return "text"
+	}
+	return "click"
+}
+
+func (s *Session) promptGraphCode(data []byte, path string) (string, error) {
+	w, h, err := decodeImageSize(data)
+	if err != nil || w > 2048 || h > 2048 {
+		return "", errors.New("aTrust 验证码图片无效或尺寸过大")
+	}
+	mode := captchaMode(s.captchaType, w, h)
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return "", err
+		}
+		diagnostic.Printf(s.ctx, "atrust.captcha mode=%s width=%d height=%d", mode, w, h)
+		if mode == "text" {
+			ch := authchallenge.TextCaptchaChallenge{Image: data, OutputPath: path, Message: "请输入图中字符"}
+			response, err := s.challengeHandler.HandleTextCaptcha(ch)
+			if !errors.Is(err, easyconnect.ErrSwitchCaptcha) {
+				if err != nil {
+					return "", err
+				}
+				if err := ch.Validate(response); err != nil {
+					return "", err
+				}
+				return strings.TrimSpace(response.Code), nil
+			}
+			mode = "click"
+		} else {
+			response, err := s.challengeHandler.HandleClickCaptcha(authchallenge.ClickCaptchaChallenge{Image: data, OutputPath: path, Message: "请按图片提示依次点选"})
+			if !errors.Is(err, easyconnect.ErrSwitchCaptcha) {
+				if err != nil {
+					return "", err
+				}
+				return graphCheckCodeFromResponse(response, data)
+			}
+			mode = "text"
+		}
+		// A manual choice also applies to refreshes and retries in this login.
+		s.captchaType = mode
+	}
 }

@@ -34,6 +34,7 @@ func (d *transport) ExcludeIP(net.IP)       {}
 func (d *transport) TLSConfig() *tls.Config { return d.config }
 
 type Client struct {
+	captchaType    string
 	PasswordChange *auth.PasswordChange
 	webApps        []Application
 	sessionMu      sync.Mutex
@@ -81,6 +82,13 @@ func (c *Client) challenges(ctx context.Context) authchallenge.Handler {
 			}
 			value, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: string(ch.Kind), LoginURL: ch.LoginURL})
 			return authchallenge.ExternalLoginResponse{CallbackURL: strings.TrimSpace(value)}, err
+		},
+		TextCaptcha: func(ch authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
+			if c.opts.NonInteractive || c.opts.ChallengeHandler == nil {
+				return authchallenge.TextCaptchaResponse{}, errors.New("aTrust 需要字符验证码，请手动连接")
+			}
+			code, err := c.opts.ChallengeHandler(ctx, easyconnect.Challenge{Kind: "captcha", Image: ch.Image, CanSwitchCaptcha: true})
+			return authchallenge.TextCaptchaResponse{Code: code}, err
 		},
 		ClickCaptcha: func(ch authchallenge.ClickCaptchaChallenge) (authchallenge.ClickCaptchaResponse, error) {
 			return c.clickCaptcha(ctx, ch.Image)
@@ -231,6 +239,7 @@ func AuthType(method string) string {
 	return ""
 }
 
+func (c *Client) SetCaptchaType(mode string)   { c.captchaType = mode }
 func (c *Client) SetLoginMethod(method string) { c.method = method }
 
 func (c *Client) Login(ctx context.Context, user, password string) error {
@@ -264,6 +273,7 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 		return err
 	}
 	result, err := c.session.Login(method, auth.LoginOptions{
+		CaptchaType:    c.captchaType,
 		PasswordChange: c.PasswordChange, Certificate: c.opts.Certificate,
 		DeviceID:         c.device,
 		MACAddresses:     []string{net.HardwareAddr{2, b[0], b[1], b[2], b[3], b[4]}.String()},
