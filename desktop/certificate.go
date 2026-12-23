@@ -37,7 +37,7 @@ func (c *controller) ConfirmCertificate(ctx context.Context, path, message strin
 			cancel := func() { win.Close() }
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
 			return box("flex-1 bg-background p-5 gap-4",
-				text("请核对网关证书指纹", "text-lg font-semibold"),
+				text("请核对证书指纹", "text-lg font-semibold"),
 				core.Scroll{Class: "flex-1", Children: []core.Node{core.Text{Content: message, Class: "text-sm", Selectable: core.SelectableOn}}},
 				box("flex-row justify-end gap-2", button("取消连接", false, nil, cancel), button("加入白名单并重试", true, nil, func() { accepted = ctx.Err() == nil; win.Close() })))
 		})
@@ -52,10 +52,11 @@ func (c *controller) ConfirmCertificate(ctx context.Context, path, message strin
 
 func (c *controller) CertificateSaved(path string, file client.ProfileFile) {
 	c.app.Post(func() {
-		c.log(path, "网关证书指纹已加入白名单，正在重新连接")
+		c.log(path, "证书指纹已加入白名单，正在重新连接")
 		if c.path == path && !c.dirty {
 			c.file = file
-			c.notice.Set("已更新网关证书白名单")
+			c.resetRules()
+			c.notice.Set("已更新证书白名单")
 			c.redraw()
 		}
 	})

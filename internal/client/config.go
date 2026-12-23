@@ -53,6 +53,7 @@ type Config struct {
 	Username       string                      `json:"username" yaml:"username"`
 	Password       string                      `json:"password" yaml:"password"`
 	fingerprints   easyconnect.Fingerprints
+	tunnelPins     map[string]easyconnect.Fingerprints
 	Insecure       bool   `json:"insecure" yaml:"insecure"`
 	CA             string `json:"ca" yaml:"ca"`
 	Listen         string `json:"listen" yaml:"listen"`
@@ -177,6 +178,21 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 	if raw.VPN.ATrust != nil {
 		if c.Protocol != "atrust" {
 			return c, errors.New("vpn.atrust requires protocol atrust")
+		}
+		if entries := raw.VPN.ATrust.TunnelFingerprints; len(entries) > 0 {
+			c.tunnelPins = make(map[string]easyconnect.Fingerprints, len(entries))
+			for addr, value := range entries {
+				host, port, err := net.SplitHostPort(addr)
+				number, e := strconv.ParseUint(port, 10, 16)
+				if err != nil || host == "" || e != nil || number == 0 || strings.ContainsAny(host, " /\\\r\n\t") {
+					return c, fmt.Errorf("无效的 aTrust 隧道地址 %q", addr)
+				}
+				pins, err := easyconnect.ParseFingerprints(value)
+				if err != nil || len(pins) == 0 {
+					return c, fmt.Errorf("请核对 aTrust 隧道 %s 的 SHA-256 指纹", addr)
+				}
+				c.tunnelPins[addr] = pins
+			}
 		}
 		switch raw.VPN.ATrust.CaptchaType {
 		case "", "auto", "text", "click":
@@ -556,8 +572,9 @@ type TopsecOptions struct {
 }
 
 type ATrustOptions struct {
-	CaptchaType string `yaml:"captcha_type,omitempty"`
-	Certificate struct {
+	TunnelFingerprints map[string]string `yaml:"tunnel_fingerprints,omitempty"`
+	CaptchaType        string            `yaml:"captcha_type,omitempty"`
+	Certificate        struct {
 		Cert string `yaml:"cert"`
 		Key  string `yaml:"key"`
 	} `yaml:"client_certificate,omitempty"`

@@ -3,6 +3,7 @@ package ping
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,7 +16,7 @@ import (
 
 // TCPing ...
 type TCPing struct {
-	VerifyConnection func(tls.ConnectionState) error
+	TLSConfig *tls.Config
 	// VerificationError is read only after the probe has finished.
 	VerificationError error
 	target            *Target
@@ -116,6 +117,9 @@ func (tcping *TCPing) run(ctx context.Context) {
 			return
 		}
 		tcping.result.Counter++
+		if tcping.VerificationError != nil {
+			return
+		}
 		if err != nil {
 			log.DebugPrintf("Ping %s - failed: %s\n", tcping.target, err)
 			continue
@@ -166,14 +170,15 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	defer conn.Close()
 	remoteAddr := conn.RemoteAddr()
 
-	cfg := &tls.Config{
-		ServerName:         tcping.target.Host,
-		InsecureSkipVerify: true,
-		KeyLogWriter:       tcping.keyLog,
+	cfg := &tls.Config{}
+	if tcping.TLSConfig != nil {
+		cfg = tcping.TLSConfig.Clone()
 	}
-	if tcping.VerifyConnection != nil {
+	cfg.ServerName = tcping.target.Host
+	cfg.KeyLogWriter = tcping.keyLog
+	if verify := cfg.VerifyConnection; verify != nil {
 		cfg.VerifyConnection = func(state tls.ConnectionState) error {
-			err := tcping.VerifyConnection(state)
+			err := verify(state)
 			if err != nil {
 				tcping.VerificationError = err
 			}
@@ -187,6 +192,10 @@ func (tcping *TCPing) ping(parent context.Context) (time.Duration, net.Addr, err
 	defer stopClose()
 	defer tlsConn.Close()
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		var failure *tls.CertificateVerificationError
+		if errors.As(err, &failure) {
+			tcping.VerificationError = err
+		}
 		return 0, remoteAddr, contextError(ctx, err)
 	}
 	return time.Since(startedAt), remoteAddr, nil

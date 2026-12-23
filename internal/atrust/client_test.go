@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -201,5 +203,27 @@ func TestSessionRotationAndLogout(t *testing.T) {
 	c.Close()
 	if count.Load() != 1 {
 		t.Fatal("expected exactly one logout", count.Load())
+	}
+}
+
+func TestTunnelFingerprintScope(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	leaf := server.Certificate()
+	actual := sha256.Sum256(leaf.Raw)
+	old := sha256.Sum256([]byte("old"))
+	portal := (easyconnect.Options{Fingerprints: easyconnect.Fingerprints{old: {}}}).GatewayTLSConfig()
+	d := &transport{config: portal, tunnelPins: map[string]easyconnect.Fingerprints{addr: {old: {}}}}
+	state := tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
+	if err := d.TunnelTLSConfig(addr).VerifyConnection(state); err == nil {
+		t.Fatal("changed tunnel certificate accepted")
+	}
+	d.tunnelPins[addr][actual] = struct{}{}
+	if err := d.TunnelTLSConfig(addr).VerifyConnection(state); err != nil {
+		t.Fatal(err)
+	}
+	if portal.VerifyConnection(state) == nil || d.TunnelTLSConfig(addr+"0").VerifyConnection(state) == nil {
+		t.Fatal("node trust leaked to portal or different port")
 	}
 }

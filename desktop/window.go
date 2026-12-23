@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -231,6 +233,24 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 		certificateField(ca, ""),
 	)
 	if v.ATrust != nil {
+		for _, address := range slices.Sorted(maps.Keys(v.ATrust.TunnelFingerprints)) {
+			values := splitList(v.ATrust.TunnelFingerprints[address])
+			title := "隧道指纹 · " + address
+			form.Children = append(form.Children, ui.FormRow{Title: title})
+			for i, pin := range values {
+				remove := func() {
+					remain := slices.Delete(values, i, i+1)
+					if len(remain) == 0 {
+						delete(v.ATrust.TunnelFingerprints, address)
+					} else {
+						v.ATrust.TunnelFingerprints[address] = strings.Join(remain, ", ")
+					}
+					c.changed()
+					c.redraw()
+				}
+				form.Children = append(form.Children, box("px-3 py-2 flex-row items-center gap-2", core.Text{Content: pin, Selectable: core.SelectableOn, Class: "flex-1 font-mono text-xs"}, ui.Button{Label: "移除" + title, Icon: lucide.Minus, Variant: ui.ButtonGhost, Disabled: c.locked, OnPress: remove}))
+			}
+		}
 		captcha := &v.ATrust.CaptchaType
 		form.Children = append(form.Children, choiceRow("图片验证码", func() string {
 			if *captcha == "" {

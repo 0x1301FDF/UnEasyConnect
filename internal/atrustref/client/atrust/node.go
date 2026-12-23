@@ -2,7 +2,6 @@ package atrust
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -79,9 +78,7 @@ func (c *Client) getBestReachableNodes(ctx context.Context, nodeGroups map[strin
 				tcping := ping.NewTCPing()
 				tcping.SetDialContext(c.underlayDialer.DialContext)
 				tcping.SetKeyLogWriter(c.tlsKeyLogWriter)
-				if c.TLSConfig != nil {
-					tcping.VerifyConnection = c.TLSConfig.VerifyConnection
-				}
+				tcping.TLSConfig = nodeTLSConfig(c.underlayDialer, node, c.TLSConfig)
 				target := ping.Target{
 					Protocol: ping.TCP,
 					Host:     host,
@@ -106,7 +103,7 @@ func (c *Client) getBestReachableNodes(ctx context.Context, nodeGroups map[strin
 			bestNode := ""
 			for i, tcping := range pingList {
 				if tcping.VerificationError != nil {
-					failures[group] = fmt.Errorf("aTrust node %s: %w", addresses[i], tcping.VerificationError)
+					failures[group] = &NodeTLSError{Address: addresses[i], Err: tcping.VerificationError}
 					continue
 				}
 				result := tcping.Result()

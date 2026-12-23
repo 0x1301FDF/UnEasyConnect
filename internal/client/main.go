@@ -261,6 +261,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		var ac *atrust.Client
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
 		if err == nil {
+			ac.SetTunnelFingerprints(cfg.tunnelPins)
 			ac.SetLoginMethod(cfg.ATrustMethod)
 			ac.SetCaptchaType(cfg.ATrustCaptcha)
 			if cfg.ATrustMethod == "" && !reconnecting && !opts.NonInteractive {

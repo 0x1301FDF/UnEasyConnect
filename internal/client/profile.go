@@ -135,7 +135,7 @@ func (cfg *Config) updateProfileField(keys []string, edit func(string) string, v
 	if err = file.writeProfile(file.Path, data); err != nil {
 		return file, err
 	}
-	cfg.fingerprints, cfg.revision = next.fingerprints, file.revision
+	cfg.fingerprints, cfg.tunnelPins, cfg.revision = next.fingerprints, next.tunnelPins, file.revision
 	return file, nil
 }
 

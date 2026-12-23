@@ -27,11 +27,26 @@ import (
 
 type transport struct {
 	easyconnect.Dialer
-	config *tls.Config
+	config     *tls.Config
+	tunnelPins map[string]easyconnect.Fingerprints
 }
 
-func (d *transport) ExcludeIP(net.IP)       {}
-func (d *transport) TLSConfig() *tls.Config { return d.config }
+func (d *transport) ExcludeIP(net.IP) {}
+
+// A node exception never changes the portal's trust policy.
+func (d *transport) TunnelTLSConfig(address string) *tls.Config {
+	if d.config.InsecureSkipVerify && d.config.VerifyConnection == nil {
+		return d.config
+	}
+	if pins := d.tunnelPins[address]; len(pins) > 0 {
+		return (easyconnect.Options{Fingerprints: pins}).GatewayTLSConfig()
+	}
+	return d.config
+}
+
+func (c *Client) SetTunnelFingerprints(pins map[string]easyconnect.Fingerprints) {
+	c.d.tunnelPins = pins
+}
 
 type Client struct {
 	captchaType    string
