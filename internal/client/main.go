@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -118,6 +119,10 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 					return err
 				}
 				if err = cfg.confirmGateway(ctx, err); err != nil {
+					// Do not replay the initial interactive login if its outcome is unknown.
+					if cfg.Protocol != "easyconnect" {
+						return &stopReconnectError{err}
+					}
 					return err
 				}
 			}
@@ -203,9 +208,9 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	var c vpnClient
 	if cfg.Protocol == "topsec" {
 		var tc *topsec.Client
+		var id string
 		tc, err = topsec.New(opts)
 		if err == nil {
-			var id string
 			id, err = persistentDeviceID(cfg.TopsecDeviceID, configPath, ".topsec-device-id")
 			if err == nil {
 				err = tc.SetDeviceID(id)
@@ -217,7 +222,8 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 			}
 			return err
 		}
-		c = &topsecCLI{Client: tc, caPEM: caPEM, cfg: cfg}
+		cfg.TopsecDeviceID = id
+		c = &topsecCLI{Client: tc, caPEM: caPEM, cfg: cfg, reconnecting: reconnecting}
 	} else if cfg.Protocol == "atrust" {
 		if (cfg.session == nil || cfg.session.manager.ChallengeUI == nil) && !term.IsTerminal(int(os.Stdin.Fd())) {
 			opts.NonInteractive = true
@@ -229,6 +235,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 				return fmt.Errorf("读取或保存 aTrust 设备 ID 失败: %w", err)
 			}
 		}
+		cfg.ATrustDeviceID = id
 		c, err = atrust.New(opts, cfg.ATrustDomain, id)
 	} else {
 		c, err = easyconnect.New(opts)
@@ -276,7 +283,16 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		loginErr = c.Login(ctx, *user, password)
 	}
 	if err := loginErr; err != nil {
+		// A lost response to an authentication POST may hide a successful submission.
+		var requestErr *url.Error
+		if reconnecting && cfg.Protocol == "atrust" && errors.As(err, &requestErr) && strings.EqualFold(requestErr.Op, http.MethodPost) {
+			return &stopReconnectError{fmt.Errorf("aTrust 登录结果未确认，请手动连接: %w", err)}
+		}
 		return err
+	}
+	if ac, ok := c.(*atrust.Client); ok {
+		// Reuse the selected domain only for the lifetime of this connection.
+		cfg.ATrustDomain = ac.LoginDomain()
 	}
 	if *mode == "login" {
 		fmt.Fprintln(out, "Password authentication succeeded. No data tunnel has been established.")

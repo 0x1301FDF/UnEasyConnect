@@ -15,6 +15,7 @@ import (
 
 	"uneasyconnect/internal/atrustref/client/authchallenge"
 	"uneasyconnect/internal/atrustref/log"
+	"uneasyconnect/internal/easyconnect"
 )
 
 func (s *Session) ServerVersionInfo() ([]byte, error) {
@@ -84,7 +85,7 @@ func (s *Session) authConfigContext(ctx context.Context, mod, needTicket, refres
 		return 0, nil, fmt.Errorf("%w: authConfig HTTP %d", ErrSessionInvalid, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return 0, nil, fmt.Errorf("authConfig HTTP %d", resp.StatusCode)
+		return 0, nil, fmt.Errorf("aTrust authConfig: %w", &easyconnect.HTTPStatusError{Status: resp.StatusCode})
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

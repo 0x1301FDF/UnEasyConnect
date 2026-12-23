@@ -54,7 +54,6 @@ func (c *controller) choices(title string, current *string, options ...string) c
 			c.file.VPN.ATrust = nil
 			c.file.VPN.EasyConnect = nil
 			c.file.VPN.Topsec = nil
-			c.file.Connection.Reconnect = nil
 		}
 		c.changed()
 		c.redraw()
@@ -235,10 +234,8 @@ func (c *controller) editor() ui.FormSection {
 		return c.outbound()
 	}
 	form := c.gateway()
-	if c.file.VPN.Protocol == "easyconnect" {
-		form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{Label: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
-			OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }}})
-	}
+	form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{Label: "自动重连", TestID: "自动重连", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
+		OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() }}})
 	return form
 }
 

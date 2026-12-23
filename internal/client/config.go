@@ -197,11 +197,8 @@ func parseCommandConfig(b []byte, path, diagnostic, target string, targetInsecur
 			return c, errors.New("invalid gateway port")
 		}
 	}
-	c.Reconnect = c.Protocol == "easyconnect"
+	c.Reconnect = true
 	if raw.Connection.Reconnect != nil {
-		if *raw.Connection.Reconnect && c.Protocol != "easyconnect" {
-			return c, errors.New("connection.reconnect currently requires easyconnect")
-		}
 		c.Reconnect = *raw.Connection.Reconnect
 	}
 	c.Timeout = raw.Connection.Timeout

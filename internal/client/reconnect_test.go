@@ -189,7 +189,8 @@ func TestReconnectConfiguration(t *testing.T) {
 		want, fail      bool
 	}{
 		{"easyconnect", "", true, false}, {"easyconnect", "false", false, false}, {"easyconnect", "true", true, false},
-		{"atrust", "", false, false}, {"atrust", "true", false, true}, {"easyconnect", "\"true\"", false, true},
+		{"atrust", "", true, false}, {"atrust", "true", true, false}, {"atrust", "false", false, false},
+		{"topsec", "", true, false}, {"topsec", "true", true, false}, {"topsec", "false", false, false}, {"easyconnect", "\"true\"", false, true},
 	} {
 		input := strings.Replace(minimalConfig, "protocol: easyconnect", "protocol: "+tc.protocol, 1)
 		if tc.value != "" {

@@ -100,7 +100,7 @@ func (c *Client) Probe(ctx context.Context) (ProbeResult, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("TopSAP auth configuration: HTTP %d", res.StatusCode)
+		return result, fmt.Errorf("TopSAP auth configuration: %w", &easyconnect.HTTPStatusError{Status: res.StatusCode})
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	if err != nil {

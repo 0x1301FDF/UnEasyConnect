@@ -16,6 +16,9 @@ import (
 	"strings"
 )
 
+// ErrLoginUnconfirmed prevents automatic replay of a possibly submitted password.
+var ErrLoginUnconfirmed = errors.New("TopSAP 登录结果未确认，请手动连接")
+
 // AuthError exposes a numeric status and fixed local guidance, never response text/cookies.
 type AuthError struct{ Code int }
 
@@ -151,7 +154,7 @@ func (c *Client) login(ctx context.Context, user, password, answer string, caPEM
 	c.captchaFetched = false
 	b, cookies, err := c.authRequest(ctx, c.authEndpoint, "/vone/login/user_pswd", form)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrLoginUnconfirmed, err)
 	}
 	session, err := parseLoginResponse(b, cookies)
 	if err != nil {

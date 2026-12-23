@@ -12,11 +12,24 @@ import (
 
 type topsecCLI struct {
 	*topsec.Client
-	caPEM []byte
-	cfg   *Config
+	caPEM        []byte
+	cfg          *Config
+	reconnecting bool
 }
 
 func (c *topsecCLI) Login(ctx context.Context, user, password string) error {
+	if c.reconnecting {
+		// A background login must never enter the captcha or password-change UI.
+		err := c.Client.Login(ctx, user, password, c.caPEM)
+		var ae *topsec.AuthError
+		if errors.As(err, &ae) && (ae.Code == -40026 || ae.RequiresPasswordChange()) {
+			return &stopReconnectError{errors.New("TopSAP 需要验证密码、输入验证码或修改密码，请手动连接")}
+		}
+		if errors.Is(err, topsec.ErrLoginUnconfirmed) {
+			return &stopReconnectError{err}
+		}
+		return err
+	}
 	return c.loginWithPasswordChange(ctx, user, password, func() (string, error) {
 		return c.cfg.requestPassword(ctx, easyconnect.PasswordPolicy{Message: "天融信要求修改密码。"}, password)
 	})

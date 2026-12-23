@@ -179,6 +179,9 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 
 	defer func() {
 		base.Password = cfg.Password
+		base.ATrustDomain = cfg.ATrustDomain
+		base.ATrustDeviceID = cfg.ATrustDeviceID
+		base.TopsecDeviceID = cfg.TopsecDeviceID
 		base.revision = cfg.revision
 		base.Listen = cfg.Listen
 	}()

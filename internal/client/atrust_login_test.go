@@ -68,7 +68,9 @@ func TestATrustInteractiveLogin(t *testing.T) {
 					return
 				case "/passport/v1/auth/sms":
 					if r.Method == "GET" {
-						sent.Store(true)
+						if sent.Swap(true) {
+							t.Error("SMS resent during reconnect")
+						}
 						if (r.URL.Query().Get("authId") == "phone") != (tc.name == "smsID") {
 							t.Error("wrong SMS mode")
 						}
@@ -81,7 +83,9 @@ func TestATrustInteractiveLogin(t *testing.T) {
 					if r.URL.Query().Get("action") == "checkcustomcode" {
 						verified.Store(sent.Load() && body["customCode"] == "012345")
 					} else {
-						sent.Store(true)
+						if sent.Swap(true) {
+							t.Error("SMS resent during reconnect")
+						}
 					}
 				case "/passport/v1/auth/token":
 					verified.Store(body["radiusToken"] == "012345")
@@ -93,8 +97,8 @@ func TestATrustInteractiveLogin(t *testing.T) {
 						fmt.Fprint(w, `{"code":0,"data":{"bindStatus":1,"curBindNum":3,"bindNumLimit":2,"trustedDeviceList":[{"id":"first"},{"id":"second"},{"id":"third"}]}}`)
 						return
 					}
-					if tc.name == "cancel" {
-						t.Error("unbound after cancellation")
+					if tc.name == "cancel" || verified.Load() {
+						t.Error("unexpected device removal")
 					}
 					verified.Store(body["unbindList"] == `["first","third"]`)
 				case "/passport/v1/user/onlineInfo":
@@ -149,6 +153,15 @@ func TestATrustInteractiveLogin(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			if tc.name != "cancel" {
+				if cfg.ATrustDomain != "b" {
+					t.Fatal("selected domain lost")
+				}
+				err = runConfigured(t.Context(), &cfg, path, io.Discard, true, func() {})
+				if err == nil || retrySession(err) {
+					t.Fatal("interactive challenge should stop reconnect", err)
+				}
+			}
 			if prompts != 2 {
 				t.Fatal("unexpected prompt count", prompts)
 			}
@@ -189,5 +202,57 @@ func TestTerminalSelection(t *testing.T) {
 		if tc.want == "2,1" && !strings.Contains(out.String(), "B\nA\n确认解绑") {
 			t.Error("missing confirmation")
 		}
+	}
+}
+
+func TestReconnectAuthFailures(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []string{"atrust", "topsec"} {
+		t.Run(protocol, func(t *testing.T) {
+			var unavailable atomic.Bool
+			unavailable.Store(true)
+			var submitted atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/passport/v1/public/authConfig", "/vone/login/auth_param":
+					if unavailable.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"pubKey":"%x","pubKeyExp":"65537","authServerInfoList":[{"authType":"auth/psw","loginDomain":"a"}]}}`, key.N)
+				case "/controller/v1/public/reportEnv":
+					fmt.Fprint(w, `{"code":0}`)
+				case "/passport/v1/auth/psw":
+					submitted.Store(true)
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					conn.Close()
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			path := writeConfig(t, fmt.Sprintf("vpn: {protocol: %s, server: '%s', username: demo, password: secret}\nconnection: {tls: {verify: false}}\nnetwork: {mode: tun}\n", protocol, srv.URL))
+			cfg, err := loadCommandConfig(path, "login", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			login := func() error { return runConfigured(t.Context(), &cfg, path, io.Discard, true, func() {}) }
+			if err := login(); !retrySession(err) {
+				t.Fatal("temporary failure should retry", err)
+			}
+			if protocol == "atrust" {
+				unavailable.Store(false)
+				if err := login(); !submitted.Load() || err == nil || retrySession(err) {
+					t.Fatal("uncertain login should stop", err)
+				}
+			}
+		})
 	}
 }

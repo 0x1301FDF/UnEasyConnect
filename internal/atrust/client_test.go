@@ -86,7 +86,7 @@ func TestLoginTOTP(t *testing.T) {
 			defer server.Close()
 			pool := x509.NewCertPool()
 			pool.AddCert(server.Certificate())
-			c, err := New(easyconnect.Options{Server: server.URL, Dialer: &net.Dialer{}, RootCAs: pool, Timeout: time.Second, TOTPSecret: tc.secret, ChallengeHandler: func(ctx context.Context, ch easyconnect.Challenge) (string, error) {
+			c, err := New(easyconnect.Options{Server: server.URL, Dialer: &net.Dialer{}, RootCAs: pool, Timeout: time.Second, TOTPSecret: tc.secret, NonInteractive: tc.secret != "", ChallengeHandler: func(ctx context.Context, ch easyconnect.Challenge) (string, error) {
 				if tc.secret != "" || ch.Kind != "totp" {
 					t.Error("unexpected prompt")
 				}
@@ -122,5 +122,21 @@ func TestPasswordDomains(t *testing.T) {
 	c.opts.ChallengeHandler = func(context.Context, easyconnect.Challenge) (string, error) { return "0", nil }
 	if _, err := c.chooseDomain(t.Context(), infos); err == nil {
 		t.Fatal("accepted invalid index")
+	}
+}
+
+func TestKeepAliveSessionExpired(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":0,"data":{"isLogin":0}}`)
+	}))
+	defer srv.Close()
+	c, err := New(easyconnect.Options{Server: srv.URL, Dialer: &net.Dialer{}, Timeout: time.Second, Insecure: true}, "test", "00112233445566778899aabbccddeeff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.session = c.newSession(t.Context())
+	if err := c.KeepAlive(t.Context()); err != easyconnect.ErrSessionExpired {
+		t.Fatal(err)
 	}
 }

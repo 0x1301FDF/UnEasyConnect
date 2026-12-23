@@ -219,6 +219,9 @@ func (s *Session) withGraphCheckCode(process func(string) (int, error), graphCod
 	}
 
 	for attempt := 1; graphCheckCodeEnable == 1 && attempt <= maxAttempts; attempt++ {
+		if s.nonInteractive {
+			return fmt.Errorf("aTrust 需要点选验证码，请手动连接")
+		}
 		if attempt > 1 {
 			log.Printf("Captcha attempt %d/%d", attempt, maxAttempts)
 		}
@@ -276,8 +279,17 @@ func (s *Session) continueAuth(step authStep) error {
 		log.DebugPrintf("Continue authentication: service=%s smsMode=%d", step.Service, step.SMSMode)
 
 		var err error
-		if s.nonInteractive && (step.Service == "auth/sms" || step.Service == "auth/customSms") {
-			return fmt.Errorf("aTrust 短信验证需要交互式终端或桌面版")
+		if s.nonInteractive {
+			switch step.Service {
+			case "auth/sms", "auth/customSms":
+				return fmt.Errorf("aTrust 短信验证需要交互式终端或桌面版")
+			case "auth/radius", "auth/challenge":
+				return fmt.Errorf("aTrust 需要 RADIUS 口令，请手动连接")
+			case "auth/totp":
+				if s.totpSecret == "" {
+					return fmt.Errorf("aTrust 需要动态口令，请手动连接或配置 vpn.totp_secret")
+				}
+			}
 		}
 		switch step.Service {
 		case "":

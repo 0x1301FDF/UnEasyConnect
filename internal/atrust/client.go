@@ -172,9 +172,13 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 	if err != nil {
 		return err
 	}
+	c.domain = domain
 	c.login = result
 	return nil
 }
+
+func (c *Client) LoginDomain() string { return c.domain }
+
 func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	if c.session == nil || c.login.SID == "" {
 		return nil, errors.New("not authenticated")
@@ -240,6 +244,10 @@ func (c *Client) KeepAlive(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 	defer cancel()
 	r, err := c.session.Refresh(ctx)
+	// An invalid SID during keepalive is recoverable. A denied login is not.
+	if errors.Is(err, auth.ErrSessionInvalid) {
+		return easyconnect.ErrSessionExpired
+	}
 	if err != nil {
 		return err
 	}

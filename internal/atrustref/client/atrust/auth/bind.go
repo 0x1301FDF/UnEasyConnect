@@ -43,6 +43,9 @@ func (s *Session) bindAuthDevice() (authStep, error) {
 	if result.Data.BindStatus != 1 {
 		return authStepFromData(result.Data.authStepData), nil
 	}
+	if s.nonInteractive {
+		return authStep{}, fmt.Errorf("aTrust 可信设备超限，请手动连接并选择要解绑的设备")
+	}
 	if len(result.Data.TrustedDeviceList) == 0 {
 		return authStep{}, fmt.Errorf("bindAuthDevice needs a trusted device unbound, but the server sent no trustedDeviceList")
 	}

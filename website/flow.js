@@ -77,7 +77,7 @@ function gatewaySettings() {
   if (state.verify === "开启") fields.push(["CA 证书路径", "ca.pem"]);
   return (
     choices("VPN 协议", "protocol", ["EasyConnect", "aTrust", "天融信 TopSAP"]) +
-    (easy ? choices("断线自动重连", "reconnect", ["开启", "关闭"]) : "") +
+    choices("断线自动重连", "reconnect", ["开启", "关闭"]) +
     choices("TLS 证书验证（YAML）", "verify", ["开启", "关闭"]) +
     examples(fields)
   );
