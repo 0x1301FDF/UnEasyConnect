@@ -69,6 +69,7 @@ type controller struct {
 	app                       *core.Scope
 	file                      client.ProfileFile
 	path, dir, pendingDelete  string
+	dialogPath                string
 	rulesDraft                networkDraft
 	paths                     []string
 	dialog                    *core.Signal[string]

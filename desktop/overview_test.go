@@ -73,6 +73,15 @@ func TestOverviewProfileStates(t *testing.T) {
 	}
 	if nsgotest.Target() != "" {
 		w.Screenshot("overview-mixed")
+	} else {
+		w.Press("id:总部办公的更多操作")
+		if items := app.PopupMenu; len(items) != 4 || !items[0].Disabled || items[1].Disabled {
+			t.Fatalf("unexpected actions for active profile: %+v", items)
+		}
+		app.ChoosePopup("删除…")
+		w.Find("text:断开并删除")
+		w.Press("取消")
+		w.Find("text:已连接 1 个 VPN")
 	}
 	w.Press("全部断开")
 	w.Find("text:1 个会话处理中")
@@ -135,4 +144,57 @@ func TestOverviewRouteLayout(t *testing.T) {
 	checkColumn(0, 3, 5)
 	checkColumn(1, 4, 6)
 	checkColumn(2)
+}
+
+func TestOverviewProfileActions(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated desktop")
+	}
+	app, c := startOverview(t)
+	w := app.Surface("title:UnEasyConnect")
+	original := c.path
+	target := filepath.Join(c.dir, "远程接入.yaml")
+	w.Press("id:远程接入的更多操作")
+	app.ChoosePopup("重命名…")
+	w.Clear("id:配置名称")
+	w.Type("id:配置名称", "外出办公")
+	w.Press("确定")
+	if c.path != original || c.name(target) != "外出办公" {
+		t.Fatal("rename changed the wrong profile")
+	}
+	w.Press("id:外出办公的更多操作")
+	app.ChoosePopup("创建副本…")
+	w.Press("确定")
+	copyPath := filepath.Join(c.dir, "外出办公 副本.yaml")
+	f, err := client.OpenProfile(copyPath)
+	if err != nil || f.VPN.Protocol != "atrust" {
+		t.Fatalf("unexpected duplicate: %v, %v", f.VPN.Protocol, err)
+	}
+	w.Press("id:更多操作")
+	want := []string{"重命名…", "创建副本…", "", "导入 YAML…", "在文件管理器中显示", "", "检查更新", aboutTitle}
+	if len(app.PopupMenu) != len(want) {
+		t.Fatalf("unexpected sidebar menu: %+v", app.PopupMenu)
+	}
+	for i, label := range want {
+		if item := app.PopupMenu[i]; item.Label != label || item.Separator != (label == "") {
+			t.Fatalf("sidebar menu item %d = %+v, want %q", i, item, label)
+		}
+	}
+	app.ChoosePopup("创建副本…")
+	w.Press("取消")
+	w.Press("连接概览")
+	w.Press("id:外出办公的更多操作")
+	app.ChoosePopup("删除…")
+	w.Press("取消")
+	w.Press("id:外出办公的更多操作")
+	app.ChoosePopup("删除…")
+	w.Press("删除")
+	if _, err := os.Stat(target); !os.IsNotExist(err) || c.path != copyPath || len(c.paths) != 3 {
+		t.Fatal("delete did not remove only the requested profile")
+	}
+	for _, path := range []string{original, copyPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

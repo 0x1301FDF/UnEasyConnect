@@ -80,7 +80,7 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 				c.refresh.Get()
 				c.changes.Get()
 				return c.overview.Get() || c.path == "" || c.pendingDelete != ""
-			}, OnPress: func() { c.dialog.Set("删除配置") }},
+			}, OnPress: func() { c.profileDialog(c.path, "删除配置") }},
 			ui.Button{Label: "更多操作", TestID: "更多操作", Icon: lucide.Ellipsis, IconSize: 17, Variant: ui.ButtonGhost, Ref: more, OnPress: func() {
 				more.Measure(func(_, page core.Bounds, ok bool) {
 					if ok {
@@ -105,11 +105,11 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 	if strings.HasPrefix(kind, "字段来源 · ") {
 		return c.sourceDialog(cx, panel, cancel)
 	}
+	path := c.dialogPath
 	if kind == "删除配置" {
-		path := c.path
 		label := "删除"
 		message := "确定删除「" + c.name(path) + "」？"
-		if c.locked() {
+		if c.sessions[path] != nil {
 			label = "断开并删除"
 			message = "「" + c.name(path) + "」正在使用。将先断开连接，再删除配置。"
 		}
@@ -129,10 +129,10 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 	} else {
 		name := ""
 		if kind == "重命名" {
-			name = c.name(c.path)
+			name = c.name(path)
 		}
-		if kind == "复制配置" {
-			name = c.name(c.path) + " 副本"
+		if kind == "创建副本" {
+			name = c.name(path) + " 副本"
 		}
 		warning := core.NewSignal(cx, "")
 		panel.Children = append(panel.Children, ui.Input{AutoFocus: true, Label: "配置名称", TestID: "配置名称", Placeholder: "配置名称", DefaultValue: name, OnChange: func(s string) { name = s }})
@@ -146,7 +146,7 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 			name = strings.TrimSpace(name)
 			except := ""
 			if kind == "重命名" {
-				except = c.path
+				except = path
 			}
 			if err := c.validName(name, except); err != nil {
 				warning.Set(err.Error())
@@ -154,10 +154,10 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 			}
 			switch kind {
 			case "重命名":
-				c.app.Storage().SetItem("name:"+c.path, name)
+				c.app.Storage().SetItem("name:"+path, name)
 				c.redraw()
-			case "复制配置":
-				f, err := client.OpenProfile(c.path)
+			case "创建副本":
+				f, err := client.OpenProfile(path)
 				if err != nil {
 					warning.Set(err.Error())
 					return

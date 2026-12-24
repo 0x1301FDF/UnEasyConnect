@@ -225,26 +225,34 @@ func (c *controller) pick(cx *core.Scope) {
 	})
 }
 
+func (c *controller) profileDialog(path, kind string) {
+	c.dialogPath = path
+	c.dialog.Set(kind)
+}
+
+func (c *controller) renameItem(path string) desktop.MenuItem {
+	return desktop.MenuItem{Label: "重命名…", Disabled: path == "" || c.sessions[path] != nil, OnSelect: func() {
+		c.profileDialog(path, "重命名")
+	}}
+}
+
+func (c *controller) duplicateItem(cx *core.Scope, path string) desktop.MenuItem {
+	return desktop.MenuItem{Label: "创建副本…", Disabled: path == "" || path == c.path && c.dirty, OnSelect: func() {
+		c.leave(cx, func() { c.profileDialog(path, "创建副本") })
+	}}
+}
+
 func (c *controller) more(cx *core.Scope, at core.Point) {
 	path := c.path
 	if c.overview.GetUntracked() {
 		path = ""
 	}
-	unsaved := c.dirty || path == ""
 	desktop.PopupMenu(cx, []desktop.MenuItem{
+		c.renameItem(path),
+		c.duplicateItem(cx, path),
+		{Separator: true},
 		{Label: "导入 YAML…", OnSelect: func() { c.pick(cx) }},
-		{Label: "重命名…", Disabled: path == "" || c.locked(), OnSelect: func() { c.dialog.Set("重命名") }},
-		{Label: "复制配置…", Disabled: unsaved, OnSelect: func() { c.dialog.Set("复制配置") }},
-		{Label: "导出 YAML…", Disabled: unsaved, OnSelect: func() {
-			cx.SaveFile(core.SaveOptions{Path: path, Name: c.name(path) + ".yaml"}, func(saved bool, _ string, err error) {
-				if err != nil {
-					c.notice.Set(err.Error())
-				} else if saved {
-					c.notice.Set("已导出配置")
-				}
-			})
-		}},
-		{Label: "在文件管理器中显示", Disabled: c.file.Path == "", OnSelect: func() {
+		{Label: "在文件管理器中显示", Disabled: path == "" || c.file.Path == "", OnSelect: func() {
 			desktop.RevealFile(cx, path, func(err error) {
 				if err != nil {
 					c.notice.Set(err.Error())

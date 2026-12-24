@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/client"
@@ -133,6 +134,27 @@ func (p profileSummary) label(s *connection) string {
 	return p.protocol + " · " + p.mode
 }
 
+func (c *controller) profileActions(cx *core.Scope, path string) core.Node {
+	ref := &core.Ref{}
+	label := c.name(path) + "的更多操作"
+	return ui.Tooltip{Text: "更多操作", Trigger: ui.Button{
+		Icon: lucide.Ellipsis, Label: label, TestID: label, Variant: ui.ButtonGhost, Ref: ref,
+		OnPress: func() {
+			ref.Measure(func(_, page core.Bounds, ok bool) {
+				if !ok {
+					return
+				}
+				desktop.PopupMenu(cx, []desktop.MenuItem{
+					c.renameItem(path),
+					c.duplicateItem(cx, path),
+					{Separator: true},
+					{Label: "删除…", Disabled: c.pendingDelete != "", OnSelect: func() { c.profileDialog(path, "删除配置") }},
+				}, page.Origin, nil)
+			})
+		},
+	}}
+}
+
 func (c *controller) profileRow(cx *core.Scope, path string, summary profileSummary, s *connection) core.View {
 	row := box("flex-row items-center px-4 h-13 gap-2",
 		core.Text{Content: c.name(path), MaxLines: 1, Class: "text-base font-medium", Style: core.Style{FlexShrink: core.Shrink(1)}})
@@ -145,7 +167,8 @@ func (c *controller) profileRow(cx *core.Scope, path string, summary profileSumm
 	const secondary = "opacity-60 hover:opacity-100 focus-within:opacity-100"
 	row.Children = append(row.Children, box("flex-1"),
 		box(secondary, iconAction("配置", lucide.Settings, func() { c.editProfile(cx, path) })),
-		box(secondary, iconAction("日志", lucide.FileText, func() { c.showLogs(path) })))
+		box(secondary, iconAction("日志", lucide.FileText, func() { c.showLogs(path) })),
+		box(secondary, c.profileActions(cx, path)))
 	if s != nil {
 		row.Children = append(row.Children, ui.Button{Text: "断开连接", Variant: ui.ButtonGhost, TextStyle: core.Style{Color: cx.Palette().Danger}, Disabled: func() bool { return s.state == "正在断开" }, OnPress: func() { c.stop(path) }})
 	} else {
