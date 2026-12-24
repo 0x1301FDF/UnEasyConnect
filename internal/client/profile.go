@@ -102,11 +102,6 @@ func (f *ProfileFile) Save(path string) error {
 	return nil
 }
 
-// Preserve comments, omitted fields and credentials in hand-written CLI profiles.
-func (cfg *Config) updateProfileField(keys []string, edit func(string) string, validate func(Config) error) (ProfileFile, error) {
-	return cfg.updateProfileFields([]profileEdit{{keys, edit}}, validate)
-}
-
 type profileEdit struct {
 	keys []string
 	edit func(string) string

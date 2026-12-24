@@ -18,6 +18,27 @@ type NodeTLSError struct {
 func (e *NodeTLSError) Error() string { return "aTrust node " + e.Address + ": " + e.Err.Error() }
 func (e *NodeTLSError) Unwrap() error { return e.Err }
 
+// NodeTLSErrors returns each failed node handshake in a wrapped or joined error.
+// Different targets behind one advertised address can present different leaves.
+func NodeTLSErrors(err error) []*NodeTLSError {
+	var nodes []*NodeTLSError
+	var visit func(error)
+	visit = func(err error) {
+		switch e := err.(type) {
+		case *NodeTLSError:
+			nodes = append(nodes, e)
+		case interface{ Unwrap() []error }:
+			for _, child := range e.Unwrap() {
+				visit(child)
+			}
+		case interface{ Unwrap() error }:
+			visit(e.Unwrap())
+		}
+	}
+	visit(err)
+	return nodes
+}
+
 func nodeTLSConfig(dialer client.UnderlayDialer, address string, fallback *tls.Config) *tls.Config {
 	if provider, ok := dialer.(interface{ TunnelTLSConfig(string) *tls.Config }); ok {
 		return provider.TunnelTLSConfig(address).Clone()

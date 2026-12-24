@@ -73,6 +73,7 @@ type controller struct {
 	paths                     []string
 	dialog                    *core.Signal[string]
 	dirty                     bool
+	editorRevision            uint64
 	advanced                  *core.Signal[bool]
 	suspendedFingerprint      string
 	pinChanged                *core.Signal[int]
@@ -314,6 +315,7 @@ func (c *controller) save() bool {
 			return false
 		}
 		c.dirty = false
+		c.editorRevision++
 		// Save rebuilds nested profile values. Bind controls to the saved copy.
 		c.redraw()
 		c.app.Storage().SetItem("profilePath", c.path)

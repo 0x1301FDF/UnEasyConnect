@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -218,6 +219,71 @@ func TestPortalIsNeverSentSID(t *testing.T) {
 	}
 }
 
+func TestNodeTLSErrors(t *testing.T) {
+	a := &NodeTLSError{Address: "vpn.example:441", Err: errors.New("first leaf")}
+	b := &NodeTLSError{Address: a.Address, Err: errors.New("second leaf")}
+	if got := NodeTLSErrors(a); !slices.Equal(got, []*NodeTLSError{a}) {
+		t.Fatal(got)
+	}
+	err := fmt.Errorf("setup: %w", errors.Join(errNoLine, lineFailure(a), errors.Join(b, context.DeadlineExceeded)))
+	if got := NodeTLSErrors(err); !slices.Equal(got, []*NodeTLSError{a, b}) {
+		t.Fatal(got)
+	}
+	if len(NodeTLSErrors(nil)) != 0 || len(NodeTLSErrors(errNoLine)) != 0 {
+		t.Fatal("unexpected certificate error")
+	}
+}
+
+type routeTrustDialer struct {
+	pinTestDialer
+	trusted map[string]*tls.Config
+}
+
+func (d *routeTrustDialer) TunnelTLSConfig(addr string) *tls.Config {
+	if cfg := d.trusted[addr]; cfg != nil {
+		return cfg
+	}
+	return &tls.Config{RootCAs: x509.NewCertPool()}
+}
+
+func TestInitRoutesCollectsCertificatesOnlyForUnavailableGroups(t *testing.T) {
+	c, a, b := routeFixture(t)
+	d := &routeTrustDialer{trusted: map[string]*tls.Config{}}
+	c.underlayDialer = d
+	c.MajorNodeGroup = "g"
+	c.NodeGroups = map[string]NodeGroup{
+		"g": {WAN: []string{a.addr}, LAN: []string{b.addr}},
+		"h": {WAN: []string{b.addr}},
+	}
+	// Gather both failed lines and the separate handshake in the second group.
+	err := c.initRoutes(t.Context())
+	nodes := NodeTLSErrors(err)
+	if len(nodes) != 3 || nodes[0].Address != a.addr || nodes[1].Address != b.addr || nodes[2].Address != b.addr {
+		t.Fatal("missing failed handshakes", err)
+	}
+	for _, node := range nodes {
+		var failure *tls.CertificateVerificationError
+		if !errors.As(node.Err, &failure) || len(failure.UnverifiedCertificates) == 0 {
+			t.Fatal("lost verification failure", node)
+		}
+	}
+	d.trusted[a.addr] = c.TLSConfig
+	if nodes := NodeTLSErrors(c.initRoutes(t.Context())); len(nodes) != 1 || nodes[0].Address != b.addr {
+		t.Fatal("only group h still needs a certificate", nodes)
+	}
+	delete(d.trusted, a.addr)
+	d.trusted[b.addr] = c.TLSConfig
+	if err := c.initRoutes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.getIP(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c.route("g").active().target != b.addr || a.auth.Load() != 0 || b.auth.Load() != 1 {
+		t.Fatal("used an untrusted backup")
+	}
+}
+
 func TestNodeDNSKeepsOriginalIdentity(t *testing.T) {
 	c, server, _ := routeFixture(t)
 	_, port, _ := net.SplitHostPort(server.addr)
@@ -325,6 +391,21 @@ func waitForRoute(t *testing.T, r *nodeRoute, target string) {
 	}
 	if r.active().target != target {
 		t.Fatal("route not updated", r.active(), target)
+	}
+}
+
+func TestIPFailoverKeepsAllUntrustedNodes(t *testing.T) {
+	c, a, b := routeFixture(t)
+	r := fixedRoute(c, a, b)
+	c.underlayDialer = &routeTrustDialer{}
+	r.ranked = append(r.ranked, measuredLine{err: &NodeTLSError{Address: "other.example:441", Err: errors.New("untrusted")}})
+	err := c.getIP(t.Context())
+	nodes := NodeTLSErrors(err)
+	if len(nodes) != 3 || nodes[0].Address != a.addr || nodes[1].Address != b.addr || nodes[2].Address != "other.example:441" {
+		t.Fatal("incomplete certificate list after failover", err)
+	}
+	if a.auth.Load() != 0 || b.auth.Load() != 0 {
+		t.Fatal("sent IP requests before trust")
 	}
 }
 

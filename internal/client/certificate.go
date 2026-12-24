@@ -6,7 +6,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,8 +20,22 @@ import (
 	"uneasyconnect/internal/easyconnect"
 )
 
+// Each entry represents one handshake. A TLCP pair must be approved together.
+// Only the indices of displayed entries can be returned by the UI.
+type CertificateEntry struct {
+	Address string // Empty for the login gateway.
+	Changed bool
+	Message string
+	pins    []string
+}
+
+type CertificateRequest struct {
+	Server  string
+	Entries []CertificateEntry
+}
+
 type CertificateUI interface {
-	ConfirmCertificate(context.Context, string, string) bool
+	ConfirmCertificates(context.Context, string, CertificateRequest) []int
 	CertificateSaved(string, ProfileFile)
 }
 
@@ -55,128 +72,254 @@ func gatewayCertificates(err error) ([]easyconnect.GatewayCertificate, bool) {
 	return []easyconnect.GatewayCertificate{easyconnect.NewGatewayCertificate("服务器证书", c.Raw, c.NotBefore, c.NotAfter)}, true
 }
 
-func (cfg *Config) confirmGateway(ctx context.Context, failure error) error {
+func certificateEntry(err error, address string, existing easyconnect.Fingerprints) (CertificateEntry, bool) {
+	certs, ok := gatewayCertificates(err)
+	if !ok {
+		return CertificateEntry{}, false
+	}
+	entry := CertificateEntry{Address: address, Changed: len(existing) > 0}
+	var msg strings.Builder
+	switch {
+	case entry.Changed:
+		msg.WriteString("证书与已保存的指纹不符，可能是证书更换或节点被冒充。原指纹将保留。\n")
+	case address != "":
+		msg.WriteString("无法验证此隧道节点的证书。门户和隧道可能使用不同的证书。\n")
+	default:
+		var unknown x509.UnknownAuthorityError
+		var invalid x509.CertificateInvalidError
+		var hostname x509.HostnameError
+		switch {
+		case errors.As(err, &unknown):
+			msg.WriteString("证书签发机构不受信任。")
+		case errors.As(err, &hostname):
+			msg.WriteString("证书与网关地址不匹配。")
+		case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+			msg.WriteString("证书已过期或尚未生效。")
+		default:
+			msg.WriteString("无法验证网关证书。")
+		}
+	}
+	if address == "" {
+		msg.WriteString("加入后，本配置将仅按指纹验证网关，跳过 CA、域名和有效期检查。\n")
+	} else {
+		msg.WriteString("仅此节点按指纹验证，跳过 CA、域名和有效期检查。\n")
+	}
+	seen := make(map[string]bool, len(existing))
+	for pin := range existing {
+		seen[fmt.Sprintf("%X", pin)] = true
+	}
+	for _, cert := range certs {
+		role := cert.Role
+		if address != "" {
+			role = "隧道服务器证书"
+		}
+		fmt.Fprintf(&msg, "\n%s  %s 至 %s\nSHA-256\n%s\n", role, cert.NotBefore.Format(time.DateOnly), cert.NotAfter.Format(time.DateOnly), cert.SHA256)
+		if !seen[cert.SHA256] {
+			seen[cert.SHA256] = true
+			entry.pins = append(entry.pins, cert.SHA256)
+		}
+	}
+	entry.Message = strings.TrimSpace(msg.String())
+	return entry, len(entry.pins) > 0
+}
+
+func (cfg *Config) certificateRequest(failure error) CertificateRequest {
 	var cleanup *cleanupError
 	var stop *stopReconnectError
 	if errors.As(failure, &cleanup) || errors.As(failure, &stop) || cfg.Insecure {
+		return CertificateRequest{}
+	}
+	request := CertificateRequest{Server: cfg.Server}
+	nodes := ref.NodeTLSErrors(failure)
+	if len(nodes) == 0 {
+		if entry, ok := certificateEntry(failure, "", cfg.fingerprints); ok {
+			request.Entries = []CertificateEntry{entry}
+		}
+		return request
+	}
+	seen := make(map[[2]string]bool)
+	for _, node := range nodes {
+		if cfg.Protocol != "atrust" || node.Address == "" {
+			return CertificateRequest{}
+		}
+		entry, ok := certificateEntry(node.Err, node.Address, cfg.tunnelPins[node.Address])
+		if !ok {
+			continue
+		}
+		key := [2]string{entry.Address, strings.Join(entry.pins, ",")}
+		if !seen[key] {
+			seen[key] = true
+			request.Entries = append(request.Entries, entry)
+		}
+	}
+	return request
+}
+
+func (cfg *Config) confirmGateway(ctx context.Context, failure error) error {
+	request := cfg.certificateRequest(failure)
+	if len(request.Entries) == 0 || ctx.Err() != nil {
 		return failure
 	}
-	certs, ok := gatewayCertificates(failure)
-	if !ok {
-		return failure
+	if cfg.certificateConfirmed {
+		return &stopReconnectError{fmt.Errorf("仍有未确认的证书，请核对后重新连接：%w", failure)}
 	}
 	var ui CertificateUI
 	if cfg.session != nil {
 		ui = cfg.session.manager.CertificateUI
 	}
-	fd := int(os.Stdin.Fd())
-	if ui == nil && !term.IsTerminal(fd) {
-		return failure
-	}
-	var msg strings.Builder
-	fmt.Fprintf(&msg, "配置网关  %s\n", cfg.Server)
-	var node *ref.NodeTLSError
-	address := ""
-	if errors.As(failure, &node) {
-		if cfg.Protocol != "atrust" || node.Address == "" {
-			return failure
-		}
-		address = node.Address
-		fmt.Fprintf(&msg, "aTrust 隧道节点  %s\n", address)
-		if len(cfg.tunnelPins[address]) > 0 {
-			msg.WriteString("节点证书与已保存的指纹不符，可能是证书更换或节点被冒充。原指纹将保留。\n")
-		} else {
-			msg.WriteString("无法验证此隧道节点的证书。门户和隧道可能使用不同的证书。\n")
-		}
-		msg.WriteString("确认后，仅此节点按指纹验证，跳过 CA、域名和有效期检查。登录门户和其他节点的验证设置不变。\n")
-	} else if len(cfg.fingerprints) > 0 {
-		msg.WriteString("证书与白名单不匹配，可能是证书更换或网关被冒充。原指纹将保留。\n")
-	} else {
-		var unknown x509.UnknownAuthorityError
-		var invalid x509.CertificateInvalidError
-		var hostname x509.HostnameError
-		switch {
-		case errors.As(failure, &unknown):
-			msg.WriteString("证书签发机构不受信任。")
-		case errors.As(failure, &hostname):
-			msg.WriteString("证书与网关地址不匹配。")
-		case errors.As(failure, &invalid) && invalid.Reason == x509.Expired:
-			msg.WriteString("证书已过期或尚未生效。")
-		default:
-			msg.WriteString("无法验证网关证书。")
-		}
-		msg.WriteString("加入后，本配置将只信任白名单内的证书，不再检查 CA、域名和有效期。\n")
-	}
-	var added []string
-	for _, cert := range certs {
-		if address != "" {
-			cert.Role = "隧道服务器证书"
-		}
-		fmt.Fprintf(&msg, "\n%s  %s 至 %s\nSHA-256\n%s\n", cert.Role, cert.NotBefore.Format(time.DateOnly), cert.NotAfter.Format(time.DateOnly), cert.SHA256)
-		added = append(added, cert.SHA256)
-	}
-	msg.WriteString("\n请先通过可信渠道核对指纹。无法确认时请取消连接。")
+	var selected []int
 	if ui != nil {
-		if !ui.ConfirmCertificate(ctx, cfg.profilePath, msg.String()) {
+		selected = ui.ConfirmCertificates(ctx, cfg.profilePath, request)
+	} else {
+		fd := int(os.Stdin.Fd())
+		if !term.IsTerminal(fd) {
 			return failure
 		}
-	} else {
-		accepted, err := terminalConfirmCertificate(ctx, fd, msg.String())
+		var err error
+		selected, err = terminalCertificates(ctx, fd, request)
 		if err != nil {
 			return err
 		}
-		if !accepted {
-			return failure
-		}
+	}
+	if len(selected) == 0 {
+		return failure
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := cfg.saveFingerprints(address, added)
+	file, err := cfg.saveFingerprints(request.Entries, selected)
 	if err != nil {
 		return &stopReconnectError{fmt.Errorf("无法保存网关证书白名单：%w", err)}
 	}
+	cfg.certificateConfirmed = true
 	if ui != nil {
 		ui.CertificateSaved(cfg.profilePath, file)
 	}
 	return nil
 }
 
-func terminalConfirmCertificate(ctx context.Context, fd int, message string) (bool, error) {
-	return terminalConfirm(ctx, fd, message, "加入当前配置的白名单并重试？")
+func terminalCertificates(ctx context.Context, fd int, request CertificateRequest) ([]int, error) {
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "配置网关  %s\n", request.Server)
+	eligible := 0
+	for i, entry := range request.Entries {
+		if entry.Address != "" {
+			fmt.Fprintf(&msg, "\n%d. aTrust 隧道节点  %s\n", i+1, entry.Address)
+		}
+		if !entry.Changed {
+			eligible++
+		} else if len(request.Entries) > 1 {
+			fmt.Fprintln(&msg, "指纹已变更，需单独输入编号确认。")
+		}
+		fmt.Fprintln(&msg, entry.Message)
+	}
+	msg.WriteString("\n请先通过可信渠道核对指纹。无法确认时请取消连接。")
+	if len(request.Entries) == 1 {
+		ok, err := terminalConfirm(ctx, fd, msg.String(), "加入当前配置的白名单并重试？")
+		if !ok || err != nil {
+			return nil, err
+		}
+		return []int{0}, nil
+	}
+	if eligible > 0 {
+		fmt.Fprintf(&msg, "\n输入 all 可全选 %d 项，跳过指纹已变更的证书。", eligible)
+	}
+	answer, err := terminalQuestion(ctx, fd, msg.String(), "输入已核对的编号并回车确认加入白名单（如 1,3，留空取消）：")
+	if err != nil {
+		return nil, err
+	}
+	return certificateSelection(answer, request.Entries)
+}
+
+func certificateSelection(answer string, entries []CertificateEntry) ([]int, error) {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return nil, nil
+	}
+	var selected []int
+	if strings.EqualFold(answer, "all") {
+		for i, entry := range entries {
+			if !entry.Changed {
+				selected = append(selected, i)
+			}
+		}
+		if len(selected) == 0 {
+			return nil, errors.New("所有证书指纹均已变更，请重新连接并按编号确认")
+		}
+		return selected, nil
+	}
+	for _, value := range strings.Split(answer, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 1 || n > len(entries) {
+			return nil, errors.New("无效的证书编号，已取消连接")
+		}
+		selected = append(selected, n-1)
+	}
+	return selected, nil
 }
 
 func terminalConfirm(ctx context.Context, fd int, message, question string) (bool, error) {
+	answer, err := terminalQuestion(ctx, fd, message, question+" [y/N] ")
+	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
+}
+
+func terminalQuestion(ctx context.Context, fd int, message, question string) (string, error) {
 	prompt, err := beginPrompt(ctx)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer prompt.close()
 	state, err := term.GetState(fd)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer term.Restore(fd, state)
-	fmt.Fprint(os.Stderr, message, "\n", question, "[y/N] ")
-	answer, err := prompt.read(ctx, fd)
-	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
+	fmt.Fprint(os.Stderr, message, "\n", question)
+	return prompt.read(ctx, fd)
 }
 
-func (cfg *Config) saveFingerprints(address string, added []string) (ProfileFile, error) {
-	keys := []string{"connection", "tls", "fingerprint"}
-	count := func(c *Config) int { return len(c.fingerprints) }
-	if address != "" {
-		keys = []string{"vpn", "atrust", "tunnel_fingerprints", address}
-		count = func(c *Config) int { return len(c.tunnelPins[address]) }
+// Keep the user's original spelling of existing fingerprints.
+func appendFingerprints(old string, added []string) string {
+	if old != "" {
+		return old + ", " + strings.Join(added, ", ")
 	}
-	return cfg.updateProfileField(keys, func(old string) string {
-		if old != "" {
-			added = append([]string{old}, added...)
+	return strings.Join(added, ", ")
+}
+
+func (cfg *Config) saveFingerprints(entries []CertificateEntry, selected []int) (ProfileFile, error) {
+	// A load-balanced address can have several leaves. Apply all edits to
+	// one revision so a failed validation never persists a partial selection.
+	byAddress := make(map[string][]string)
+	for _, index := range selected {
+		if index < 0 || index >= len(entries) {
+			return ProfileFile{}, errors.New("无效的证书选择")
 		}
-		return strings.Join(added, ", ")
-	}, func(next Config) error {
-		if count(&next) <= count(cfg) {
-			return errors.New("没有新的证书指纹")
+		entry := entries[index]
+		for _, pin := range entry.pins {
+			if !slices.Contains(byAddress[entry.Address], pin) {
+				byAddress[entry.Address] = append(byAddress[entry.Address], pin)
+			}
+		}
+	}
+	var edits []profileEdit
+	for _, address := range slices.Sorted(maps.Keys(byAddress)) {
+		keys := []string{"connection", "tls", "fingerprint"}
+		if address != "" {
+			keys = []string{"vpn", "atrust", "tunnel_fingerprints", address}
+		}
+		edits = append(edits, profileEdit{keys, func(old string) string {
+			return appendFingerprints(old, byAddress[address])
+		}})
+	}
+	return cfg.updateProfileFields(edits, func(next Config) error {
+		for address := range byAddress {
+			before, after := cfg.fingerprints, next.fingerprints
+			if address != "" {
+				before, after = cfg.tunnelPins[address], next.tunnelPins[address]
+			}
+			if len(after) <= len(before) {
+				return errors.New("没有新的证书指纹")
+			}
 		}
 		return nil
 	})

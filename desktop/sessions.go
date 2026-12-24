@@ -67,6 +67,10 @@ func (c *controller) connect(path string) {
 	if c.quitting || c.sessions[path] != nil || path == "" || (path == c.path && c.dirty) {
 		return
 	}
+	if c.path == path {
+		// A connection can replace the saved profile while a probe is open.
+		c.editorRevision++
+	}
 	c.closeSessionError(path)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}

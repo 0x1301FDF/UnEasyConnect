@@ -53,6 +53,7 @@ func (c *Client) route(group string) *nodeRoute {
 
 func (c *Client) initRoutes(ctx context.Context) error {
 	ids := slices.Sorted(maps.Keys(c.NodeGroups))
+	c.nodeTargets = nil
 	c.routes = make(map[string]*nodeRoute, len(ids))
 	for _, id := range ids {
 		c.routes[id] = newNodeRoute(c.NodeGroups[id])
@@ -68,13 +69,15 @@ func (c *Client) initRoutes(ctx context.Context) error {
 		return ctx.Err()
 	}
 	var firstErr error
+	var certErrs []error
 	for i, id := range ids {
 		r := c.routes[id]
 		c.nodeTargets = append(c.nodeTargets, targets[i]...)
 		if errs[i] != nil {
 			var cert *NodeTLSError
 			if errors.As(errs[i], &cert) {
-				return cert
+				certErrs = append(certErrs, errs[i])
+				continue
 			}
 			if firstErr == nil || id == c.MajorNodeGroup {
 				firstErr = errs[i]
@@ -85,6 +88,9 @@ func (c *Client) initRoutes(ctx context.Context) error {
 		if c.routes[c.MajorNodeGroup] == nil {
 			c.MajorNodeGroup = id
 		}
+	}
+	if len(certErrs) > 0 {
+		return errors.Join(certErrs...)
 	}
 	if r := c.route(c.MajorNodeGroup); r == nil || r.current.target == "" {
 		if firstErr == nil {
@@ -100,7 +106,8 @@ func (c *Client) initRoutes(ctx context.Context) error {
 func (c *Client) NodeTargets() []string { return slices.Clone(c.nodeTargets) }
 
 func (c *Client) chooseLine(ctx context.Context, ranked []measuredLine, skip map[nodeLine]bool) (nodeLine, error) {
-	var failure, certErr error
+	var failure error
+	var certErrs []error
 	for _, m := range ranked {
 		if ctx.Err() != nil {
 			return nodeLine{}, ctx.Err()
@@ -116,15 +123,16 @@ func (c *Client) chooseLine(ctx context.Context, ranked []measuredLine, skip map
 			return m.nodeLine, nil
 		}
 		var cert *NodeTLSError
-		if errors.As(err, &cert) && certErr == nil {
-			certErr = cert
+		if errors.As(err, &cert) {
+			certErrs = append(certErrs, cert)
 		}
 		if failure == nil {
 			failure = err
 		}
 	}
-	if certErr != nil {
-		return nodeLine{}, certErr
+	// Only report untrusted nodes when no line in this group worked.
+	if len(certErrs) > 0 {
+		return nodeLine{}, errors.Join(certErrs...)
 	}
 	if failure == nil {
 		failure = errNoLine
@@ -291,6 +299,7 @@ func withNode[T any](ctx context.Context, c *Client, group string, dial func(nod
 		return zero, fmt.Errorf("%w for group %q", errNoLine, group)
 	}
 	tried := make(map[nodeLine]bool)
+	var certErrs []error
 	for {
 		if c.lifecycleCtx.Err() != nil {
 			return zero, net.ErrClosed
@@ -315,6 +324,10 @@ func withNode[T any](ctx context.Context, c *Client, group string, dial func(nod
 		if !errors.As(err, &failure) {
 			return result, err
 		}
+		var cert *NodeTLSError
+		if errors.As(err, &cert) {
+			certErrs = append(certErrs, cert)
+		}
 		if ctx.Err() != nil {
 			return zero, ctx.Err()
 		}
@@ -330,9 +343,11 @@ func withNode[T any](ctx context.Context, c *Client, group string, dial func(nod
 			if nextErr != nil {
 				<-r.gate
 				r.requestCheck()
-				var cert *NodeTLSError
 				if errors.As(nextErr, &cert) {
-					return zero, cert
+					certErrs = append(certErrs, nextErr)
+				}
+				if len(certErrs) > 0 {
+					return zero, errors.Join(certErrs...)
 				}
 				return zero, err
 			}

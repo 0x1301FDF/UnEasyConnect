@@ -79,6 +79,7 @@ func (c *controller) nextPath(name string) string {
 }
 
 func (c *controller) selectFile(path string, f client.ProfileFile) {
+	c.editorRevision++
 	c.file = f
 	c.suspendedFingerprint = ""
 	c.proxy = readProxy(f.Connection.ProxyURL)

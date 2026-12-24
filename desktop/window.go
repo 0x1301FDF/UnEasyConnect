@@ -27,6 +27,7 @@ func button(label string, primary bool, disabled func() bool, click func()) core
 func section(rows ...core.Node) ui.FormSection { return ui.FormSection{Children: rows} }
 
 func (c *controller) changed() {
+	c.editorRevision++
 	c.dirty = true
 	c.notice.Set("有未保存的修改")
 }

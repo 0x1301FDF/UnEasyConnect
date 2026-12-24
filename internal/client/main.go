@@ -166,7 +166,7 @@ func connect(ctx context.Context, cfg Config, path string, out io.Writer, observ
 				}
 				diag.Printf(ctx, "attempt.end n=%d ready=%t result=%s", attempt, started, diag.Result(err))
 				// Never offer to pin an unrelated debug check target or replay an established session.
-				if err == nil || started || reconnecting || cfg.Mode == "check" || cfg.probeSummary || ctx.Err() != nil {
+				if err == nil || started || reconnecting || cfg.Mode == "check" || cfg.editorProbe || ctx.Err() != nil {
 					return err
 				}
 				if err = cfg.confirmGateway(ctx, err); err != nil {
@@ -282,6 +282,16 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
 		if err == nil {
 			ac.SetTunnelFingerprints(cfg.tunnelPins)
+			if !reconnecting && cfg.Mode != "check" && !cfg.certificateConfirmed {
+				ac.ConfirmTunnelCertificates = func(ctx context.Context, failure error) error {
+					if err := cfg.confirmGateway(ctx, failure); err != nil {
+						// The outer connection loop must not offer the same certificates again.
+						return &stopReconnectError{err}
+					}
+					ac.SetTunnelFingerprints(cfg.tunnelPins)
+					return nil
+				}
+			}
 			ac.SetLoginMethod(cfg.ATrustMethod)
 			ac.SetCaptchaType(cfg.ATrustCaptcha)
 			if cfg.ATrustMethod == "" && !reconnecting && !opts.NonInteractive {

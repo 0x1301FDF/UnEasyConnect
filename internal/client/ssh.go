@@ -188,6 +188,8 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 		base.ATrustDeviceID = cfg.ATrustDeviceID
 		base.TopsecDeviceID = cfg.TopsecDeviceID
 		base.revision = cfg.revision
+		base.certificateConfirmed = cfg.certificateConfirmed
+		base.fingerprints, base.tunnelPins = cfg.fingerprints, cfg.tunnelPins
 		base.Listen = cfg.Listen
 	}()
 	timeout, _ := time.ParseDuration(cfg.Timeout)

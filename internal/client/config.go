@@ -29,6 +29,8 @@ type SSHOptions struct {
 }
 
 type Config struct {
+	certificateConfirmed bool // At most one certificate approval per manual connection.
+
 	sources          Sources
 	externalUsername bool
 	externalPassword bool
@@ -37,6 +39,7 @@ type Config struct {
 
 	ATrustCaptcha  string `json:"-" yaml:"-"`
 	probeSummary   bool
+	editorProbe    bool // The editor handles trust in the unsaved draft.
 	passwordUI     PasswordUI
 	captchaWeb     *captchaServer
 	profilePath    string

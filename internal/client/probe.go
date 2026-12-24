@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -28,7 +29,7 @@ func (p Profile) PrepareProbe(path string) (func(context.Context) (string, error
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context) (string, error) { return runProbe(ctx, cfg, path) }, nil
+	return func(ctx context.Context) (string, error) { return runProbe(ctx, cfg, p.Connection.TLS.Fingerprint) }, nil
 }
 
 func (f ProfileFile) PrepareSourceProbe(path string, confirm ConfirmSource) (func(context.Context) (string, error), error) {
@@ -45,15 +46,53 @@ func (f ProfileFile) PrepareSourceProbe(path string, confirm ConfirmSource) (fun
 		if err != nil {
 			return "", err
 		}
-		return runProbe(ctx, cfg, path)
+		return runProbe(ctx, cfg, f.Connection.TLS.Fingerprint)
 	}, nil
 }
 
-func runProbe(ctx context.Context, cfg Config, path string) (string, error) {
+// ProbeCertificateError keeps the failed handshake and the resolved probe
+// together. Retrying never re-reads external sources or writes a profile.
+type ProbeCertificateError struct {
+	Server, Fingerprint string
+	Entry               CertificateEntry
+	cause               error
+	cfg                 Config
+}
+
+func (e *ProbeCertificateError) Error() string { return e.cause.Error() }
+func (e *ProbeCertificateError) Unwrap() error { return e.cause }
+func (e *ProbeCertificateError) Retry(ctx context.Context) (string, error) {
+	return probeOnce(ctx, e.cfg)
+}
+
+func runProbe(ctx context.Context, cfg Config, fingerprint string) (string, error) {
+	summary, err := probeOnce(ctx, cfg)
+	if err == nil || ctx.Err() != nil {
+		return summary, err
+	}
+	req := cfg.certificateRequest(err)
+	if len(req.Entries) != 1 || req.Entries[0].Address != "" {
+		return summary, err
+	}
+	if cfg.sources["connection.tls.fingerprint"].present() {
+		return "", errors.New("网关证书验证失败，请核对并更新外部来源中的证书指纹")
+	}
+	entry := req.Entries[0]
+	updated := appendFingerprints(fingerprint, entry.pins)
+	pins, parseErr := easyconnect.ParseFingerprints(updated)
+	if parseErr != nil || len(pins) <= len(cfg.fingerprints) {
+		return "", err
+	}
+	cfg.fingerprints = pins
+	return "", &ProbeCertificateError{Server: req.Server, Fingerprint: updated, Entry: entry, cause: err, cfg: cfg}
+}
+
+func probeOnce(ctx context.Context, cfg Config) (string, error) {
 	cfg.probeSummary = true
+	cfg.editorProbe = true
 	ctx = diagnostic.Start(ctx, cfg.Protocol)
 	var out strings.Builder
-	err := connect(ctx, cfg, path, &out, nil)
+	err := connect(ctx, cfg, cfg.profilePath, &out, nil)
 	if err == nil {
 		err = ctx.Err()
 	}

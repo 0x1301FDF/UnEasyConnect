@@ -1,16 +1,20 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+	"uneasyconnect/internal/client"
 )
 
 func TestProbeUnsavedProfile(t *testing.T) {
@@ -43,5 +47,100 @@ func TestProbeUnsavedProfile(t *testing.T) {
 	result.Press("关闭")
 	if _, err := os.Stat(filepath.Join(dir, "office.yaml")); !os.IsNotExist(err) {
 		t.Fatal("probe saved credentials")
+	}
+}
+
+func TestProbeGatewayCertificate(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("in-process editor")
+	}
+	for _, scenario := range []string{"accept", "changed", "close", "edit", "switch"} {
+		t.Run(scenario, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/passport/v1/public/authConfig" || r.Header.Get("Authorization") != "" {
+					t.Error("unexpected credential submission")
+				}
+				hits.Add(1)
+				fmt.Fprint(w, `{"code":0,"data":{"authServerInfoList":[{"authType":"auth/smsCheckCode","loginDomain":"mobile"}]}}`)
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "office.yaml")
+			var c *controller
+			app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+			main := app.Surface("title:UnEasyConnect")
+			main.Press("id:添加配置")
+			main.Type("id:配置名称", "office")
+			main.Press("确定")
+			main.Press("aTrust")
+			main.Type("id:网关地址", srv.URL)
+			main.Type("id:用户名", "demo")
+			main.Type("id:密码", "secret")
+			pin := fmt.Sprintf("%X", sha256.Sum256(srv.Certificate().Raw))
+			want := pin
+			if scenario == "changed" {
+				old := strings.Repeat("12", 32)
+				main.Press("高级设置")
+				main.Type("id:网关证书指纹1", old)
+				want = old + ", " + pin
+			}
+			main.Press("检测网关")
+			win := app.Surface("title:网关检测 · office")
+			const action = "加入白名单并重新检测"
+			win.WaitFor(action, 4*time.Second)
+			if !strings.Contains(win.Dump(), pin) || len(app.Surfaces()) != 2 || hits.Load() != 0 {
+				t.Fatal("expected a single inline confirmation before any HTTP request", win.Dump())
+			}
+			if scenario == "changed" {
+				win.Find("text:证书指纹已变更，请重新核对")
+			}
+			switch scenario {
+			case "close":
+				win.Press("关闭")
+			case "edit", "switch":
+				if scenario == "edit" {
+					main.Type("id:网关地址", ".changed")
+				} else {
+					app.Post(func() { c.add("other", client.ProfileFile{}) })
+					app.WaitUntil(time.Second, func() bool { return c.path != path })
+				}
+				win.Press(action)
+				win.WaitFor("text:配置已更改或正在连接，请重新检测网关。", time.Second)
+				win.Press("关闭")
+			default:
+				win.Press(action)
+				win.WaitForGone("text:正在读取网关登录信息…", 4*time.Second)
+				if hits.Load() != 1 || !strings.Contains(win.Dump(), "手机号短信") || strings.Contains(win.Dump(), action) {
+					t.Fatal("failed to retry once", win.Dump())
+				}
+				win.Press("关闭")
+			}
+			app.WaitUntil(time.Second, func() bool { return len(app.Surfaces()) == 1 })
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("probe wrote profile")
+			}
+			if scenario != "accept" && scenario != "changed" {
+				if hits.Load() != 0 || c.file.Connection.TLS.Fingerprint != "" || strings.Join(c.rulesDraft.pins, "") != "" {
+					t.Fatal("unapproved or stale fingerprint")
+				}
+				return
+			}
+			if !c.dirty || c.file.Connection.TLS.Fingerprint != want || strings.Join(c.rulesDraft.pins, ", ") != want {
+				t.Fatal("missing draft pins")
+			}
+			main.Press("检测网关")
+			again := app.Surface("title:网关检测 · office")
+			again.WaitForGone("text:正在读取网关登录信息…", 4*time.Second)
+			if hits.Load() != 2 || !strings.Contains(again.Dump(), "手机号短信") {
+				t.Fatal("failed to reuse the draft", again.Dump())
+			}
+			again.Press("关闭")
+			main.Press("保存配置")
+			f, err := client.OpenProfile(path)
+			if err != nil || f.Connection.TLS.Fingerprint != want || f.VPN.Password != "secret" {
+				t.Fatal("explicit save did not preserve the profile", err)
+			}
+		})
 	}
 }

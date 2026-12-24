@@ -41,6 +41,7 @@ type ClientOptions struct {
 }
 
 type SetupOptions struct {
+	ConfirmNodeCertificates  func(context.Context, error) error
 	OnL3ResourceMiss         func()
 	ServerAddress            string
 	ServerPort               int
@@ -368,15 +369,22 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 
 	log.DebugPrintf("SID: %s, DeviceID: %s, ConnectionID: %s, SignKey: %s", c.SID, c.DeviceID, c.ConnectionID, c.SignKey)
 
-	err = c.initRoutes(setupCtx)
-	if err != nil {
-		return nil, err
+	// A backup can first be needed during the IP request. Both steps finish
+	// before monitors start, so a single retry can reuse the same login.
+	connectNodes := func() error {
+		if err := c.initRoutes(setupCtx); err != nil {
+			return err
+		}
+		return c.getIP(setupCtx)
 	}
-	if err := setupCtx.Err(); err != nil {
-		return nil, err
+	err = connectNodes()
+	var nodeErr *NodeTLSError
+	if options.ConfirmNodeCertificates != nil && errors.As(err, &nodeErr) {
+		if err = options.ConfirmNodeCertificates(setupCtx, err); err != nil {
+			return nil, err
+		}
+		err = connectNodes()
 	}
-
-	err = c.getIP(setupCtx)
 	if err != nil {
 		return nil, err
 	}
