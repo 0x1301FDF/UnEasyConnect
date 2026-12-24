@@ -1,6 +1,6 @@
 # UnEasyConnect
 
-UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），可在 macOS、Linux 和 Windows 10 及以上系统运行，无需安装官方客户端。
+UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），可在 macOS、Linux 和 Windows 上运行，无需安装官方客户端。
 
 桌面版和命令行版均支持同时连接多个 VPN。系统 TUN 需要管理员权限，本地 SOCKS5 无需提权。
 
@@ -10,22 +10,18 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 点击菜单栏或系统托盘图标打开「连接概览」，可管理多个连接、查看系统路由或复制 SOCKS5 地址。左侧可新建配置或导入 YAML。填写网关地址后，可在保存前点击「检测网关」查看登录方式和兼容性，无需填写 VPN 账号密码。
 
-桌面版启动时及之后每 12 小时会向 GitHub 检查最新稳定版，也可右键点击菜单栏或系统托盘图标，选择「检查更新」。有新版时，主窗口左下角的退出按钮左侧会出现下载图标。点击图标，再选择「下载并安装」即可校验并安装对应系统和架构的更新。当前连接会保持，退出并重新打开应用后生效。若安装目录不可写，可点击「发布页」手动更新。
-
 ## 命令行版
 
-选择 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 配置模板，保存为 `vpn.local.yaml`，填写 `vpn.server`（完整 HTTPS 地址）、`vpn.username` 和 `vpn.password`。aTrust 也可使用[手机号短信、CAS 或自定义 HTTPS OAuth2](CONFIGURATION.md#atrust)，无需填写 VPN 密码。
+将 [EasyConnect](configs/easyconnect.example.yaml)、[aTrust](configs/atrust.example.yaml) 或 [天融信 TopSAP](configs/topsec.example.yaml) 的配置模板另存为 `vpn.local.yaml`，填写网关地址（含 `https://`）和登录信息。
 
-运行 `./uneasyconnect debug probe -summary -config ./vpn.local.yaml` 可[检测网关](CONFIGURATION.md#检测网关)。aTrust 会列出登录方式和认证域，并标注客户端尚未接入的方式。
-
-模板默认使用 TUN 模式。连接多个 VPN 时可重复指定 `-config`。
-
-图片验证码需要交互式终端（TTY）。通过 SSH 直接执行命令时，请用 `ssh -t` 分配终端。客户端默认启动临时网页，同时监听 `127.0.0.1` 和内网 IPv4 地址。有本地图形会话时会自动打开浏览器。无法访问网页时，可添加 `-captcha terminal` 改用终端输入。
+模板默认使用 TUN 模式，请以管理员权限启动。
 
 | 系统 | 启动命令 |
 |---|---|
 | macOS / Linux | `sudo ./uneasyconnect -config ./vpn.local.yaml` |
 | Windows（管理员 PowerShell） | `.\uneasyconnect.exe -config .\vpn.local.yaml` |
+
+网关检测、验证码和其他登录方式详见[配置参考](CONFIGURATION.md)。
 
 ## 各协议支持情况
 
@@ -85,6 +81,14 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 - **macOS/Windows TUN** TUN 模式需要管理员权限，桌面版会自动弹出授权请求。SOCKS5 模式无需提权。
 - **Linux** TUN 模式需要 `ip`，桌面版还需要 `pkexec` 和 polkit 认证代理。自动配置系统 DNS 或使用域名映射需要 systemd-resolved 和 `resolvectl`。SOCKS5 模式无需提权。
 - **网络限制** 仅支持 IPv4。VPN 断线期间不会自动阻断流量。
+
+## 操作系统兼容性
+
+| 操作系统 | 桌面版 | 命令行版（CLI） |
+|---|---|---|
+| macOS | macOS 13.0（Ventura）或更高版本 | macOS 13.0（Ventura）或更高版本 |
+| Windows | Windows 10 或更高版本 | Windows 10 或更高版本 |
+| Linux | 需要 GTK 4.14 或更高版本、Pango 和 Cairo（Ubuntu 24.04 LTS 以上，Debian 13 以上） | 无需 GTK 或图形界面 |
 
 ## 许可与致谢
 
