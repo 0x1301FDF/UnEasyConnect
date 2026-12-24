@@ -439,25 +439,31 @@ const (
 )
 
 func (c *controller) editorPane(cx *core.Scope) core.Node {
+	c.refresh.Get()
 	form := c.editor(cx)
 	form.CardStyleFunc = func() core.Style {
 		return core.Style{BorderWidth: 1, BorderColor: cx.Palette().Border, Background: cx.Palette().Surface}
 	}
-	return core.Scroll{Class: "flex-1", Children: []core.Node{form}}
+	return form
 }
 
 func (c *controller) window(cx *core.Scope) core.Node {
+	// Keep the scroll view mounted while the current profile and tab stay selected.
+	selected := core.NewMemo(cx, func() string { c.refresh.Get(); return c.path })
 	root := box("flex-1 flex-row bg-background border-t border-border", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
-		c.refresh.Get()
-		if c.overview.Get() || c.path == "" {
+		if c.overview.Get() || selected.Get() == "" {
+			c.refresh.Get()
 			return c.overviewPane(cx)
 		}
 		return box("flex-1",
 			box(headerClass+" px-6",
-				core.Dynamic(func(*core.Scope) core.Node { return c.sessionHeader(cx) })),
+				core.Dynamic(func(*core.Scope) core.Node { c.refresh.Get(); return c.sessionHeader(cx) })),
 			box("flex-1 px-6 py-5 gap-5",
-				core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.notice.Get(); return c.flow() }),
-				core.Dynamic(c.editorPane)),
+				core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.refresh.Get(); return c.flow() }),
+				core.Dynamic(func(*core.Scope) core.Node {
+					c.tab.Get()
+					return core.Scroll{TestID: "配置滚动区", Class: "flex-1", Children: []core.Node{core.Dynamic(c.editorPane)}}
+				})),
 			box(footerClass+" px-6 gap-3", core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
 				button("检测网关", false, c.locked, c.probeGateway), button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
 				button("保存配置", true, c.locked, func() { c.save() })))
