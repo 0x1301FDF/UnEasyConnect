@@ -39,14 +39,15 @@
 <use xlink:href="#server" transform="translate(370 44) rotate(5 60 35)" color="#64e6b7"/>
 <use xlink:href="#server" transform="translate(449 190) rotate(-4 60 35)" color="#b79aff"/>
 <use xlink:href="#server" transform="translate(449 322) rotate(4 60 35)" color="#ffb15b"/>
-<ellipse cx="151" cy="352" rx="125" ry="14" fill="#bdd8ff" stroke="none"/>
+<ellipse cx="138" cy="355" rx="113" ry="14" fill="#bdd8ff" stroke="none"/>
 <g transform="translate(35 166) rotate(-8 106 80)" stroke-width="4">
  <rect x="9" width="197" height="149" rx="16" fill="#2560da"/>
  <rect width="197" height="149" rx="16" fill="#589cff"/>
  <rect x="12" y="13" width="173" height="122" rx="8" fill="#f8fdff"/>
- <path d="M-18 148H220L235 165Q235 177 222 177H-6Q-18 177-18 165Z" fill="#316ef0"/>
- <path d="M0 148H206L234 164H-18Z" fill="#91c6ff"/>
- <path d="M79 155h42" stroke-width="5"/>
+ <path d="M194 165 206 148V155Q206 160 202 165L196 172Q191 178 181 178Z" fill="#2560da"/>
+ <path d="M-22 165H194Q194 178 181 178H-9Q-22 178-22 165Z" fill="#316ef0"/>
+ <path d="M0 148H206L194 165H-22Z" fill="#91c6ff"/>
+ <path d="M74 156.5h42" stroke-width="5"/>
  <path d="M31 43 48 26m-14 32 13-13" stroke="#c9e5ff" stroke-width="6"/>
  <g stroke="none" fill="#152948"><rect x="61" y="57" width="11" height="25" rx="6"/><rect x="126" y="57" width="11" height="25" rx="6"/></g>
  <path d="M82 88Q99 111 116 88" stroke-width="5"/>

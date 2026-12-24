@@ -9,7 +9,7 @@
       content="支持直连、SOCKS5 代理和 SSH 隧道的开源 VPN 客户端，可同时连接多个 VPN，适用于 macOS、Windows 和 Linux。"
     />
     <link rel="icon" href="logo.svg" />
-    <link rel="stylesheet" href="style.css?v=dc6b79540a" />
+    <link rel="stylesheet" href="style.css?v=143516ce9f" />
   </head>
   <body>
     <header>
@@ -20,6 +20,7 @@
           <a href="#flow">桌面版</a>
           <a href="#cli">命令行版</a>
           <a href="#multi">多 VPN 连接</a>
+          <a href="#otp">OTP 自由</a>
           <a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/CONFIGURATION.md">配置说明 ↗</a>
         </nav>
         <a class="github" href="https://github.com/NemoAlex/UnEasyConnect" aria-label="GitHub 仓库"
@@ -65,7 +66,7 @@
           </div>
           <img
             class="art"
-            src="network.svg"
+            src="network.svg?v=73280d1531"
             alt="一台电脑通过直连、SOCKS5 代理和 SSH 隧道同时连接三台 VPN 服务器"
           />
         </div>
@@ -194,6 +195,22 @@
             ><i></i>测试环境 <small>天融信 TopSAP</small><input type="checkbox" role="switch" checked
           /></label>
         </div>
+      </section>
+      <section class="wrap split" id="otp">
+        <div>
+          <h2>接入密码管理器，OTP 自由</h2>
+          <p>
+            密码无需写入配置文件。安装并授权 1Password、Bitwarden 或 pass 的命令行工具后，桌面版和命令行版都能读取账号和密码。
+          </p>
+          <p>
+            EasyConnect 或 aTrust 要求动态口令时，可从密码管理器获取六位验证码，也可用 TOTP 密钥在本机自动生成，或手动输入。
+          </p>
+          <div class="otp-links">
+            <a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/desktop/PASSWORD_MANAGERS.md">密码管理器配置指南 ↗</a>
+            <a href="https://github.com/NemoAlex/UnEasyConnect/blob/main/CONFIGURATION.md#导入-totp-链接">导入 TOTP 链接 ↗</a>
+          </div>
+        </div>
+        <img src="otp.svg" width="520" height="300" alt="" />
       </section>
       <section class="wrap portable">
         <div>

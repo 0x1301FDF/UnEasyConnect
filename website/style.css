@@ -50,7 +50,7 @@ nav,
   letter-spacing: -0.8px;
 }
 nav {
-  gap: 38px;
+  gap: 28px;
   font-weight: 500;
   font-size: 15px;
   margin-right: 7%;
@@ -217,16 +217,34 @@ h3 {
 }
 #multi {
   padding: 88px 0;
+}
+#multi,
+#otp {
   grid-template-columns: 44% 48%;
   gap: 8%;
 }
-#multi p {
+#multi p,
+#otp p {
   margin: 16px 0;
 }
 #multi a,
+.otp-links,
 output {
   color: var(--blue);
   font-weight: 600;
+}
+#otp {
+  margin-bottom: 88px;
+}
+#otp img {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: auto;
+}
+.otp-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
 }
 .demo {
   padding: 0 28px 12px;
@@ -299,15 +317,13 @@ footer .brand {
   .cards {
     gap: 12px;
   }
-  #multi {
+  #multi,
+  #otp {
     grid-template-columns: 44% 52%;
     gap: 4%;
   }
 }
-@media (max-width: 820px) {
-  .bar {
-    height: 68px;
-  }
+@media (max-width: 900px) {
   .brand {
     font-size: 19px;
     gap: 7px;
@@ -315,17 +331,23 @@ footer .brand {
   .brand img {
     width: 32px;
   }
-  nav {
-    display: none;
-  }
   .github {
     padding: 6px 11px;
     font-size: 13px;
     gap: 6px;
   }
+}
+@media (max-width: 820px) {
+  .bar {
+    height: 68px;
+  }
+  nav {
+    display: none;
+  }
   .split,
   .cards,
-  #multi {
+  #multi,
+  #otp {
     grid-template-columns: 1fr;
   }
   .wrap {
@@ -381,6 +403,21 @@ footer .brand {
   #multi {
     padding: 54px 0;
     gap: 30px;
+  }
+  #otp {
+    gap: 24px;
+    margin-bottom: 54px;
+  }
+  #otp img {
+    max-width: 360px;
+    margin: auto;
+  }
+  #otp h2 {
+    font-size: min(7vw, 27px);
+  }
+  .otp-links {
+    font-size: 14px;
+    column-gap: 16px;
   }
   .demo {
     padding: 0 16px 7px;

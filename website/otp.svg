@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300" fill="none" stroke="#152948" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <path id="star" d="M0-16Q2-2 14 0 2 2 0 16-2 2-14 0-2-2 0-16Z" fill="#ffda57" stroke-width="2.5"/>
+  </defs>
+  <path d="M34 168C22 97 93 13 194 32S334-7 428 50 510 237 406 256 302 245 217 268 45 247 34 168Z" fill="#e6f1ff" stroke="none"/>
+  <ellipse cx="135" cy="249" rx="98" ry="13" fill="#bfd9ff" stroke="none"/>
+  <path d="M158 83Q216 23 270 92M146 189Q198 289 279 206" stroke-dasharray="6 9" stroke-width="3"/>
+  <g transform="rotate(-9 126 154)">
+    <path d="M75 133V97a52 52 0 0 1 104 0v36h-23V97a29 29 0 0 0-58 0v36Z" fill="#89bcff"/>
+    <path d="M83 98a44 44 0 0 1 40-45" stroke="#edfaff" stroke-width="6"/>
+    <rect x="55" y="118" width="159" height="119" rx="25" fill="#24bf95"/>
+    <rect x="45" y="113" width="159" height="119" rx="25" fill="#72edc6"/>
+    <path d="M57 144q0-19 17-19h37" stroke="#c8ffec" stroke-width="7"/>
+    <path d="M93 155v14m61-14v14" stroke-width="10"/>
+    <path d="M108 187q15 20 31 0" stroke-width="5"/>
+    <path d="M77 182h8m76 0h8" stroke="#ff9c87" stroke-width="9"/>
+  </g>
+  <g transform="rotate(5 342 89)">
+    <rect x="235" y="58" width="221" height="65" rx="32.5" fill="#a58af5"/>
+    <rect x="235" y="52" width="221" height="65" rx="32.5" fill="#dfd2ff"/>
+    <g transform="rotate(45 272 84)">
+      <path d="M267 91a13 13 0 1 1 10 0v18h-10v-5h-6v-7h6Z" fill="#ffcf64" stroke-width="3"/>
+      <circle cx="272" cy="76" r="3.5" fill="#fff" stroke-width="2.5"/>
+    </g>
+    <path d="M313 85h119" stroke-dasharray="0 19" stroke-width="11"/>
+  </g>
+  <g transform="rotate(-5 339 189)">
+    <rect x="201" y="154" width="274" height="82" rx="19" fill="#619cff"/>
+    <rect x="201" y="147" width="274" height="82" rx="19" fill="#fff"/>
+    <circle cx="244" cy="188" r="19" stroke="#d9e8ff" stroke-width="6"/>
+    <path d="M244 169a19 19 0 1 1-17 27" stroke="#3067f6" stroke-width="6"/>
+    <path d="M244 179v10l7 4"/>
+    <text x="284" y="201" font-family="Menlo, Consolas, monospace" font-weight="700" font-size="37" letter-spacing="2" fill="#152948" stroke="none">628 419</text>
+    <circle cx="459" cy="225" r="24" fill="#72edc6"/>
+    <path d="m448 225 7 7 15-16" stroke-width="5"/>
+  </g>
+  <path d="m46 105-19-6m30-10L43 71m33 5-5-18" stroke="#3875f8" stroke-width="5"/>
+  <use href="#star" transform="translate(207 29) scale(.8)"/>
+  <use href="#star" transform="translate(477 56)"/>
+  <use href="#star" transform="translate(332 266) scale(.9)"/>
+</svg>
