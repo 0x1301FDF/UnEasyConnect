@@ -14,7 +14,7 @@ func (c *controller) probeGateway() {
 		return
 	}
 	path, revision := c.path, c.editorRevision
-	probe, err := c.file.PrepareSourceProbe(path, c.confirmSource)
+	probe, err := c.file.PrepareSourceProbe(path, c.manager.ConfirmSource)
 	if err != nil {
 		c.notice.Set(err.Error())
 		return

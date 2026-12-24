@@ -165,7 +165,9 @@ func start(app *core.Scope, dir string) *controller {
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
 	c.manager.CertificateUI = c
-	c.manager.ConfirmSource = c.confirmSource
+	// Desktop connections and probes use the configured sources directly.
+	// A nil callback would fall back to the CLI's terminal prompt.
+	c.manager.ConfirmSource = func(ctx context.Context, _, _ string) bool { return ctx.Err() == nil }
 	c.initProfiles(dir)
 	desktop.OnReopen(app, c.showOverview)
 	desktop.OnQuitRequest(app, func(q *desktop.QuitRequest) {

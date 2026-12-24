@@ -53,37 +53,52 @@ func TestFieldSources(t *testing.T) {
 	}
 }
 
-func TestSourceConfirmation(t *testing.T) {
+func TestDesktopReadsSourcesWithoutPrompt(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("in-process editor")
 	}
-	for _, action := range []string{"取消", "本次允许"} {
-		t.Run(action, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "test.yaml")
-			data := `vpn:
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.yaml")
+	data := `vpn:
   protocol: easyconnect
   server: https://example.invalid
   username: {env: TEST_NAME}
   password: {command: ["missing-program-for-source-test","with spaces"]}
 network: {mode: socks, socks_listen: "127.0.0.1:0"}
 `
-			t.Setenv("TEST_NAME", "hidden-value")
-			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-				t.Fatal(err)
-			}
-			var c *controller
-			app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir); c.connect(path) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
-			app.WaitUntil(3*time.Second, func() bool { return c.sessions[path] != nil && c.sessions[path].state == "等待确认字段来源" })
-			win := app.Surface("title:确认字段来源 · test")
-			if !strings.Contains(win.Dump(), "with spaces") || strings.Contains(win.Dump(), "hidden-value") {
-				t.Fatal("incorrect approval content")
-			}
-			win.Press(action)
-			app.WaitUntil(3*time.Second, func() bool { return !c.active() })
-			if strings.Contains(c.history[path], "hidden-value") || strings.Contains(c.history[path], "外部命令执行失败") != (action == "本次允许") {
-				t.Fatal("approval or redaction failed", c.history[path])
-			}
-		})
+	t.Setenv("TEST_NAME", "hidden-value")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
 	}
+	var c *controller
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir); c.connect(path) }, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.WaitUntil(3*time.Second, func() bool { return !c.active() })
+	if strings.Contains(c.history[path], "hidden-value") || !strings.Contains(c.history[path], "外部命令执行失败") {
+		t.Fatal("expected command execution without exposing credentials", c.history[path])
+	}
+}
+
+func TestProbeReadsSourcesWithoutPrompt(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("in-process editor")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe.yaml")
+	data := `vpn:
+  protocol: easyconnect
+  server: {command: ["missing-program-for-source-test"]}
+  username: demo
+  password: demo
+network: {mode: socks, socks_listen: "127.0.0.1:0"}
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		c := start(cx, dir)
+		c.load(path)
+		c.overview.Set(false)
+	}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Surface("title:UnEasyConnect").Press("检测网关")
+	app.Surface("title:网关检测 · probe").WaitFor("text:外部命令执行失败", 3*time.Second)
 }

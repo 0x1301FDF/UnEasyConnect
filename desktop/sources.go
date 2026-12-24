@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/client"
 )
@@ -159,47 +157,4 @@ func (c *controller) sourceSettings() core.Node {
 	}
 	list = append(list, ui.FormRow{Title: "其他字段来源", Detail: "按 YAML 字段路径配置，例如 network.dns.servers", Control: c.sourceButton("其他字段", "")})
 	return box("", list...)
-}
-
-func (c *controller) confirmSource(ctx context.Context, path, message string) bool {
-	result := make(chan bool, 1)
-	c.app.Post(func() {
-		if ctx.Err() != nil || c.quitting {
-			result <- false
-			return
-		}
-		session := c.sessions[path]
-		if session != nil {
-			session.state = "等待确认字段来源"
-			c.updateStatus()
-		}
-		var w *core.Window
-		w = c.openWindow(desktop.WindowOptions{Title: "确认字段来源 · " + c.name(path), Width: 620, Height: 380}, func(cx *core.Scope) core.Node {
-			accepted := false
-			stop := context.AfterFunc(ctx, func() { c.app.Post(func() { w.Close() }) })
-			cx.Cleanup(func() {
-				stop()
-				if session != nil && c.sessions[path] == session && session.state == "等待确认字段来源" {
-					if accepted {
-						session.state = "连接中"
-						c.updateStatus()
-					} else {
-						c.stop(path)
-					}
-				}
-				result <- accepted
-			})
-			cancel := func() { w.Close() }
-			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, cancel)
-			return box("flex-1 bg-background p-5 gap-4", text("确认本次连接使用的字段来源", "text-lg font-semibold"),
-				core.Scroll{Class: "flex-1", Children: []core.Node{core.Text{Content: message, Class: "text-sm", Selectable: core.SelectableOn}}},
-				box("flex-row justify-end gap-2", button("取消", false, nil, cancel), button("本次允许", true, nil, func() { accepted = true; w.Close() })))
-		})
-	})
-	select {
-	case <-ctx.Done():
-		return false
-	case ok := <-result:
-		return ok
-	}
 }
