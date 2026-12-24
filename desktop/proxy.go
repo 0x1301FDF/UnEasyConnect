@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/socks5"
 )
@@ -77,9 +78,9 @@ func timeoutSeconds(raw string) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%d.%09d", d/time.Second, d%time.Second), "0"), ".")
 }
 
-func (c *controller) outbound() ui.FormSection {
+func (c *controller) outbound(cx *core.Scope) ui.FormSection {
 	p := &c.proxy
-	form := section()
+	form := ui.FormSection{Title: "出站通道"}
 	if c.external("connection.transport", "connection.use_proxy") {
 		form.Children = append(form.Children, yamlRow("出站方式"))
 	} else if c.external("connection.proxy_url") {
@@ -92,17 +93,22 @@ func (c *controller) outbound() ui.FormSection {
 		}
 		if p.mode == "ssh" {
 			s := &c.file.Connection.SSH
-			form.Children = append(form.Children, c.yamlField("connection.ssh.host", "SSH 主机", &s.Host, "SSH Config 别名或主机名"),
-				ui.Collapsible{Text: "高级设置", Open: c.sshAdvanced.Get, OnOpenChange: c.sshAdvanced.Set, Content: section(
-					c.yamlField("connection.ssh.config_file", "SSH 配置文件", &s.ConfigFile, "可选，默认使用系统 OpenSSH 配置"),
-					c.yamlField("connection.ssh.executable", "SSH 可执行文件", &s.Executable, "可选，默认使用 ssh"))})
+			form.Children = append(form.Children,
+				c.yamlField(cx, "connection.ssh.host", "SSH 主机", &s.Host, "SSH Config 别名或主机名"),
+				disclosureRow(cx, "高级设置", c.sshAdvanced),
+				core.Show{When: c.sshAdvanced.Get, Then: func(cx *core.Scope) core.Node {
+					return core.Group{
+						c.yamlFileField(cx, "connection.ssh.config_file", "SSH 配置文件", "选择 SSH 配置文件", "~/.ssh", &s.ConfigFile, "可选，默认使用系统 OpenSSH 配置"),
+						c.yamlFileField(cx, "connection.ssh.executable", "SSH 可执行文件", "选择 SSH 可执行文件", "", &s.Executable, "可选，默认使用 ssh"),
+					}
+				}})
 		}
 		if p.mode == "socks5" {
 			form.Children = append(form.Children,
-				c.field("代理主机", &p.host, "IP 地址或域名", false),
-				c.field("代理端口", &p.port, "1080", false),
-				c.field("代理用户名", &p.username, "可选", false),
-				c.field("代理密码", &p.password, "可选", true))
+				c.field(cx, "代理主机", &p.host, "IP 地址或域名", false),
+				c.field(cx, "代理端口", &p.port, "1080", false),
+				c.field(cx, "代理用户名", &p.username, "可选", false),
+				c.field(cx, "代理密码", &p.password, "可选", true))
 		}
 	}
 	if c.external("connection.timeout") {

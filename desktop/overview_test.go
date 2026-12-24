@@ -41,11 +41,14 @@ func TestOverviewProfileStates(t *testing.T) {
 	w := app.Surface("title:UnEasyConnect")
 	checkIdle := func() {
 		t.Helper()
-		w.Find(`text:"未连接"`)
-		w.Find(`text:"3 个配置"`)
-		w.Find("text:EasyConnect · SOCKS5")
-		w.Find("text:aTrust · TUN")
-		w.Find("text:TopSAP · TUN")
+		if len(w.Query("text:连接概览")) != 2 {
+			t.Fatalf("expected 连接概览 in sidebar and header, got %d", len(w.Query("text:连接概览")))
+		}
+		for _, label := range []string{"EasyConnect · SOCKS5", "aTrust · TUN", "TopSAP · TUN"} {
+			if len(w.Query("text:" + label)) != 2 {
+				t.Fatalf("expected %q in sidebar and overview, got %d", label, len(w.Query("text:" + label)))
+			}
+		}
 		if w.Exists("text:未连接 ·") || w.Exists("text:全部断开") {
 			t.Fatal("idle overview shows a redundant group or disconnect action")
 		}
@@ -65,27 +68,25 @@ func TestOverviewProfileStates(t *testing.T) {
 		}
 		c.updateStatus()
 	})
-	w.Find("text:已连接 1 个 VPN")
+	w.WaitFor("id:content >> text:已连接", time.Second)
 	w.Find("text:未连接 · 2")
 	w.Find("text:全部断开")
-	if w.Exists("text:3 个配置") {
-		t.Fatal("idle count remains visible alongside the active session")
-	}
 	if nsgotest.Target() != "" {
 		w.Screenshot("overview-mixed")
 	} else {
 		w.Press("id:总部办公的更多操作")
-		if items := app.PopupMenu; len(items) != 4 || !items[0].Disabled || items[1].Disabled {
+		if items := app.PopupMenu; len(items) != 5 || !items[0].Disabled || items[1].Disabled || items[2].Disabled {
 			t.Fatalf("unexpected actions for active profile: %+v", items)
 		}
 		app.ChoosePopup("删除…")
 		w.Find("text:断开并删除")
 		w.Press("取消")
-		w.Find("text:已连接 1 个 VPN")
+		w.Find("text:全部断开")
 	}
 	w.Press("全部断开")
-	w.Find("text:1 个会话处理中")
+	w.WaitFor("id:content >> text:正在断开", time.Second)
 	app.Post(func() { c.finished(path, nil) })
+	w.WaitForGone("text:全部断开", time.Second)
 	checkIdle()
 }
 
@@ -110,12 +111,17 @@ func TestOverviewRouteLayout(t *testing.T) {
 	w.Find("text:系统路由 · 4 条")
 	checkColumn := func(indices ...int) {
 		t.Helper()
-		var lines []string
-		for _, i := range indices {
-			lines = append(lines, routes[i])
-		}
-		if got := w.Find("text:" + lines[0]).Text; got != strings.Join(lines, "\n") {
-			t.Fatalf("route column %v = %q", indices, got)
+		first := w.Find("text:" + routes[indices[0]]).Bounds()
+		prevY := first.Origin.Y
+		for _, i := range indices[1:] {
+			b := w.Find("text:" + routes[i]).Bounds()
+			if b.Origin.X != first.Origin.X {
+				t.Fatalf("route %s column x = %v, want %v", routes[i], b.Origin.X, first.Origin.X)
+			}
+			if b.Origin.Y <= prevY {
+				t.Fatalf("route %s y = %v should be below %v", routes[i], b.Origin.Y, prevY)
+			}
+			prevY = b.Origin.Y
 		}
 	}
 	checkColumn(0, 2)
@@ -141,9 +147,9 @@ func TestOverviewRouteLayout(t *testing.T) {
 		}
 	}
 	w.Press("展开全部")
-	checkColumn(0, 3, 5)
-	checkColumn(1, 4, 6)
-	checkColumn(2)
+	checkColumn(0, 3, 6)
+	checkColumn(1, 4)
+	checkColumn(2, 5)
 }
 
 func TestOverviewProfileActions(t *testing.T) {
@@ -171,18 +177,49 @@ func TestOverviewProfileActions(t *testing.T) {
 		t.Fatalf("unexpected duplicate: %v, %v", f.VPN.Protocol, err)
 	}
 	w.Press("id:更多操作")
-	want := []string{"重命名…", "创建副本…", "", "导入 YAML…", "在文件管理器中显示", "", "检查更新", aboutTitle}
-	if len(app.PopupMenu) != len(want) {
+	wantGlobal := []string{"导入 YAML…", "", "检查更新", aboutTitle}
+	if len(app.PopupMenu) != len(wantGlobal) {
 		t.Fatalf("unexpected sidebar menu: %+v", app.PopupMenu)
 	}
-	for i, label := range want {
+	for i, label := range wantGlobal {
 		if item := app.PopupMenu[i]; item.Label != label || item.Separator != (label == "") {
 			t.Fatalf("sidebar menu item %d = %+v, want %q", i, item, label)
+		}
+	}
+	w.Press("id:配置更多操作")
+	wantProfile := []string{"重命名…", "创建副本…", "在文件管理器中显示", "", "删除…"}
+	if len(app.PopupMenu) != len(wantProfile) {
+		t.Fatalf("unexpected profile menu: %+v", app.PopupMenu)
+	}
+	for i, label := range wantProfile {
+		if item := app.PopupMenu[i]; item.Label != label || item.Separator != (label == "") {
+			t.Fatalf("profile menu item %d = %+v, want %q", i, item, label)
 		}
 	}
 	app.ChoosePopup("创建副本…")
 	w.Press("取消")
 	w.Press("连接概览")
+	if w.Exists("id:配置更多操作") {
+		t.Fatal("selected profile menu button should hide on overview")
+	}
+	w.Press("id:切换搜索")
+	headerY := w.Find("text:我的配置").Bounds().Origin.Y
+	searchY := w.Find("id:搜索配置").Bounds().Origin.Y
+	profileY := w.Find("研发环境").Bounds().Origin.Y
+	if searchY <= headerY || searchY >= profileY {
+		t.Fatalf("search box y = %v should sit between header (%v) and profiles (%v)", searchY, headerY, profileY)
+	}
+	w.Type("id:搜索配置", "研发")
+	if len(w.Query("text:总部办公")) != 1 {
+		t.Fatal("sidebar search did not filter out non-matching profile")
+	}
+	if len(w.Query("text:研发环境")) != 2 {
+		t.Fatal("sidebar search hid matching profile")
+	}
+	w.Press("id:切换搜索")
+	if w.Exists("id:搜索配置") || len(w.Query("text:总部办公")) != 2 {
+		t.Fatal("closing sidebar search did not restore profiles")
+	}
 	w.Press("id:外出办公的更多操作")
 	app.ChoosePopup("删除…")
 	w.Press("取消")

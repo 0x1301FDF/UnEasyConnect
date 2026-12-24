@@ -1,6 +1,12 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +37,7 @@ func TestFieldSources(t *testing.T) {
 	w.Press("外部命令")
 	w.Type("id:来源内容", `["bw","get","password","Company VPN"]`)
 	w.Press("应用")
+	w.Find("text:bw get password Company VPN")
 	w.Press("id:TOTP 密钥来源")
 	w.Press("外部命令")
 	w.Type("id:来源内容", `["bw","get","totp","Company VPN"]`)
@@ -227,5 +234,121 @@ func TestGatewayDrafts(t *testing.T) {
 	f := save()
 	if f.VPN.Username != "demo" || f.VPN.Password != "example" || f.VPN.ATrust.DeviceID != id || f.VPN.ATrust.AuthDomain != "office" || f.VPN.TOTPSecret != "JBSWY3DPEHPK3PXP" {
 		t.Fatal("password draft")
+	}
+}
+
+func TestFilePickerFields(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses simulated file picker")
+	}
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client.key")
+	sshConfigPath := filepath.Join(dir, "ssh_config")
+	sshBinPath := filepath.Join(dir, "ssh-bin")
+	secretPath := filepath.Join(dir, "secret.txt")
+	for path, content := range map[string][]byte{
+		caPath:        pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		certPath:      pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		keyPath:       pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		sshConfigPath: []byte("Host exit-test\n  HostName 127.0.0.1\n"),
+		sshBinPath:    []byte("#!/bin/sh\n"),
+		secretPath:    []byte("top-secret\n"),
+	} {
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var nextPick string
+	var gotTitle string
+	a := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir) },
+		nsgotest.Storage(map[string]string{}),
+		nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	a.PickFiles = func(r nsgotest.FilePick) []core.File {
+		gotTitle = r.Title
+		if nextPick == "" {
+			return nil
+		}
+		return []core.File{{Path: nextPick}}
+	}
+
+	w := a.Surface("title:UnEasyConnect")
+	w.Press("id:添加配置")
+	w.Type("id:配置名称", "files")
+	w.Press("确定")
+	w.Type("id:网关地址", "https://vpn.example.com")
+	w.Type("id:用户名", "demo")
+
+	// Source dialog file picker.
+	w.Press("id:密码来源")
+	w.Press("文件")
+	nextPick = secretPath
+	w.Press("id:选择来源文件")
+	if gotTitle != "选择来源文件" {
+		t.Fatalf("source picker title = %q", gotTitle)
+	}
+	w.Press("应用")
+
+	// Gateway advanced certificate file pickers.
+	w.Press("高级设置")
+	nextPick = caPath
+	w.Press("id:选择CA 证书路径")
+	nextPick = certPath
+	w.Press("id:选择客户端证书")
+	nextPick = keyPath
+	w.Press("id:选择证书私钥")
+
+	w.Press("id:忽略网关证书错误")
+	if w.Enabled("id:选择CA 证书路径") {
+		t.Fatal("CA file picker must be disabled when ignoring certificate errors")
+	}
+	if !w.Enabled("id:选择客户端证书") || !w.Enabled("id:选择证书私钥") {
+		t.Fatal("client certificate pickers must remain enabled")
+	}
+	w.Press("id:忽略网关证书错误")
+
+	// SSH outbound file pickers.
+	w.Press("出站方式")
+	w.Press("SSH 隧道")
+	w.Type("id:SSH 主机", "exit-test")
+	w.Press("高级设置")
+	nextPick = sshConfigPath
+	w.Press("id:选择SSH 配置文件")
+	nextPick = sshBinPath
+	w.Press("id:选择SSH 可执行文件")
+
+	w.Press("保存配置")
+	w.Find("text:配置已保存")
+	saved, err := client.OpenProfile(filepath.Join(dir, "files.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Sources["vpn.password"].File != secretPath {
+		t.Fatalf("password file source = %+v, want %q", saved.Sources["vpn.password"], secretPath)
+	}
+	if saved.Connection.TLS.CA != caPath {
+		t.Fatalf("CA = %q, want %q", saved.Connection.TLS.CA, caPath)
+	}
+	if saved.VPN.EasyConnect == nil || saved.VPN.EasyConnect.Certificate.Cert != certPath || saved.VPN.EasyConnect.Certificate.Key != keyPath {
+		t.Fatalf("client cert = %+v", saved.VPN.EasyConnect)
+	}
+	if saved.Connection.SSH.ConfigFile != sshConfigPath || saved.Connection.SSH.Executable != sshBinPath {
+		t.Fatalf("ssh files = %+v", saved.Connection.SSH)
 	}
 }

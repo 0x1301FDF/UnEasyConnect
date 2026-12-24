@@ -2,6 +2,8 @@ package main
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -32,9 +34,210 @@ func (c *controller) changed() {
 	c.notice.Set("有未保存的修改")
 }
 
-func (c *controller) field(label string, value *string, hint string, secret bool) ui.FormField {
-	return ui.FormField{Title: label, Input: base.Input{TestID: label, DefaultValue: *value, Placeholder: hint, Masked: secret, Disabled: c.locked, NoAutoCorrect: true,
-		OnChange: func(s string) { *value = s; c.changed() }}}
+const fieldWidth core.Points = 340
+
+func inputControl(cx *core.Scope, in base.Input, width core.Length, disabled func() bool, trailing core.Node) core.View {
+	colors := ui.ColorsOf(cx)
+	focused := core.NewSignal(cx, false)
+	in.Disabled = disabled
+	in.NoAutoCorrect = true
+	in.OnFocus = func() { focused.Set(true) }
+	in.OnBlur = func() { focused.Set(false) }
+	in.Style = core.Style{
+		FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
+		Height: core.Pt(28), Padding: core.Symmetric(0, 10), FontSize: 13,
+	}
+	in.StyleFunc = func() core.Style {
+		return core.Style{
+			Color: colors.Text(), PlaceholderColor: colors.Faint(),
+			SelectionColor: cx.Palette().Selection, CaretColor: colors.Accent(),
+		}
+	}
+	children := []core.Node{in}
+	if trailing != nil {
+		children = append(children,
+			core.View{
+				Style:     core.Style{Width: core.Pt(1), Height: core.Pct(100), FlexShrink: core.NoShrink},
+				StyleFunc: ui.Filled(colors.Line),
+			},
+			trailing)
+	}
+	return core.View{
+		Style: core.Style{
+			Width: width, Height: core.Pt(30), CornerRadius: ui.RadiusControl,
+			BorderWidth: 1, Direction: core.Row, AlignItems: core.AlignCenter, Overflow: core.Hidden,
+		},
+		StyleFunc: func() core.Style {
+			st := core.Style{Background: colors.Field(), BorderColor: colors.FieldBorder()}
+			if focused.Get() {
+				st.BorderColor = colors.Accent()
+			}
+			if disabled != nil && disabled() {
+				st.Opacity = core.Alpha(0.55)
+			}
+			return st
+		},
+		Children: children,
+	}
+}
+
+func (c *controller) inputField(cx *core.Scope, label string, value *string, hint string, secret bool, disabled func() bool, trailing core.Node) ui.FormRow {
+	in := base.Input{
+		TestID: label, Label: label, DefaultValue: *value, Placeholder: hint, Masked: secret,
+		OnChange: func(s string) { *value = s; c.changed() },
+	}
+	return ui.FormRow{Title: label, Control: inputControl(cx, in, core.Pt(fieldWidth), disabled, trailing)}
+}
+
+func filePickerStart(current, profilePath, defaultDir string) string {
+	isDir := func(dir string) bool {
+		info, err := os.Stat(dir)
+		return err == nil && info.IsDir()
+	}
+	expand := func(p string) string {
+		if p == "~" || strings.HasPrefix(p, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				return filepath.Join(home, strings.TrimPrefix(p, "~"))
+			}
+		}
+		return p
+	}
+	if p := strings.TrimSpace(current); p != "" {
+		p = expand(p)
+		if !filepath.IsAbs(p) && profilePath != "" {
+			p = filepath.Join(filepath.Dir(profilePath), p)
+		}
+		if dir := filepath.Dir(p); isDir(dir) {
+			return dir
+		}
+	}
+	if defaultDir != "" {
+		if dir := expand(defaultDir); isDir(dir) {
+			return dir
+		}
+	}
+	if profilePath != "" {
+		if dir := filepath.Dir(profilePath); isDir(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
+func inputAddonButton(cx *core.Scope, label, testID, tip string, disabled func() bool, onPress func(), content core.Node) core.Node {
+	colors := ui.ColorsOf(cx)
+	btn := base.Button{
+		Label: label, TestID: testID, Disabled: disabled,
+		OnPress: func(core.PressEvent) {
+			if disabled != nil && disabled() {
+				return
+			}
+			onPress()
+		},
+		Style: core.Style{
+			Width: core.Pt(32), Height: core.Pct(100), FlexShrink: core.NoShrink,
+			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Disabled: &core.Style{Opacity: core.Alpha(0.4)},
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Hover:        &core.Style{Background: colors.Hover()},
+				Active:       &core.Style{Background: colors.Pressed()},
+				FocusVisible: ui.FocusRing(cx, 2),
+			}
+		},
+		Children: []core.Node{content},
+	}
+	if tip != "" {
+		return ui.Tooltip{
+			Text:    tip,
+			Style:   core.Style{Height: core.Pct(100), FlexShrink: core.NoShrink},
+			Trigger: btn,
+		}
+	}
+	return btn
+}
+
+func disclosureRow(cx *core.Scope, title string, open *core.Signal[bool]) core.Node {
+	colors := ui.ColorsOf(cx)
+	chevron := core.View{
+		Style: core.Style{FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			if open.Get() {
+				return core.Style{Transform: core.Transform{Rotate: 90}}
+			}
+			return core.Style{}
+		},
+		Children: []core.Node{ui.Icon(lucide.ChevronRight, 14, colors.Muted)},
+	}
+	return base.Button{
+		Label: title, Expanded: open.Get,
+		OnPress: func(core.PressEvent) { open.Set(!open.GetUntracked()) },
+		Style: core.Style{
+			Width: core.Pct(100), Height: core.Pt(40), Direction: core.Row,
+			AlignItems: core.AlignCenter, Gap: 4, Padding: core.Symmetric(0, 12),
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Color:        colors.Text(),
+				Hover:        &core.Style{Background: colors.Hover()},
+				Active:       &core.Style{Background: colors.Pressed()},
+				FocusVisible: ui.FocusRing(cx, 2),
+			}
+		},
+		Children: []core.Node{
+			core.Text{Content: title, Style: ui.TypeBody},
+			chevron,
+		},
+	}
+}
+
+func (c *controller) fileButton(cx *core.Scope, label, title, defaultDir string, current func() string, disabled func() bool, onPick func(string)) core.Node {
+	colors := ui.ColorsOf(cx)
+	return inputAddonButton(cx, "选择"+label, "选择"+label, "选择文件", disabled, func() {
+		profilePath := c.path
+		opts := core.PickFilesOptions{
+			Title:  title,
+			Button: "选择",
+			Start:  filePickerStart(current(), profilePath, defaultDir),
+		}
+		cx.PickFiles(opts, func(files []core.File, err error) {
+			if err != nil {
+				c.notice.Set(err.Error())
+				return
+			}
+			if len(files) == 0 || c.path != profilePath || (disabled != nil && disabled()) {
+				return
+			}
+			onPick(files[0].Path)
+		})
+	}, ui.Icon(lucide.FolderOpen, 14, colors.Muted))
+}
+
+func (c *controller) fileField(cx *core.Scope, label, title, defaultDir string, value *string, hint string, disabled func() bool) ui.FormRow {
+	val := core.NewSignal(cx, *value)
+	set := func(s string) {
+		*value = s
+		val.Set(s)
+		c.changed()
+	}
+	picker := c.fileButton(cx, label, title, defaultDir, func() string { return *value }, disabled, set)
+	in := base.Input{
+		TestID: label, Label: label, Value: val.Get, Placeholder: hint,
+		OnChange: set,
+	}
+	return ui.FormRow{Title: label, Control: inputControl(cx, in, core.Pt(fieldWidth), disabled, picker)}
+}
+
+func (c *controller) yamlFileField(cx *core.Scope, key, label, title, defaultDir string, value *string, hint string) core.Node {
+	if c.external(key) {
+		return yamlRow(label)
+	}
+	return c.fileField(cx, label, title, defaultDir, value, hint, c.locked)
+}
+
+func (c *controller) field(cx *core.Scope, label string, value *string, hint string, secret bool) ui.FormRow {
+	return c.inputField(cx, label, value, hint, secret, c.locked, nil)
 }
 
 func choiceRow(title string, get func() string, set func(string), disabled func() bool, options ...string) core.Node {
@@ -71,14 +274,21 @@ var aTrustLoginGroups = []struct {
 	{"官方客户端", []string{"one_key", "一键登录", "portal", "浏览器交接"}},
 }
 
-func (c *controller) gateway(cx *core.Scope) ui.FormSection {
+func (c *controller) gateway(cx *core.Scope) []ui.FormSection {
 	v := &c.file.VPN
 	protocol := c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP")
 	if c.external("vpn.protocol") {
 		protocol = yamlRow("VPN 类型")
 	}
-	form := section(protocol,
-		c.yamlField("vpn.server", "网关地址", &v.Server, "https://vpn.example.com"))
+	gatewayGroup := ui.FormSection{
+		Title: "网关与协议",
+		Children: []core.Node{
+			protocol,
+			c.yamlField(cx, "vpn.server", "网关地址", &v.Server, "https://vpn.example.com"),
+		},
+	}
+
+	authGroup := ui.FormSection{Title: "身份认证"}
 	if v.Protocol == "atrust" {
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
@@ -109,31 +319,33 @@ func (c *controller) gateway(cx *core.Scope) ui.FormSection {
 			}
 		}
 		if c.external("vpn.atrust.login_method") {
-			form.Children = append(form.Children, yamlRow("登录方式"))
+			authGroup.Children = append(authGroup.Children, yamlRow("登录方式"))
 		} else {
-			form.Children = append(form.Children,
+			authGroup.Children = append(authGroup.Children,
 				choiceRow("登录类别", func() string { return category }, setMethod, c.locked, categories...),
 				choiceRow("登录方式", func() string { return method }, setMethod, c.locked, methods...))
 		}
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
-		form.Children = append(form.Children, c.yamlField("vpn.username", "手机号", &v.Username, "手机号或区号-手机号"))
+		authGroup.Children = append(authGroup.Children, c.yamlField(cx, "vpn.username", "手机号", &v.Username, "手机号或区号-手机号"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
-		form.Children = append(form.Children, gatewayHint("用手机扫码并确认，客户端会自动继续登录。"))
+		authGroup.Children = append(authGroup.Children, gatewayHint("用手机扫码并确认，客户端会自动继续登录。"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
-		form.Children = append(form.Children, gatewayHint("请在高级设置中填写证书及私钥路径。"))
+		authGroup.Children = append(authGroup.Children, gatewayHint("请在高级设置中填写证书及私钥路径。"))
 	case v.Protocol == "atrust" && (v.ATrust.LoginMethod == "one_key" || v.ATrust.LoginMethod == "portal"):
-		form.Children = append(form.Children, gatewayHint("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。"))
+		authGroup.Children = append(authGroup.Children, gatewayHint("需要本机官方客户端使用同一网关。确认后通过本机服务交接登录状态。"))
 	case v.Protocol == "atrust" && v.ATrust.ScanLogin():
-		form.Children = append(form.Children, gatewayHint("连接时在本机浏览器扫码，确认后自动继续。自定义登录页按提示粘贴回调地址。"))
+		authGroup.Children = append(authGroup.Children, gatewayHint("连接时在本机浏览器扫码，确认后自动继续。自定义登录页按提示粘贴回调地址。"))
 	case v.Protocol == "atrust" && v.ATrust.BrowserLogin():
-		form.Children = append(form.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
+		authGroup.Children = append(authGroup.Children, gatewayHint("连接时在浏览器完成认证，再粘贴网关回调地址。"))
 	default:
-		form.Children = append(form.Children, c.sourceField("vpn.username", "用户名", &v.Username, "VPN 账号", false), c.sourceField("vpn.password", "密码", &v.Password, "输入密码", true))
+		authGroup.Children = append(authGroup.Children,
+			c.sourceField(cx, "vpn.username", "用户名", &v.Username, "VPN 账号", false),
+			c.sourceField(cx, "vpn.password", "密码", &v.Password, "输入密码", true))
 	}
 	if v.Protocol == "easyconnect" || v.Protocol == "atrust" {
-		form.Children = append(form.Children, c.totpField())
+		authGroup.Children = append(authGroup.Children, c.totpField(cx))
 	}
 	switch v.Protocol {
 	case "easyconnect":
@@ -141,64 +353,44 @@ func (c *controller) gateway(cx *core.Scope) ui.FormSection {
 			v.EasyConnect = &client.EasyConnectOptions{}
 		}
 	case "atrust":
-
 		if !c.handoff() {
-			form.Children = append(form.Children, c.yamlField("vpn.atrust.auth_domain", "认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择"))
+			authGroup.Children = append(authGroup.Children, c.yamlField(cx, "vpn.atrust.auth_domain", "认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择"))
 		}
-		form.Children = append(form.Children, c.yamlField("vpn.atrust.device_id", "设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用"))
+		authGroup.Children = append(authGroup.Children, c.yamlField(cx, "vpn.atrust.device_id", "设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用"))
 	case "topsec":
 		if v.Topsec == nil {
 			v.Topsec = &client.TopsecOptions{}
 		}
-		form.Children = append(form.Children, c.yamlField("vpn.topsec.device_id", "设备 ID", &v.Topsec.DeviceID, "留空自动生成并复用"))
+		authGroup.Children = append(authGroup.Children, c.yamlField(cx, "vpn.topsec.device_id", "设备 ID", &v.Topsec.DeviceID, "留空自动生成并复用"))
 	}
+
+	policyGroup := ui.FormSection{Title: "连接策略与安全"}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
-		form.Children = append(form.Children, gatewayHint("手机号登录需要手动输入短信验证码，断线后请手动连接。"))
+		policyGroup.Children = append(policyGroup.Children, gatewayHint("手机号登录需要手动输入短信验证码，断线后请手动连接。"))
 	case v.Protocol == "atrust" && (v.ATrust.BrowserLogin() || v.ATrust.LoginMethod == "cert" || v.ATrust.LoginMethod == "qrcode"):
-		form.Children = append(form.Children, gatewayHint("断线后请手动重新连接。"))
+		policyGroup.Children = append(policyGroup.Children, gatewayHint("断线后请手动重新连接。"))
 	case c.external("connection.reconnect"):
-		form.Children = append(form.Children, yamlRow("断线后自动重连"))
+		policyGroup.Children = append(policyGroup.Children, yamlRow("断线后自动重连"))
 	default:
 		conn := &c.file.Connection
 		reconnect := core.NewSignal(cx, conn.Reconnect == nil || *conn.Reconnect)
-		form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{
+		policyGroup.Children = append(policyGroup.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{
 			Label: "自动重连", TestID: "自动重连", Disabled: c.locked,
 			Checked:  reconnect.Get,
 			OnChange: func(on bool) { conn.Reconnect = &on; reconnect.Set(on); c.changed() },
 		}})
 	}
 
-	// Collapsible insets both the trigger and content by 2 pt. Match the 12 pt form inset.
-	advanced := c.gatewayAdvanced(cx)
-	advanced.Style.Margin.Left = -2
-	form.Children = append(form.Children, ui.Collapsible{
-		// The trigger adds 4 pt above and below its children in a 40 pt form row.
-		Trigger: []core.Node{core.View{
-			Style:    core.Style{MinHeight: core.Pt(32), JustifyContent: core.JustifyCenter, Padding: core.Edges{Left: 10}},
-			Children: []core.Node{core.Text{Content: "高级设置", Style: ui.TypeBody}},
-		}},
-		Text: "高级设置", Open: c.advanced.Get, OnOpenChange: c.advanced.Set, Content: advanced,
-	})
-	return form
-}
-
-func certificateField(field ui.FormField, detail string) core.Node {
-	children := []core.Node{field}
-	if detail != "" {
-		children = append(children, core.Text{Content: detail, Class: "text-text-muted", Style: core.Style{
-			FontSize: 11.5, LineHeight: 15, Padding: core.Edges{Left: 12, Right: 12, Bottom: 6},
+	policyGroup.Children = append(policyGroup.Children,
+		disclosureRow(cx, "高级设置", c.advanced),
+		core.Show{When: c.advanced.Get, Then: func(cx *core.Scope) core.Node {
+			return core.Group(c.gatewayAdvanced(cx))
 		}})
-	}
-	return core.View{Children: children, StyleFunc: func() core.Style {
-		if field.Input.Disabled() {
-			return core.Style{Opacity: core.Alpha(0.55)}
-		}
-		return core.Style{}
-	}}
+	return []ui.FormSection{gatewayGroup, authGroup, policyGroup}
 }
 
-func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
+func (c *controller) gatewayAdvanced(cx *core.Scope) []core.Node {
 	v := &c.file.VPN
 	form := section()
 	tls := &c.file.Connection.TLS
@@ -214,8 +406,8 @@ func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
 		c.pinChanged.Get()
 		return tls.Fingerprint != "" || c.external("connection.tls.fingerprint")
 	}
-	ca := c.field("CA 证书路径", &tls.CA, "可选，PEM 文件", false)
-	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() || pinned() }
+	caDisabled := func() bool { return c.locked() || ignoreErrors() || pinned() }
+	ca := c.fileField(cx, "CA 证书路径", "选择 CA 证书", "", &tls.CA, "可选，PEM 文件", caDisabled)
 	warning := func() string {
 		if c.verificationRequired() {
 			return "当前登录方式必须验证网关身份。"
@@ -256,7 +448,7 @@ func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
 	if c.external("connection.tls.ca") {
 		form.Children = append(form.Children, yamlRow("CA 证书路径"))
 	} else {
-		form.Children = append(form.Children, certificateField(ca, ""))
+		form.Children = append(form.Children, ca)
 	}
 	if v.ATrust != nil {
 		if _, ok := c.file.Sources["vpn.atrust.tunnel_fingerprints"]; ok {
@@ -296,12 +488,16 @@ func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
 			}, func(mode string) { *captcha = mode; c.changed(); c.redraw() }, c.locked, "auto", "自动", "text", "字符", "click", "点选"))
 		}
 		cert := &v.ATrust.Certificate
-		form.Children = append(form.Children, c.yamlField("vpn.atrust.client_certificate.cert", "客户端证书", &cert.Cert, "PEM 文件"), c.yamlField("vpn.atrust.client_certificate.key", "证书私钥", &cert.Key, "与证书同时填写"))
+		form.Children = append(form.Children,
+			c.yamlFileField(cx, "vpn.atrust.client_certificate.cert", "客户端证书", "选择客户端证书", "", &cert.Cert, "PEM 文件"),
+			c.yamlFileField(cx, "vpn.atrust.client_certificate.key", "证书私钥", "选择证书私钥", "", &cert.Key, "与证书同时填写"))
 	}
 	if v.EasyConnect != nil {
 		ec := v.EasyConnect
 		cert := &ec.Certificate
-		form.Children = append(form.Children, c.yamlField("vpn.easyconnect.client_certificate.cert", "客户端证书", &cert.Cert, "可选，PEM 文件"), c.yamlField("vpn.easyconnect.client_certificate.key", "证书私钥", &cert.Key, "与证书同时填写"))
+		form.Children = append(form.Children,
+			c.yamlFileField(cx, "vpn.easyconnect.client_certificate.cert", "客户端证书", "选择客户端证书", "", &cert.Cert, "可选，PEM 文件"),
+			c.yamlFileField(cx, "vpn.easyconnect.client_certificate.key", "证书私钥", "选择证书私钥", "", &cert.Key, "与证书同时填写"))
 		manual := core.NewSignal(cx, ec.HID != nil)
 		form.Children = append(form.Children, ui.FormRow{Title: "手动指定硬件特征码", Detail: "默认自动采集本机设备信息。", Control: ui.Switch{
 			Label: "手动指定硬件特征码", TestID: "手动指定硬件特征码", Disabled: func() bool { return c.locked() || c.external("vpn.easyconnect.hid") }, Checked: manual.Get,
@@ -314,19 +510,19 @@ func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
 				manual.Set(on)
 				c.changed()
 			},
-		}}, core.Show{When: manual.Get, Then: func(*core.Scope) core.Node {
+		}}, core.Show{When: manual.Get, Then: func(cx *core.Scope) core.Node {
 			hid := ec.HID
 			return core.Group{
-				c.yamlField("vpn.easyconnect.hid.id", "硬件特征码", &hid.ID, "1 至 5 组 32 位十六进制字符，连续填写"),
-				c.yamlField("vpn.easyconnect.hid.mac", "MAC 地址", &hid.MAC, "可选，如 02:00:00:00:00:01"),
-				c.yamlField("vpn.easyconnect.hid.hostname", "主机名", &hid.HostName, "可选，填写原文"),
+				c.yamlField(cx, "vpn.easyconnect.hid.id", "硬件特征码", &hid.ID, "1 至 5 组 32 位十六进制字符，连续填写"),
+				c.yamlField(cx, "vpn.easyconnect.hid.mac", "MAC 地址", &hid.MAC, "可选，如 02:00:00:00:00:01"),
+				c.yamlField(cx, "vpn.easyconnect.hid.hostname", "主机名", &hid.HostName, "可选，填写原文"),
 			}
 		}})
 	}
-	return form
+	return form.Children
 }
 
-func (c *controller) editor(cx *core.Scope) ui.FormSection {
+func (c *controller) editor(cx *core.Scope) []ui.FormSection {
 	n := &c.file.Network
 	switch c.tab.Get() {
 	case "本机接入":
@@ -335,30 +531,30 @@ func (c *controller) editor(cx *core.Scope) ui.FormSection {
 			modes = append(modes, "web", "网页应用")
 		}
 		if c.external("network.mode") {
-			return section(yamlRow("接入模式"))
+			return []ui.FormSection{{Title: "本机流量接入", Children: []core.Node{yamlRow("接入模式")}}}
 		}
-		form := section(c.choices("接入模式", &n.Mode, modes...))
+		form := ui.FormSection{Title: "本机流量接入", Children: []core.Node{c.choices("接入模式", &n.Mode, modes...)}}
 		if n.Mode == "web" {
 			form.Footer = "仅保持网页应用会话，不创建隧道。浏览器可能需要单独登录。"
-			return form
+			return []ui.FormSection{form}
 		}
 		if n.Mode == "socks" {
 			if n.SocksListen == "" && !c.external("network.socks_listen") {
 				n.SocksListen = "127.0.0.1:1081"
 			}
-			form.Children = append(form.Children, c.yamlField("network.socks_listen", "本地监听地址", &n.SocksListen, "127.0.0.1:1081"))
+			form.Children = append(form.Children, c.yamlField(cx, "network.socks_listen", "本地监听地址", &n.SocksListen, "127.0.0.1:1081"))
 			form.Footer = "端口填 0 可自动分配，例如 127.0.0.1:0。"
 		} else {
 			form.Footer = "连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。"
 		}
-		return form
+		return []ui.FormSection{form}
 	case "分流规则", "域名解析":
 		if n.Mode == "web" {
-			return section(text("网页应用使用浏览器的网络与 DNS 设置。", "text-sm"))
+			return []ui.FormSection{section(gatewayHint("网页应用使用浏览器的网络与 DNS 设置。"))}
 		}
 		return c.rules()
 	case "出站方式":
-		return c.outbound()
+		return []ui.FormSection{c.outbound(cx)}
 	}
 	return c.gateway(cx)
 }
@@ -367,7 +563,8 @@ func protocolName(protocol string) string {
 	return map[string]string{"easyconnect": "EasyConnect", "atrust": "aTrust", "topsec": "TopSAP"}[protocol]
 }
 
-func (c *controller) flow() core.Node {
+func (c *controller) flow(cx *core.Scope) core.Node {
+	colors, tints := ui.ColorsOf(cx), ui.TintsOf(cx)
 	n := &c.file.Network
 	mode, rules, summary := "SOCKS5", "域名解析", "DNS 与映射"
 	if n.Mode == "web" {
@@ -399,75 +596,210 @@ func (c *controller) flow() core.Node {
 	} else if c.proxy.mode == "ssh" {
 		out = "SSH"
 	}
-	// Keep each step's label and live summary inside the same hit target.
-	row := box("flex-row items-center gap-1")
+	// Cohesive pipeline tray: all steps are solid cards connected by directional arrows.
+	tray := core.View{
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+			Padding: core.All(7), CornerRadius: 12, BorderCurve: core.BorderCurveContinuous, BorderWidth: 1,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+		},
+	}
 	for i, item := range []struct {
 		name, detail string
-		icon         *core.SVG
+		icon         func() *core.SVG
 	}{
-		{"本机接入", mode, lucide.Monitor()},
-		{rules, summary, lucide.Route()},
-		{"出站方式", out, lucide.Network()},
-		{"VPN 网关", protocol, lucide.ShieldCheck()},
+		{"本机接入", mode, lucide.Monitor},
+		{rules, summary, lucide.Route},
+		{"出站方式", out, lucide.Network},
+		{"VPN 网关", protocol, lucide.ShieldCheck},
 	} {
 		if i == 1 && n.Mode == "web" {
 			continue
 		}
-		if i > 0 {
-			row.Children = append(row.Children, core.Icon{SVG: lucide.ArrowRight(), Class: "size-4 text-text-muted"})
+		if len(tray.Children) > 0 {
+			tray.Children = append(tray.Children, ui.Icon(lucide.ArrowRight, 14, colors.Faint))
 		}
-		selected := func() bool { return c.tab.Get() == item.name }
-		frame, ink := "border-border hover:bg-surface-hover", "text-text"
+		step := item
+		selected := func() bool { return c.tab.Get() == step.name }
+		iconBg := colors.Inset
+		iconFg := colors.Muted
+		titleFg := colors.Text
 		if selected() {
-			frame, ink = "border-accent bg-accent/5", "text-accent"
+			iconBg = tints.Accent
+			iconFg = colors.Accent
+			titleFg = colors.Accent
 		}
-		row.Children = append(row.Children, base.Button{
-			Label: item.name, Selected: selected, OnPress: func(core.PressEvent) { c.tab.Set(item.name) },
-			Class: "flex-1 h-20 items-center justify-center gap-2 border rounded-xl focus-visible:border-focus " + frame,
+		tray.Children = append(tray.Children, base.Button{
+			Label: step.name, Selected: selected, OnPress: func(core.PressEvent) { c.tab.Set(step.name) },
+			Style: core.Style{
+				FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
+				Padding: core.Symmetric(9, 11), CornerRadius: 8, BorderCurve: core.BorderCurveContinuous,
+				BorderWidth: 1,
+			},
+			StyleFunc: func() core.Style {
+				if selected() {
+					return core.Style{
+						Background: colors.Surface(), BorderColor: colors.Accent(),
+						OutlineWidth: 0.5, OutlineColor: colors.Accent(),
+						Shadows: []core.BoxShadow{{Offset: core.Point{Y: 2}, Blur: 8, Color: ui.Alpha(colors.Accent(), 0.14)}},
+					}
+				}
+				return core.Style{
+					Background: colors.Surface(), BorderColor: colors.Border(),
+					Hover: &core.Style{BorderColor: ui.Mix(colors.Border(), colors.Text(), 0.18)},
+				}
+			},
 			Children: []core.Node{
-				box("flex-row items-center gap-2", core.Icon{SVG: item.icon, Class: "size-4 " + ink}, text(item.name, "text-sm font-semibold "+ink)),
-				text(item.detail, "text-xs text-text-muted"),
+				core.View{
+					Style: core.Style{
+						Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 7, FlexShrink: core.NoShrink,
+						AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+					},
+					StyleFunc: ui.Filled(iconBg),
+					Children:  []core.Node{ui.Icon(step.icon, 15, iconFg)},
+				},
+				core.View{
+					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 1},
+					Children: []core.Node{
+						core.Text{Content: step.name, MaxLines: 1, Style: core.Style{FontSize: 13, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(titleFg)},
+						core.Text{Content: step.detail, MaxLines: 1, Style: core.Style{FontSize: 11.5}, StyleFunc: ui.Colored(colors.Muted)},
+					},
+				},
 			},
 		})
 	}
-	return row
+	return tray
 }
 
-const (
-	headerClass = "h-13 justify-center border-b border-border"
-	footerClass = "h-12 flex-row items-center border-t border-border"
-)
+func cardShadow(cx *core.Scope) []core.BoxShadow {
+	if cx.Dark() {
+		return []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 3, Color: core.RGBA(0x000000, 0.24)}}
+	}
+	return []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 2, Color: core.RGBA(0x0f172a, 0.04)}}
+}
 
 func (c *controller) editorPane(cx *core.Scope) core.Node {
 	c.refresh.Get()
-	form := c.editor(cx)
-	form.CardStyleFunc = func() core.Style {
-		return core.Style{BorderWidth: 1, BorderColor: cx.Palette().Border, Background: cx.Palette().Surface}
+	colors := ui.ColorsOf(cx)
+	sections := c.editor(cx)
+	nodes := make([]core.Node, 0, len(sections))
+	for _, form := range sections {
+		form.CardStyleFunc = func() core.Style {
+			return core.Style{BorderWidth: 1, BorderColor: colors.Border(), Background: colors.Surface(), Shadows: cardShadow(cx)}
+		}
+		nodes = append(nodes, form)
 	}
-	return form
+	return box("gap-4 pb-2", nodes...)
+}
+
+func (c *controller) lockedBanner(cx *core.Scope) core.Node {
+	colors, tints := ui.ColorsOf(cx), ui.TintsOf(cx)
+	return core.View{
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			Padding: core.Symmetric(7, 24), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Background:  tints.Up(),
+				BorderColor: ui.Mix(colors.Background(), colors.Up(), 0.28),
+			}
+		},
+		Children: []core.Node{
+			ui.Icon(lucide.Lock, 14, colors.Up),
+			ui.Text("此配置正在运行中，编辑已锁定。如需修改参数，请先断开连接。", 12, ui.Medium, colors.Up),
+		},
+	}
 }
 
 func (c *controller) window(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
 	// Keep the scroll view mounted while the current profile and tab stay selected.
 	selected := core.NewMemo(cx, func() string { c.refresh.Get(); return c.path })
-	root := box("flex-1 flex-row bg-background border-t border-border", c.sidebar(cx), core.Dynamic(func(*core.Scope) core.Node {
-		if c.overview.Get() || selected.Get() == "" {
-			c.refresh.Get()
-			return c.overviewPane(cx)
-		}
-		return box("flex-1",
-			box(headerClass+" px-6",
-				core.Dynamic(func(*core.Scope) core.Node { c.refresh.Get(); return c.sessionHeader(cx) })),
-			box("flex-1 px-6 py-5 gap-5",
-				core.Dynamic(func(*core.Scope) core.Node { c.tab.Get(); c.refresh.Get(); return c.flow() }),
-				core.Dynamic(func(*core.Scope) core.Node {
-					c.tab.Get()
-					return core.Scroll{TestID: "配置滚动区", Class: "flex-1", Children: []core.Node{core.Dynamic(c.editorPane)}}
-				})),
-			box(footerClass+" px-6 gap-3", core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
-				button("检测网关", false, c.locked, c.probeGateway), button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
-				button("保存配置", true, c.locked, func() { c.save() })))
-	}), core.Dynamic(func(*core.Scope) core.Node { return c.modal(cx) }))
+	isOverview := func() bool { return c.overview.Get() || selected.Get() == "" }
+
+	shell := ui.SidebarShell{
+		Variant: ui.SidebarShellInset,
+		ChromeStyle: func() core.Style {
+			if cx.Dark() {
+				return core.Style{Background: core.RGB(0x18191c)}
+			}
+			return core.Style{Background: core.RGB(0xeef0f4)}
+		},
+		DefaultWidth:  236,
+		Fixed:         true,
+		Sidebar:       c.sidebarContent(cx),
+		SidebarFooter: c.sidebarFooter(cx),
+		Header: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+			if isOverview() {
+				return c.overviewHeader(cx)
+			}
+			return c.editorHeader(cx)
+		})},
+		Actions: []core.Node{core.View{
+			Style: core.Style{Padding: core.Edges{Right: 12}, Direction: core.Row, AlignItems: core.AlignCenter},
+			Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+				if isOverview() {
+					return box("flex-row items-center gap-2", c.overviewActions(cx)...)
+				}
+				return c.editorActions(cx)
+			})},
+		}},
+		Content: []core.Node{
+			core.View{
+				Style:     core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink},
+				StyleFunc: ui.Filled(colors.Line),
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				if isOverview() {
+					c.refresh.Get()
+					return c.overviewPane(cx)
+				}
+				return box("flex-1 min-h-0",
+					core.Show{When: c.locked, Then: c.lockedBanner},
+					box("flex-1 min-h-0 px-6 py-4 gap-4",
+						core.Dynamic(func(cx *core.Scope) core.Node { c.tab.Get(); c.refresh.Get(); return c.flow(cx) }),
+						core.Dynamic(func(*core.Scope) core.Node {
+							c.tab.Get()
+							return core.Scroll{TestID: "配置滚动区", Class: "flex-1", Children: []core.Node{core.Dynamic(c.editorPane)}}
+						})),
+					core.View{
+						Style: core.Style{
+							Height: core.Pt(48), Direction: core.Row, AlignItems: core.AlignCenter,
+							Padding: core.Symmetric(0, 24), Gap: 10, Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink,
+						},
+						StyleFunc: func() core.Style {
+							return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+						},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+								Children: []core.Node{
+									core.Show{
+										When: func() bool { c.notice.Get(); return c.dirty && !c.locked() },
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												Style:     core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: ui.RadiusFull, FlexShrink: core.NoShrink},
+												StyleFunc: ui.Filled(colors.Warn),
+											}
+										},
+									},
+									core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
+								},
+							},
+							button("检测网关", false, c.locked, c.probeGateway),
+							button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
+							button("保存配置", true, c.locked, func() { c.save() }),
+						},
+					})
+			}),
+		},
+	}
+
+	root := box("flex-1", shell, core.Dynamic(func(*core.Scope) core.Node { return c.modal(cx) }))
 	root.OnFileDrop = func(uris []string) {
 		if len(uris) != 1 {
 			return

@@ -145,14 +145,31 @@ func TestTraySettings(t *testing.T) {
 			t.Fatalf("expected gateway certificate verification = %t", wantVerify)
 		}
 	}
-	window.Press("id:更多操作")
+	window.Press("id:配置更多操作")
 	app.ChoosePopup("重命名…")
 	window.Clear("id:配置名称")
 	window.Type("id:配置名称", "office")
 	window.Press("确定")
 	window.Press("office")
+	stepWidths := func() [4]core.Points {
+		return [4]core.Points{
+			window.Find("本机接入").Bounds().Size.Width,
+			window.Find("域名解析").Bounds().Size.Width,
+			window.Find("出站方式").Bounds().Size.Width,
+			window.Find("VPN 网关").Bounds().Size.Width,
+		}
+	}
+	before := stepWidths()
+	for i := 1; i < len(before); i++ {
+		if d := before[i] - before[0]; d < -1 || d > 1 {
+			t.Fatalf("flow step widths differ: %v", before)
+		}
+	}
 	window.Press("aTrust")
 	window.Find("text:认证域")
+	if after := stepWidths(); after != before {
+		t.Fatalf("flow step widths changed across protocols: %v -> %v", before, after)
+	}
 	if nsgotest.Target() != "" {
 		window.Screenshot("atrust-default")
 	}
@@ -257,12 +274,14 @@ func TestDeleteRunningProfile(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		app.Post(func() { c.sessions[path] = &connection{cancel: cancel, state: "已连接"}; c.updateStatus() })
 		app.WaitUntil(time.Second, func() bool { return c.status.Get() == "已连接 1 个 VPN" })
-		w.Press("id:删除配置")
+		w.Press("id:配置更多操作")
+		app.ChoosePopup("删除…")
 		w.Press("取消")
 		if ctx.Err() != nil {
 			t.Fatal("cancel stopped the session")
 		}
-		w.Press("id:删除配置")
+		w.Press("id:配置更多操作")
+		app.ChoosePopup("删除…")
 		w.Press("断开并删除")
 		if ctx.Err() == nil {
 			t.Fatal("session still running")
@@ -346,12 +365,14 @@ func TestIndependentConnections(t *testing.T) {
 	}
 	// Request deletion while disconnection is already in progress. The
 	// remaining connected count stays at one, even if cleanup fails.
-	w.Press("id:删除配置")
+	w.Press("id:配置更多操作")
+	app.ChoosePopup("删除…")
 	w.Press("断开并删除")
 	app.WaitUntil(time.Second, func() bool { return c.pendingDelete == b })
 	app.Post(func() { c.finished(b, errors.New("cleanup failed")) })
 	app.WaitUntil(time.Second, func() bool { return c.status.Get() == "已连接 1 个 VPN" && !c.locked() })
-	w.Press("id:删除配置")
+	w.Press("id:配置更多操作")
+	app.ChoosePopup("删除…")
 	w.Press("取消")
 	app.ClickTray("index:0", core.MouseButtonLeft)
 	w.Press("全部断开")
@@ -437,7 +458,9 @@ func TestOverviewTunnel(t *testing.T) {
 	info := client.TunnelInfo{Interface: "utun8", IP: netip.MustParseAddr("10.1.1.2"), DNS: []netip.Addr{netip.MustParseAddr("10.1.1.53")}, Routes: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}}
 	c.manager.OnProfile(path, "topsec", "https://vpn.example.com:8443/")
 	c.manager.OnTunnel(path, info)
-	w.Find("text:TopSAP")
+	if len(w.Query("text:TopSAP")) != 2 {
+		t.Fatalf("expected TopSAP in both sidebar and overview, got %d", len(w.Query("text:TopSAP")))
+	}
 	w.Find("text:vpn.example.com:8443")
 	w.Find("text:01:00:00")
 	app.Advance(time.Second)
@@ -473,8 +496,9 @@ func TestCompactOverviewFitsThreeTunnels(t *testing.T) {
 		t.Skip("simulated window geometry")
 	}
 	dir := t.TempDir()
+	var c *controller
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
-		c := start(cx, dir)
+		c = start(cx, dir)
 		for i := 1; i <= 3; i++ {
 			path := filepath.Join(dir, fmt.Sprintf("office-%d.yaml", i))
 			c.paths = append(c.paths, path)
@@ -489,7 +513,9 @@ func TestCompactOverviewFitsThreeTunnels(t *testing.T) {
 		c.updateStatus()
 	}, nsgotest.Storage(map[string]string{}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	w := app.Surface("title:UnEasyConnect")
-	w.Find("text:已连接 3 个 VPN")
+	if got := c.status.Get(); got != "已连接 3 个 VPN" {
+		t.Fatalf("status = %q, want 已连接 3 个 VPN", got)
+	}
 	last := w.Find("text:10.3.0.6/32")
 	bottom := last.Frame.Size.Height
 	for v := last; v != nil; v = v.Parent {

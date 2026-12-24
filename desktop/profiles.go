@@ -250,23 +250,28 @@ func (c *controller) duplicateItem(cx *core.Scope, path string) desktop.MenuItem
 	}}
 }
 
-func (c *controller) more(cx *core.Scope, at core.Point) {
-	path := c.path
-	if c.overview.GetUntracked() {
-		path = ""
-	}
+func (c *controller) profileMenu(cx *core.Scope, path string, at core.Point) {
+	unsaved := path == "" || (path == c.path && c.file.Path == "")
 	desktop.PopupMenu(cx, []desktop.MenuItem{
 		c.renameItem(path),
 		c.duplicateItem(cx, path),
-		{Separator: true},
-		{Label: "导入 YAML…", OnSelect: func() { c.pick(cx) }},
-		{Label: "在文件管理器中显示", Disabled: path == "" || c.file.Path == "", OnSelect: func() {
+		{Label: "在文件管理器中显示", Disabled: unsaved, OnSelect: func() {
 			desktop.RevealFile(cx, path, func(err error) {
 				if err != nil {
 					c.notice.Set(err.Error())
 				}
 			})
 		}},
+		{Separator: true},
+		{Label: "删除…", Disabled: path == "" || c.pendingDelete != "", OnSelect: func() {
+			c.profileDialog(path, "删除配置")
+		}},
+	}, at, nil)
+}
+
+func (c *controller) more(cx *core.Scope, at core.Point) {
+	desktop.PopupMenu(cx, []desktop.MenuItem{
+		{Label: "导入 YAML…", OnSelect: func() { c.pick(cx) }},
 		{Separator: true},
 		{Label: "检查更新", OnSelect: c.checkAndShowUpdate},
 		{Label: aboutTitle, OnSelect: c.showAbout},

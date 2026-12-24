@@ -3,11 +3,11 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/client"
@@ -30,54 +30,105 @@ func (c *controller) editProfile(cx *core.Scope, path string) {
 	})
 }
 
-func (c *controller) overviewPane(cx *core.Scope) core.Node {
-	// Read only when the overview or profile library changes, never on route updates.
+func (c *controller) overviewHeader(*core.Scope) core.Node {
+	return core.View{
+		Style:    core.Style{Padding: core.Edges{Left: 12}},
+		Children: []core.Node{text("连接概览", "text-base font-semibold")},
+	}
+}
+
+func (c *controller) overviewActions(cx *core.Scope) []core.Node {
+	return []core.Node{
+		ui.Button{Text: "全部日志", Icon: lucide.FileText, IconSize: 14, Variant: ui.ButtonOutline, OnPress: c.openLogs},
+		core.Show{When: c.active, Then: func(*core.Scope) core.Node {
+			return ui.Button{Text: "全部断开", Variant: ui.ButtonDanger, OnPress: func() { c.stopAll() }}
+		}},
+	}
+}
+
+func (c *controller) profileSummaries() map[string]profileSummary {
 	summaries := make(map[string]profileSummary, len(c.paths))
 	for _, path := range c.paths {
 		summaries[path] = c.profileSummary(path)
 	}
+	return summaries
+}
+
+func (c *controller) overviewPane(cx *core.Scope) core.Node {
+	// Read only when the overview or profile library changes, never on route updates.
+	summaries := c.profileSummaries()
+	colors := ui.ColorsOf(cx)
 	return box("flex-1",
-		box(headerClass+" px-6", box("flex-row items-center gap-2",
-			core.Text{ContentFunc: c.status.Get, Class: "text-xl font-bold"},
-			core.Show{When: func() bool { return len(c.paths) > 0 && !c.active() }, Then: func(*core.Scope) core.Node {
-				return text(fmt.Sprintf("%d 个配置", len(c.paths)), "text-sm text-text-muted")
-			}},
-			box("flex-1"),
-			button("全部日志", false, nil, c.openLogs),
-			core.Show{When: c.active, Then: func(cx *core.Scope) core.Node {
-				return ui.Button{Text: "全部断开", Variant: ui.ButtonGhost, TextStyle: core.Style{Color: cx.Palette().Danger}, OnPress: func() { c.stopAll() }}
-			}})),
 		core.Scroll{Class: "flex-1", Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			c.changes.Get()
 			if len(c.paths) == 0 {
-				return box("py-20 items-center justify-center gap-4", core.Icon{SVG: lucide.Shield(), Class: "size-12 text-accent"}, text("添加 VPN 配置", "text-xl font-semibold"), box("flex-row gap-2", button("新建配置", true, nil, func() { c.dialog.Set("新建配置") }), button("导入 YAML", false, nil, func() { c.pick(cx) })))
+				return box("py-20 px-6 items-center justify-center gap-3",
+					core.Image{Class: "size-16", Source: core.ImageSource{Data: appIcon}, ResizeMode: core.Contain},
+					text("添加 VPN 配置", "text-lg font-semibold"),
+					text("支持 EasyConnect、aTrust 与天融信 TopSAP，也可直接拖入 YAML 配置文件。", "text-xs text-text-muted"),
+					box("flex-row gap-2 pt-2",
+						button("新建配置", true, nil, func() { c.dialog.Set("新建配置") }),
+						button("导入 YAML", false, nil, func() { c.pick(cx) })))
 			}
 			idleCount := 0
-			list := box("px-6 py-4 gap-3")
-			idle := box("border border-border rounded-xl")
+			list := box("px-6 py-3 gap-2.5")
+			idle := core.View{
+				Style: core.Style{
+					CornerRadius: 12, BorderCurve: core.BorderCurveContinuous, BorderWidth: 1, Overflow: core.Hidden,
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{Background: colors.Surface(), BorderColor: colors.Border(), Shadows: cardShadow(cx)}
+				},
+			}
 			for _, path := range c.paths {
 				s := c.sessions[path]
-				row := c.profileRow(cx, path, summaries[path], s)
+				summary := summaries[path]
 				if s == nil {
 					idleCount++
 					if len(idle.Children) > 0 {
-						idle.Children = append(idle.Children, box("mx-4 h-px bg-border"))
+						idle.Children = append(idle.Children, core.View{
+							Style:     core.Style{Height: core.Pt(1), Margin: core.Edges{Left: 16, Right: 16}},
+							StyleFunc: ui.Filled(colors.Line),
+						})
 					}
-					idle.Children = append(idle.Children, row)
+					idle.Children = append(idle.Children, c.idleProfileRow(cx, path, summary))
 					continue
 				}
-				card := box("border border-border rounded-xl", row)
+				body := box("flex-1 min-w-0", c.activeProfileRow(cx, path, summary, s))
 				if s.state == "已连接" {
-					card.Children = append(card.Children, sessionInfo(cx, s))
-					if s.tunnel.IP.IsValid() {
-						card.Children = append(card.Children, tunnelDetails(cx, s))
+					if info := sessionInfo(cx, s); info != nil {
+						body.Children = append(body.Children, info)
 					}
+					if s.tunnel.IP.IsValid() {
+						body.Children = append(body.Children, tunnelDetails(cx, s))
+					}
+				}
+				card := core.View{
+					Style: core.Style{
+						Direction: core.Row, CornerRadius: 12, BorderCurve: core.BorderCurveContinuous,
+						BorderWidth: 1, Overflow: core.Hidden,
+					},
+					StyleFunc: func() core.Style {
+						return core.Style{Background: colors.Surface(), BorderColor: colors.Border(), Shadows: cardShadow(cx)}
+					},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Width: core.Pt(4), FlexShrink: core.NoShrink},
+							StyleFunc: func() core.Style {
+								if s.state == "已连接" {
+									return core.Style{Background: colors.Up()}
+								}
+								return core.Style{Background: colors.Warn()}
+							},
+						},
+						body,
+					},
 				}
 				list.Children = append(list.Children, card)
 			}
 			if idleCount > 0 {
 				if idleCount < len(c.paths) {
-					list.Children = append(list.Children, text(fmt.Sprintf("未连接 · %d", idleCount), "text-sm text-text-muted font-semibold"))
+					list.Children = append(list.Children, text(fmt.Sprintf("未连接 · %d", idleCount), "px-1 text-xs font-semibold text-text-muted"))
 				}
 				list.Children = append(list.Children, idle)
 			}
@@ -95,15 +146,40 @@ func iconAction(label string, icon func() *core.SVG, click func()) core.Node {
 	return ui.Tooltip{Text: label, Trigger: ui.Button{Icon: icon, Label: label, Variant: ui.ButtonGhost, OnPress: click}}
 }
 
-func stateBadge(state string) core.Node {
-	variant := ui.BadgeWarn
+func stateBadge(cx *core.Scope, state string) core.Node {
+	colors, tints := ui.ColorsOf(cx), ui.TintsOf(cx)
+	fg, bg := colors.Warn, tints.Warn
 	if state == "已连接" {
-		variant = ui.BadgeSuccess
+		fg, bg = colors.Up, tints.Up
 	}
-	return box("justify-center", ui.Badge{Text: state, Variant: variant})
+	return core.View{
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, AlignSelf: core.AlignCenter,
+			Gap: 5, Padding: core.Symmetric(2, 8), CornerRadius: ui.RadiusFull, FlexShrink: core.NoShrink,
+		},
+		StyleFunc: ui.Filled(bg),
+		Children: []core.Node{
+			core.View{
+				Style:     core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: ui.RadiusFull, FlexShrink: core.NoShrink},
+				StyleFunc: ui.Filled(fg),
+			},
+			ui.Text(state, 11.5, ui.Medium, fg),
+		},
+	}
 }
 
-type profileSummary struct{ protocol, mode string }
+func subtlePill(cx *core.Scope, label string) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		Style: core.Style{
+			Padding: core.Symmetric(2, 7), CornerRadius: 6, AlignSelf: core.AlignCenter, FlexShrink: core.NoShrink,
+		},
+		StyleFunc: ui.Filled(colors.Inset),
+		Children:  []core.Node{ui.Text(label, 11.5, ui.Regular, colors.Muted)},
+	}
+}
+
+type profileSummary struct{ protocol, mode, gateway string }
 
 func (c *controller) profileSummary(path string) profileSummary {
 	f := c.file
@@ -114,7 +190,15 @@ func (c *controller) profileSummary(path string) profileSummary {
 			return profileSummary{}
 		}
 	}
-	return profileSummary{protocolName(f.VPN.Protocol), map[string]string{"socks": "SOCKS5", "tun": "TUN", "web": "网页应用"}[f.Network.Mode]}
+	var host string
+	if u, err := url.Parse(f.VPN.Server); err == nil {
+		host = u.Host
+	}
+	return profileSummary{
+		protocol: protocolName(f.VPN.Protocol),
+		mode:     map[string]string{"socks": "SOCKS5", "tun": "TUN", "web": "网页应用"}[f.Network.Mode],
+		gateway:  host,
+	}
 }
 
 func (p profileSummary) label(s *connection) string {
@@ -141,49 +225,116 @@ func (c *controller) profileActions(cx *core.Scope, path string) core.Node {
 		Icon: lucide.Ellipsis, Label: label, TestID: label, Variant: ui.ButtonGhost, Ref: ref,
 		OnPress: func() {
 			ref.Measure(func(_, page core.Bounds, ok bool) {
-				if !ok {
-					return
+				if ok {
+					c.profileMenu(cx, path, page.Origin)
 				}
-				desktop.PopupMenu(cx, []desktop.MenuItem{
-					c.renameItem(path),
-					c.duplicateItem(cx, path),
-					{Separator: true},
-					{Label: "删除…", Disabled: c.pendingDelete != "", OnSelect: func() { c.profileDialog(path, "删除配置") }},
-				}, page.Origin, nil)
 			})
 		},
 	}}
 }
 
-func (c *controller) profileRow(cx *core.Scope, path string, summary profileSummary, s *connection) core.View {
-	row := box("flex-row items-center px-4 h-13 gap-2",
-		core.Text{Content: c.name(path), MaxLines: 1, Class: "text-base font-medium", Style: core.Style{FlexShrink: core.Shrink(1)}})
+const primaryActionWidth core.Points = 78
+
+func (c *controller) activeProfileRow(cx *core.Scope, path string, summary profileSummary, s *connection) core.View {
+	row := box("flex-row items-center px-4 py-2 gap-2",
+		core.Text{Content: c.name(path), MaxLines: 1, Class: "text-base font-semibold", Style: core.Style{FlexShrink: core.Shrink(1)}},
+		stateBadge(cx, s.state))
 	if label := summary.label(s); label != "" {
-		row.Children = append(row.Children, text(label, "text-sm text-text-muted"))
+		row.Children = append(row.Children, subtlePill(cx, label))
 	}
-	if s != nil {
-		row.Children = append(row.Children, stateBadge(s.state))
+	if s.gateway != "" {
+		colors := ui.ColorsOf(cx)
+		row.Children = append(row.Children, core.Text{
+			Content: s.gateway, MaxLines: 1, Selectable: core.SelectableOn,
+			Class:     "text-xs font-mono",
+			Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			StyleFunc: ui.Colored(colors.Faint),
+		})
 	}
 	const secondary = "opacity-60 hover:opacity-100 focus-within:opacity-100"
 	row.Children = append(row.Children, box("flex-1"),
 		box(secondary, iconAction("配置", lucide.Settings, func() { c.editProfile(cx, path) })),
 		box(secondary, iconAction("日志", lucide.FileText, func() { c.showLogs(path) })),
-		box(secondary, c.profileActions(cx, path)))
-	if s != nil {
-		row.Children = append(row.Children, ui.Button{Text: "断开连接", Variant: ui.ButtonGhost, TextStyle: core.Style{Color: cx.Palette().Danger}, Disabled: func() bool { return s.state == "正在断开" }, OnPress: func() { c.stop(path) }})
-	} else {
-		row.Children = append(row.Children, button("连接", true, func() bool { c.notice.Get(); return path == c.path && (c.dirty || c.file.Path == "") }, func() { c.connect(path) }))
-	}
+		box(secondary, c.profileActions(cx, path)),
+		ui.Button{
+			Text: "断开连接", Variant: ui.ButtonDanger,
+			Style:    core.Style{MinWidth: core.Pt(primaryActionWidth)},
+			Disabled: func() bool { return s.state == "正在断开" },
+			OnPress:  func() { c.stop(path) },
+		})
 	return row
 }
 
+func (c *controller) idleProfileRow(cx *core.Scope, path string, summary profileSummary) core.View {
+	colors := ui.ColorsOf(cx)
+	titleRow := box("flex-row items-center gap-2 min-w-0",
+		core.Text{Content: c.name(path), MaxLines: 1, Class: "text-sm font-medium", Style: core.Style{FlexShrink: core.Shrink(1)}})
+	if label := summary.label(nil); label != "" {
+		titleRow.Children = append(titleRow.Children, subtlePill(cx, label))
+	}
+	identity := box("flex-1 min-w-0 gap-0.5", titleRow)
+	if summary.gateway != "" {
+		identity.Children = append(identity.Children, core.Text{
+			Content: summary.gateway, MaxLines: 1, Class: "text-xs font-mono",
+			StyleFunc: ui.Colored(colors.Faint),
+		})
+	}
+	iconTile := core.View{
+		Style: core.Style{
+			Width: core.Pt(32), Height: core.Pt(32), CornerRadius: 8, BorderWidth: 1, FlexShrink: core.NoShrink,
+			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+		},
+		Children: []core.Node{ui.Icon(lucide.Shield, 15, colors.Muted)},
+	}
+	const secondary = "opacity-60 hover:opacity-100 focus-within:opacity-100"
+	actions := box("flex-row items-center gap-2",
+		box(secondary, iconAction("配置", lucide.Settings, func() { c.editProfile(cx, path) })),
+		box(secondary, iconAction("日志", lucide.FileText, func() { c.showLogs(path) })),
+		box(secondary, c.profileActions(cx, path)),
+		ui.Button{
+			Text: "连接", Variant: ui.ButtonPrimary,
+			Style:    core.Style{MinWidth: core.Pt(primaryActionWidth)},
+			Disabled: func() bool { c.notice.Get(); return path == c.path && (c.dirty || c.file.Path == "") },
+			OnPress:  func() { c.connect(path) },
+		})
+	return box("flex-row items-center px-4 py-2.5 gap-3", iconTile, identity, actions)
+}
+
+func telemetryCell(cx *core.Scope, title string, value core.Node) core.Node {
+	colors := ui.ColorsOf(cx)
+	return box("flex-1 min-w-0 gap-0.5",
+		ui.Text(title, 11, ui.Regular, colors.Muted),
+		value)
+}
+
 func sessionInfo(cx *core.Scope, s *connection) core.Node {
-	row := box("flex-row items-center gap-3",
-		core.Text{Content: s.gateway, Class: "flex-1 text-sm text-text-muted", MaxLines: 1, Selectable: core.SelectableOn})
+	colors := ui.ColorsOf(cx)
+	var cells []core.Node
 	if addr := s.listen; addr != "" {
-		row.Children = append(row.Children, button(addr+" · 复制", false, nil, func() { cx.SetClipboard(addr) }))
+		cells = append(cells, telemetryCell(cx, "本地代理", ui.Button{
+			Text: addr + " · 复制", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+			TextStyle: core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium, Color: colors.Accent()},
+			Style:     core.Style{AlignSelf: core.AlignStart, Margin: core.Edges{Left: -8}},
+			OnPress:   func() { cx.SetClipboard(addr) },
+		}))
 	} else if s.tunnel.IP.IsValid() {
-		row.Children = append(row.Children, text(s.tunnel.Interface, "text-sm"), text("虚拟 IP", "text-xs text-text-muted"), core.Text{Content: s.tunnel.IP.String(), Class: "text-sm font-mono", Selectable: core.SelectableOn})
+		monoVal := core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium}
+		cells = append(cells, telemetryCell(cx, "虚拟网卡 · IP", box("flex-row items-center gap-1.5 min-w-0",
+			core.Text{Content: s.tunnel.Interface, MaxLines: 1, Style: monoVal},
+			text("·", "text-xs text-text-muted"),
+			core.Text{Content: s.tunnel.IP.String(), MaxLines: 1, Selectable: core.SelectableOn, Style: monoVal})))
+		if len(s.tunnel.DNS) > 0 {
+			dns := make([]string, len(s.tunnel.DNS))
+			for i, ip := range s.tunnel.DNS {
+				dns[i] = ip.String()
+			}
+			cells = append(cells, telemetryCell(cx, "DNS", core.Text{
+				Content: strings.Join(dns, "  "), MaxLines: 1, Selectable: core.SelectableOn, Style: monoVal,
+			}))
+		}
 	}
 	if !s.connectedAt.IsZero() {
 		start := s.connectedAt
@@ -195,27 +346,54 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 			cx.AfterFunc(time.Second, tick)
 		}
 		tick()
-		row.Children = append(row.Children, core.Icon{SVG: lucide.Clock(), Class: "size-4 text-text-muted"}, core.Text{ContentFunc: elapsed.Get, Class: "font-mono text-sm"})
+		clockText := ui.Tabular(core.Text{ContentFunc: elapsed.Get, Style: core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium}})
+		cells = append(cells, telemetryCell(cx, "在线时长", clockText))
 	}
-	details := box("px-4 pb-3 gap-1", row)
-	if len(s.tunnel.DNS) > 0 {
-		dns := make([]string, len(s.tunnel.DNS))
-		for i, ip := range s.tunnel.DNS {
-			dns[i] = ip.String()
+
+	details := box("px-4 pb-2 gap-1.5")
+	if len(cells) > 0 {
+		strip := core.View{
+			Style: core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
+				Padding: core.Symmetric(5, 12), CornerRadius: 8, BorderWidth: 1,
+			},
+			StyleFunc: func() core.Style {
+				return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+			},
 		}
-		details.Children = append(details.Children, box("flex-row gap-3", text("DNS", "text-xs text-text-muted"), core.Text{Content: strings.Join(dns, "    "), Class: "flex-1 font-mono text-xs", Selectable: core.SelectableOn}))
+		for i, cell := range cells {
+			if i > 0 {
+				strip.Children = append(strip.Children, core.View{
+					Style:     core.Style{Width: core.Pt(1), Height: core.Pt(26), FlexShrink: core.NoShrink},
+					StyleFunc: ui.Filled(colors.Line),
+				})
+			}
+			strip.Children = append(strip.Children, cell)
+		}
+		details.Children = append(details.Children, strip)
 	}
 	if len(s.webApps) > 0 && s.state == "已连接" {
 		show := core.NewSignal(cx, false)
 		details.Children = append(details.Children, core.Dynamic(func(cx *core.Scope) core.Node {
-			list := box("gap-1", ui.Button{Text: fmt.Sprintf("网页应用 · %d", len(s.webApps)), Variant: ui.ButtonGhost, OnPress: func() { show.Set(!show.GetUntracked()) }})
+			list := box("gap-1", ui.Button{
+				Text: fmt.Sprintf("网页应用 · %d", len(s.webApps)), Variant: ui.ButtonGhost,
+				Style:   core.Style{AlignSelf: core.AlignStart},
+				OnPress: func() { show.Set(!show.GetUntracked()) },
+			})
 			if show.Get() {
 				for _, app := range s.webApps {
-					list.Children = append(list.Children, box("flex-row items-center gap-2", text(app.Name, "text-sm font-semibold"), core.Text{Content: app.Address, Class: "flex-1 text-xs", MaxLines: 1, Selectable: core.SelectableOn}, button("浏览器打开", false, nil, func() { cx.OpenURL(app.Address, nil) })))
+					a := app
+					list.Children = append(list.Children, box("flex-row items-center gap-2 px-1",
+						text(a.Name, "text-sm font-semibold"),
+						core.Text{Content: a.Address, Class: "flex-1 text-xs font-mono text-text-muted", MaxLines: 1, Selectable: core.SelectableOn},
+						button("浏览器打开", false, nil, func() { cx.OpenURL(a.Address, nil) })))
 				}
 			}
 			return list
 		}))
+	}
+	if len(details.Children) == 0 {
+		return nil
 	}
 	return details
 }
@@ -223,33 +401,103 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 func tunnelDetails(cx *core.Scope, s *connection) core.Node {
 	routes := s.tunnel.Routes
 	const limit = 6
+	const chipLimit = 30
+	colors := ui.ColorsOf(cx)
 	expanded := core.NewSignal(cx, s.expanded)
 	return core.Dynamic(func(*core.Scope) core.Node {
-		n := len(routes)
-		heading := box("flex-row items-center gap-2", core.Icon{SVG: lucide.Route(), Class: "size-4 text-text-muted"}, text(fmt.Sprintf("系统路由 · %d 条", n), "flex-1 text-sm font-semibold"))
-		if n > limit {
-			label := "收起"
+		total := len(routes)
+		n := total
+		heading := box("flex-row items-center gap-2",
+			core.Icon{SVG: lucide.Route(), Class: "size-3.5 text-text-muted"},
+			text(fmt.Sprintf("系统路由 · %d 条", total), "flex-1 text-xs font-semibold text-text-muted"))
+		if total > limit {
+			label, caption := "收起", "收起"
 			if !expanded.Get() {
 				n = limit
 				label = "展开全部"
+				caption = fmt.Sprintf("展开全部 (+%d)", total-limit)
 			}
-			heading.Children = append(heading.Children, ui.Button{Text: label, Variant: ui.ButtonGhost, OnPress: func() { s.expanded = !s.expanded; expanded.Set(s.expanded) }})
+			heading.Children = append(heading.Children, ui.Button{
+				Text: caption, Label: label, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+				TextStyle: core.Style{FontSize: 11.5, Color: colors.Muted()},
+				OnPress:   func() { s.expanded = !s.expanded; expanded.Set(s.expanded) },
+			})
 		}
 		if n > 0 {
-			heading.Children = append(heading.Children, iconAction("复制路由", lucide.Copy, func() {
-				lines := make([]string, len(routes))
-				for i, r := range routes {
-					lines[i] = r.String()
-				}
-				cx.SetClipboard(strings.Join(lines, "\n"))
-			}))
+			heading.Children = append(heading.Children, ui.Button{
+				Text: "复制", Label: "复制路由", Icon: lucide.Copy, IconSize: 12.5,
+				Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+				TextStyle: core.Style{FontSize: 11.5, Color: colors.Muted()},
+				Tint:      colors.Muted,
+				OnPress: func() {
+					lines := make([]string, len(routes))
+					for i, r := range routes {
+						lines[i] = r.String()
+					}
+					cx.SetClipboard(strings.Join(lines, "\n"))
+				},
+			})
 		}
-		details := box("border-t border-border mx-4 pt-1 pb-2 gap-1", heading)
+		details := core.View{
+			Style: core.Style{
+				Margin: core.Edges{Left: 16, Right: 16, Bottom: 8}, Padding: core.Edges{Top: 4},
+				Borders: core.Edges{Top: 1}, Gap: 4,
+			},
+			StyleFunc: func() core.Style { return core.Style{BorderColor: colors.Line()} },
+			Children:  []core.Node{heading},
+		}
 		if n > 0 {
-			details.Children = append(details.Children, routeGrid(routes[:n]))
+			if n <= chipLimit {
+				details.Children = append(details.Children, routeChips(cx, routes[:n]))
+			} else {
+				details.Children = append(details.Children, core.View{
+					Style: core.Style{
+						Padding: core.Symmetric(5, 12), CornerRadius: 8, BorderWidth: 1,
+					},
+					StyleFunc: func() core.Style {
+						return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+					},
+					Children: []core.Node{routeGrid(routes[:n])},
+				})
+			}
 		}
 		return details
 	})
+}
+
+func routeChips(cx *core.Scope, routes []netip.Prefix) core.View {
+	colors := ui.ColorsOf(cx)
+	cols := 3
+	if len(routes) == 4 {
+		cols = 2
+	}
+	grid := core.View{Style: core.Style{Gap: 5}}
+	for start := 0; start < len(routes); start += cols {
+		row := core.View{Style: core.Style{Direction: core.Row, Gap: 6}}
+		end := min(start+cols, len(routes))
+		for _, route := range routes[start:end] {
+			row.Children = append(row.Children, core.View{
+				Style: core.Style{
+					FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
+					Padding: core.Symmetric(3, 10), CornerRadius: 6, BorderWidth: 1,
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{Background: colors.Inset(), BorderColor: colors.Line()}
+				},
+				Children: []core.Node{core.Text{
+					Content: route.String(), MaxLines: 1, Selectable: core.SelectableOn,
+					Style: core.Style{FontFamily: ui.Mono, FontSize: 12},
+				}},
+			})
+		}
+		for pad := end - start; pad < cols; pad++ {
+			row.Children = append(row.Children, core.View{
+				Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+			})
+		}
+		grid.Children = append(grid.Children, row)
+	}
+	return grid
 }
 
 func routeGrid(routes []netip.Prefix) core.View {
@@ -269,7 +517,7 @@ func routeGrid(routes []netip.Prefix) core.View {
 	for _, lines := range columns {
 		if len(lines) > 0 {
 			grid.Children = append(grid.Children, core.Text{
-				Content: strings.Join(lines, "\n"), Class: "min-w-40 text-sm font-mono", Selectable: core.SelectableOn,
+				Content: strings.Join(lines, "\n"), Class: "min-w-40 text-xs font-mono", Selectable: core.SelectableOn,
 			})
 		}
 	}

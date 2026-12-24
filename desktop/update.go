@@ -250,7 +250,7 @@ func (c *controller) updateIcon(cx *core.Scope) core.Node {
 		label = s.message
 	}
 	return ui.Tooltip{Text: label, Trigger: ui.Button{
-		Icon: lucide.CircleArrowDown, IconSize: 20, Variant: ui.ButtonGhost,
+		Icon: lucide.CircleArrowDown, IconSize: 16, Side: 26, Variant: ui.ButtonGhost,
 		Tint:  func() core.Color { return cx.Palette().Accent },
 		Label: label, TestID: "下载更新", OnPress: c.showUpdate,
 	}}
