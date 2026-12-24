@@ -43,6 +43,20 @@ func statusDot(cx *core.Scope, state func() string) core.Node {
 	}
 }
 
+func windowsSidebarBrand(cx *core.Scope) core.Node {
+	// SidebarActions follows a flexible spacer. Anchor the brand to the leading edge.
+	return core.View{
+		Style: core.Style{
+			Position: core.Absolute, Left: core.Pt(14), Top: core.Pt(0), Bottom: core.Pt(0),
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, PointerEvents: core.PointerEventsNone,
+		},
+		Children: []core.Node{
+			core.Image{TestID: "应用图标", Class: "size-6", Source: core.ImageSource{Data: appIcon}, ResizeMode: core.Contain},
+			ui.Text(appName, 15, ui.Semibold, ui.ColorsOf(cx).Text),
+		},
+	}
+}
+
 func (c *controller) sidebarContent(cx *core.Scope, summaries func() map[string]profileSummary) []core.Node {
 	search := core.NewSignal(cx, "")
 	showSearch := core.NewSignal(cx, false)
@@ -245,6 +259,10 @@ func (c *controller) sidebarContent(cx *core.Scope, summaries func() map[string]
 func (c *controller) sidebarFooter(cx *core.Scope) []core.Node {
 	more := &core.Ref{}
 	colors := ui.ColorsOf(cx)
+	version := currentVersion()
+	if cx.Env().OS() != core.OSWindows {
+		version = appName + " " + version
+	}
 	return []core.Node{core.View{
 		Style: core.Style{
 			FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
@@ -256,7 +274,7 @@ func (c *controller) sidebarFooter(cx *core.Scope) []core.Node {
 		},
 		Children: []core.Node{
 			core.Text{
-				Content: appName + " " + currentVersion(), MaxLines: 1,
+				Content: version, MaxLines: 1,
 				Style:     core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: 11.5},
 				StyleFunc: ui.Colored(colors.Faint),
 			},

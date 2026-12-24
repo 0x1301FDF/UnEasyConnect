@@ -735,19 +735,40 @@ func (c *controller) window(cx *core.Scope) core.Node {
 	selected := core.NewMemo(cx, func() string { c.refresh.Get(); return c.path })
 	isOverview := func() bool { return c.overview.Get() || selected.Get() == "" }
 	summaries := c.profileSummaries(cx)
+	windows := cx.Env().OS() == core.OSWindows
+	hasCaptionButtons := func() bool { return windows && cx.Env().TitleBar().Right > 0 }
+	var sidebarActions []core.Node
+	var captionDivider core.Node
+	if windows {
+		sidebarActions = []core.Node{windowsSidebarBrand(cx)}
+		captionDivider = core.Show{When: hasCaptionButtons, Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID:    "窗口按钮分隔线",
+				Style:     core.Style{Position: core.Absolute, Right: core.Pt(0), Width: core.Pt(1), Height: core.Pt(18)},
+				StyleFunc: ui.Filled(colors.Border),
+			}
+		}}
+	}
 
 	shell := ui.SidebarShell{
 		Variant: ui.SidebarShellInset,
 		ChromeStyle: func() core.Style {
+			style := core.Style{Background: core.RGB(0xeef0f4)}
 			if cx.Dark() {
-				return core.Style{Background: core.RGB(0x18191c)}
+				style.Background = core.RGB(0x18191c)
 			}
-			return core.Style{Background: core.RGB(0xeef0f4)}
+			// Windows caption buttons stay at the window edge instead of
+			// following SidebarShellInset's 5-point top margin.
+			if hasCaptionButtons() {
+				style.Margin.Top = -5
+			}
+			return style
 		},
-		DefaultWidth:  236,
-		Fixed:         true,
-		Sidebar:       c.sidebarContent(cx, summaries),
-		SidebarFooter: c.sidebarFooter(cx),
+		DefaultWidth:   236,
+		Fixed:          true,
+		SidebarActions: sidebarActions,
+		Sidebar:        c.sidebarContent(cx, summaries),
+		SidebarFooter:  c.sidebarFooter(cx),
 		Header: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			if isOverview() {
 				return c.overviewHeader(cx)
@@ -761,7 +782,7 @@ func (c *controller) window(cx *core.Scope) core.Node {
 					return box("flex-row items-center gap-2", c.overviewActions(cx)...)
 				}
 				return c.editorActions(cx)
-			})},
+			}), captionDivider},
 		}},
 		Content: []core.Node{
 			core.View{

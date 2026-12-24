@@ -10,8 +10,52 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/ui"
 	"uneasyconnect/internal/client"
 )
+
+func TestWindowHeaderByPlatform(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated desktop caption buttons")
+	}
+	for _, platform := range []core.OS{core.OSWindows, core.OSMacOS, core.OSLinux} {
+		t.Run(string(platform), func(t *testing.T) {
+			dir := t.TempDir()
+			app := nsgotest.StartApp(t, func(cx *core.Scope) { start(cx, dir) },
+				nsgotest.Storage(map[string]string{}),
+				nsgotest.Environment(core.Environment{OS: platform, Idiom: core.IdiomDesktop}))
+			caption := core.Edges{Top: ui.HeaderHeight, Right: 112}
+			if platform == core.OSMacOS {
+				caption.Left, caption.Right = 80, 0
+			}
+			app.SetWindowEnvironment(appName, func(e *core.Environment) { e.TitleBar = caption })
+			w := app.Surface("title:" + appName)
+			if platform != core.OSWindows {
+				if w.Exists("id:应用图标") || w.Exists("id:sidebar-header >> text:"+appName) || w.Exists("id:窗口按钮分隔线") {
+					t.Fatal("unexpected Windows header")
+				}
+				w.Find("id:sidebar-footer >> text:" + appName + " " + currentVersion())
+				if top := w.Find("id:content-header").Bounds().Origin.Y; top != 5 {
+					t.Fatalf("lost the original header inset: %v", top)
+				}
+				return
+			}
+
+			w.Find("id:sidebar-footer >> " + currentVersion())
+			for _, selector := range []string{"id:sidebar-header >> id:应用图标", "id:sidebar-header >> text:" + appName,
+				"id:content-header >> text:连接概览", "id:content-header >> text:全部日志", "id:窗口按钮分隔线"} {
+				b := w.Find(selector).Bounds()
+				if center := b.Origin.Y + b.Size.Height/2; center != caption.Top/2 {
+					t.Errorf("%s center = %v, want caption center %v", selector, center, caption.Top/2)
+				}
+			}
+			app.SetWindowEnvironment(appName, func(e *core.Environment) { e.TitleBar = core.Edges{} })
+			if w.Exists("id:窗口按钮分隔线") {
+				t.Fatal("caption divider visible without window controls")
+			}
+		})
+	}
+}
 
 func TestWindowsConnectionLayout(t *testing.T) {
 	if nsgotest.Target() != "" {
@@ -71,6 +115,11 @@ func TestWindowsConnectionLayout(t *testing.T) {
 		copyButton := w.Find("id:content-header >> text:" + addr + " · 复制").Bounds()
 		if title.Size.Width < 60 || right(title) > status.Origin.X || right(status) > copyButton.Origin.X {
 			t.Fatalf("clipped title or status at width %v: %v %v %v", width, title, status, copyButton)
+		}
+		disconnect := w.Find("id:content-header >> text:断开连接").Parent.Bounds()
+		divider := w.Find("id:窗口按钮分隔线").Bounds()
+		if right(disconnect) >= divider.Origin.X || right(divider) >= width-112 || disconnect.Origin.Y+disconnect.Size.Height/2 != ui.HeaderHeight/2 {
+			t.Fatalf("misaligned editor actions at width %v: %v %v", width, disconnect, divider)
 		}
 	}
 	w.Find("id:content-header >> text:EasyConnect · SOCKS5")
