@@ -40,7 +40,64 @@ func (cfg *Config) challenge(ctx context.Context, ch easyconnect.Challenge) (ans
 		}
 		return answer, err
 	}
+	if answer, err, handled := cfg.promptCaptchaInBrowser(ctx, ch); handled {
+		if err != nil {
+			return "", &stopReconnectError{err}
+		}
+		return answer, nil
+	}
+	if cfg.captchaWeb != nil {
+		cfg.captchaWeb.notifyTerminalStep(ch.Kind)
+	}
 	return authenticationChallenge(ctx, ch)
+}
+
+func (cfg *Config) promptCaptchaInBrowser(ctx context.Context, ch easyconnect.Challenge) (string, error, bool) {
+	if ch.Kind != "captcha" && ch.Kind != "click-captcha" {
+		return "", nil, false
+	}
+	if useTerminalCaptcha(ctx) {
+		return "", nil, false
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err, true
+	}
+	if !isInteractiveTerminal() {
+		return "", nil, false
+	}
+	if cfg.captchaWeb == nil {
+		cs, err := startCaptchaServer()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "启动本地验证码页面失败，改为终端输入：", err)
+			return "", nil, false
+		}
+		cfg.captchaWeb = cs
+		prefix := ""
+		if s, ok := ctx.Value(sessionKey{}).(*session); ok {
+			prefix = "[" + s.label + "] "
+		}
+		fmt.Fprintf(os.Stderr, "%s验证码页面已启动，请在浏览器中打开以下任意地址完成验证（按 Ctrl+C 取消）：\n", prefix)
+		for _, u := range cs.URLs() {
+			fmt.Fprintf(os.Stderr, "  %s\n", u)
+		}
+		fmt.Fprintf(os.Stderr, "%s若无法访问网页，可在启动时添加 -captcha terminal 改用终端输入。\n", prefix)
+		if hasGraphicalSession() {
+			if err := openBrowserFunc(cs.URL()); err != nil {
+				fmt.Fprintf(os.Stderr, "%s未能自动打开默认浏览器（%v），请手动访问上述地址完成验证。\n", prefix, err)
+			}
+		}
+	}
+	answer, err := cfg.captchaWeb.prompt(ctx, ch)
+	return answer, err, true
+}
+
+func (cfg *Config) closeCaptchaWeb(ok bool) {
+	if cfg.captchaWeb == nil {
+		return
+	}
+	cs := cfg.captchaWeb
+	cfg.captchaWeb = nil
+	cs.finish(ok)
 }
 
 func authenticationChallenge(ctx context.Context, ch easyconnect.Challenge) (answer string, err error) {

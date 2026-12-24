@@ -60,11 +60,19 @@ func Run(ctx context.Context, args []string, out io.Writer) (result error) {
 		f.BoolVar(&checkInsecure, "insecure", false, "skip target certificate verification (gateway uses configuration)")
 	}
 
+	captchaMode := f.String("captcha", "web", "CLI captcha mode: web or terminal")
 	debugPath := f.String("debug-log", "", "write only shareable DEBUG diagnostics to a new file (default stderr)")
 	var paths []string
 	f.Func("config", "YAML configuration file (repeat for multiple connections)", func(path string) error { paths = append(paths, path); return nil })
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	switch *captchaMode {
+	case "web":
+	case "terminal":
+		ctx = withCaptchaTerminal(ctx)
+	default:
+		return errors.New("-captcha must be web or terminal")
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
@@ -209,6 +217,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		return err
 	}
 	opts.ChallengeHandler = cfg.challenge
+	defer cfg.closeCaptchaWeb(false)
 	if reconnecting {
 		opts.NonInteractive = true
 		opts.ChallengeHandler = func(context.Context, easyconnect.Challenge) (string, error) {
@@ -338,6 +347,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		loginErr = c.Login(ctx, *user, password)
 	}
 	diag.Printf(ctx, "login.end elapsed_ms=%d result=%s", time.Since(loginStart).Milliseconds(), diag.Result(loginErr))
+	cfg.closeCaptchaWeb(loginErr == nil)
 	if err := loginErr; err != nil {
 		if errors.Is(err, auth.ErrPasswordChange) || errors.Is(err, easyconnect.ErrLoginUnconfirmed) {
 			return &stopReconnectError{err}
