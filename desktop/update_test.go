@@ -214,3 +214,18 @@ func TestReplaceRunningExecutable(t *testing.T) {
 	check(exe, "new")
 	check(exe+".update-backup", "unrelated")
 }
+
+func TestUpdateRestart(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated desktop")
+	}
+	dir := t.TempDir()
+	var c *controller
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir) }, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	c.finishUpdate(io.ErrUnexpectedEOF)
+	if app.Quits != 0 || c.updates.GetUntracked().message == "" {
+		t.Fatal("failed installation should show an error and keep running")
+	}
+	c.finishUpdate(nil)
+	app.WaitUntil(time.Second, func() bool { return app.Restarts == 1 })
+}

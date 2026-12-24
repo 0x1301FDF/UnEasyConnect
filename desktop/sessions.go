@@ -117,6 +117,7 @@ func (c *controller) finished(path string, err error) {
 	removing := c.pendingDelete == path
 	if removing {
 		c.pendingDelete = ""
+		defer c.restartAfterUpdate()
 	}
 	c.updateStatus()
 	// One pair of markers spans all automatic retries of this session.
