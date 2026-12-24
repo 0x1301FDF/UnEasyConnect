@@ -1,6 +1,6 @@
-# UnEasyConnect
+# <img src="website/logo.svg" width="44" height="44" align="absmiddle" alt=""> UnEasyConnect
 
-UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），可在 macOS、Linux 和 Windows 上运行，无需安装官方客户端。
+UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP，可在 macOS、Linux 和 Windows 上运行，无需安装官方客户端。
 
 桌面版和命令行版均支持同时连接多个 VPN。系统 TUN 需要管理员权限，本地 SOCKS5 无需提权。
 
@@ -9,6 +9,8 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 ## 桌面版
 
 点击菜单栏或系统托盘图标打开「连接概览」，可管理多个连接、查看系统路由或复制 SOCKS5 地址。左侧可新建配置或导入 YAML。填写网关地址后，可在保存前点击「检测网关」查看登录方式和兼容性，无需填写 VPN 账号密码。
+
+![桌面版连接概览示例，展示 aTrust 的系统路由和 EasyConnect 的 SOCKS5 地址](screenshots/desktop-overview.png)
 
 ## 命令行版
 
@@ -63,7 +65,7 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 | 一键登录与浏览器交接 | 🧪 实验性 | 本机官方客户端须已登录同一网关。需验证网关证书、留空认证域并[手动确认交接](CONFIGURATION.md#atrust) |
 | U-Key 登录 | ❌ 不支持 | 目前仅支持文件证书 |
 
-### 天融信 TopSAP（实验性）
+### 天融信 TopSAP
 
 | 功能 | 客户端支持情况 | 使用说明 |
 |---|---|---|
