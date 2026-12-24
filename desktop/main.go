@@ -59,6 +59,8 @@ func main() {
 
 type controller struct {
 	sourceKey                 string
+	drafts                    gatewayDrafts
+	sshAdvanced               *core.Signal[bool]
 	updates                   *core.Signal[updateState]
 	updateContext             context.Context
 	installDone               <-chan struct{}
@@ -113,6 +115,7 @@ func start(app *core.Scope, dir string) *controller {
 		reportVersion: core.NewSignal(app, 0),
 		changes:       core.NewSignal(app, 0),
 		advanced:      core.NewSignal(app, false),
+		sshAdvanced:   core.NewSignal(app, false),
 		pinChanged:    core.NewSignal(app, 0),
 		refresh:       core.NewSignal(app, 0),
 		overview:      core.NewSignal(app, true),
@@ -339,8 +342,9 @@ func (c *controller) prepareEditor() bool {
 		c.notice.Set(err.Error())
 		return false
 	}
+	c.requireVerification()
 	seconds := strings.TrimSpace(c.seconds)
-	if seconds != timeoutSeconds(c.file.Connection.Timeout) {
+	if !c.external("connection.timeout") && seconds != timeoutSeconds(c.file.Connection.Timeout) {
 		if seconds == "" {
 			c.file.Connection.Timeout = ""
 		} else {
@@ -353,10 +357,7 @@ func (c *controller) prepareEditor() bool {
 			c.file.Connection.Timeout = seconds + "s"
 		}
 	}
-	if _, external := c.file.Sources["connection.proxy_url"]; external {
-		if c.file.Connection.Transport == "" {
-			c.file.Connection.UseProxy = true
-		}
+	if c.external("connection.transport", "connection.use_proxy", "connection.proxy_url") {
 		return true
 	}
 	raw, err := c.proxy.encode()

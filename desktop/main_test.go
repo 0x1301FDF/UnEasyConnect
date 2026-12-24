@@ -201,6 +201,7 @@ func TestTraySettings(t *testing.T) {
 	}
 	window.Press("SSH 隧道")
 	window.Type("id:SSH 主机", "exit-test")
+	window.Press("高级设置")
 	window.Type("id:SSH 配置文件", "~/.ssh/config")
 	window.Press("保存配置")
 	saved, err = client.OpenProfile(path)

@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -45,6 +43,9 @@ func (c *controller) sourceField(key, label string, value *string, hint string, 
 
 func (c *controller) totpField() core.Node {
 	v := &c.file.VPN
+	if c.external("vpn.easyconnect.totp_secret") {
+		return c.sourceField("vpn.easyconnect.totp_secret", "TOTP 密钥", &v.TOTPSecret, "", true)
+	}
 	if _, ok := c.file.Sources["vpn.totp_code"]; ok || v.TOTPCode != "" {
 		return c.sourceField("vpn.totp_code", "TOTP", &v.TOTPCode, "动态验证码", true)
 	}
@@ -56,11 +57,6 @@ func (c *controller) sourceDialog(cx *core.Scope, panel ui.Dialog, cancel core.N
 	path, key := c.path, c.sourceKey
 	totpRow := panel.Title == "字段来源 · TOTP" || panel.Title == "字段来源 · TOTP 密钥"
 	initial, _, raw := sourceDisplay(c.file.Sources[key])
-	custom := key == ""
-	if custom {
-		initial = "env"
-		panel.Children = append(panel.Children, ui.Input{Label: "字段路径", TestID: "字段路径", Placeholder: "例如 connection.timeout", OnChange: func(v string) { key = strings.TrimSpace(v) }})
-	}
 	mode := core.NewSignal(cx, initial)
 	warning := core.NewSignal(cx, "")
 	draft := map[string]string{initial: raw}
@@ -121,9 +117,9 @@ func (c *controller) sourceDialog(cx *core.Scope, panel ui.Dialog, cancel core.N
 			c.file.Sources = client.Sources{}
 		}
 		delete(c.file.Sources, key)
-		if totpRow && m != initial {
+		if totpRow && (m != initial || key == "vpn.easyconnect.totp_secret") {
 			key = "vpn.totp_secret"
-			if m == "command" {
+			if m == "command" && m != initial {
 				key = "vpn.totp_code"
 			}
 		}
@@ -149,12 +145,28 @@ func (c *controller) sourceDialog(cx *core.Scope, panel ui.Dialog, cancel core.N
 	return panel
 }
 
-func (c *controller) sourceSettings() core.Node {
-	list := []core.Node{}
-	for _, key := range slices.Sorted(maps.Keys(c.file.Sources)) {
-		_, kind, _ := sourceDisplay(c.file.Sources[key])
-		list = append(list, ui.FormRow{Title: key, Value: func() string { return kind }, Control: c.sourceButton(key, key)})
+// YAML-only sources are never resolved by the editor.
+func (c *controller) external(keys ...string) bool {
+	for _, key := range keys {
+		if _, ok := c.file.Sources[key]; ok {
+			return true
+		}
+		for k := range c.file.Sources {
+			if strings.HasPrefix(k, key+".") {
+				return true
+			}
+		}
 	}
-	list = append(list, ui.FormRow{Title: "其他字段来源", Detail: "按 YAML 字段路径配置，例如 network.dns.servers", Control: c.sourceButton("其他字段", "")})
-	return box("", list...)
+	return false
+}
+
+func yamlRow(title string) core.Node {
+	return ui.FormRow{Title: title, Detail: "由外部来源提供，请在 YAML 中修改"}
+}
+
+func (c *controller) yamlField(key, label string, value *string, hint string) core.Node {
+	if c.external(key) {
+		return yamlRow(label)
+	}
+	return c.field(label, value, hint, false)
 }

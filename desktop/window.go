@@ -47,24 +47,10 @@ func choiceRow(title string, get func() string, set func(string), disabled func(
 
 func (c *controller) choices(title string, current *string, options ...string) core.Node {
 	return choiceRow(title, func() string { return *current }, func(value string) {
-		*current = value
 		if current == &c.file.VPN.Protocol {
-			if value == "topsec" {
-				c.file.VPN.TOTPSecret, c.file.VPN.TOTPCode = "", ""
-				delete(c.file.Sources, "vpn.totp_secret")
-				delete(c.file.Sources, "vpn.totp_code")
-			}
-			if c.file.Network.Mode == "web" {
-				c.file.Network.Mode = "socks"
-			}
-			for key := range c.file.Sources {
-				if strings.HasPrefix(key, "vpn.atrust.") || strings.HasPrefix(key, "vpn.easyconnect.") || strings.HasPrefix(key, "vpn.topsec.") {
-					delete(c.file.Sources, key)
-				}
-			}
-			c.file.VPN.ATrust = nil
-			c.file.VPN.EasyConnect = nil
-			c.file.VPN.Topsec = nil
+			c.switchProtocol(value)
+		} else {
+			*current = value
 		}
 		c.changed()
 		c.redraw()
@@ -85,10 +71,14 @@ var aTrustLoginGroups = []struct {
 	{"官方客户端", []string{"one_key", "一键登录", "portal", "浏览器交接"}},
 }
 
-func (c *controller) gateway() ui.FormSection {
+func (c *controller) gateway(cx *core.Scope) ui.FormSection {
 	v := &c.file.VPN
-	form := section(c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP"),
-		c.sourceField("vpn.server", "网关地址", &v.Server, "https://vpn.example.com", false))
+	protocol := c.choices("VPN 类型", &v.Protocol, "easyconnect", "EasyConnect", "atrust", "aTrust", "topsec", "TopSAP")
+	if c.external("vpn.protocol") {
+		protocol = yamlRow("VPN 类型")
+	}
+	form := section(protocol,
+		c.yamlField("vpn.server", "网关地址", &v.Server, "https://vpn.example.com"))
 	if v.Protocol == "atrust" {
 		if v.ATrust == nil {
 			v.ATrust = &client.ATrustOptions{}
@@ -101,11 +91,7 @@ func (c *controller) gateway() ui.FormSection {
 			if next == method {
 				return
 			}
-			v.Username, v.Password, v.ATrust.AuthDomain = "", "", ""
-			for _, k := range []string{"vpn.username", "vpn.password", "vpn.atrust.auth_domain", "vpn.atrust.login_method"} {
-				delete(c.file.Sources, k)
-			}
-			v.ATrust.LoginMethod = next
+			c.switchMethod(method, next)
 			c.changed()
 			c.redraw()
 		}
@@ -122,13 +108,17 @@ func (c *controller) gateway() ui.FormSection {
 				}
 			}
 		}
-		form.Children = append(form.Children,
-			choiceRow("登录类别", func() string { return category }, setMethod, c.locked, categories...),
-			choiceRow("登录方式", func() string { return method }, setMethod, c.locked, methods...))
+		if c.external("vpn.atrust.login_method") {
+			form.Children = append(form.Children, yamlRow("登录方式"))
+		} else {
+			form.Children = append(form.Children,
+				choiceRow("登录类别", func() string { return category }, setMethod, c.locked, categories...),
+				choiceRow("登录方式", func() string { return method }, setMethod, c.locked, methods...))
+		}
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
-		form.Children = append(form.Children, c.sourceField("vpn.username", "手机号", &v.Username, "手机号或区号-手机号", false))
+		form.Children = append(form.Children, c.yamlField("vpn.username", "手机号", &v.Username, "手机号或区号-手机号"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "qrcode":
 		form.Children = append(form.Children, gatewayHint("用手机扫码并确认，客户端会自动继续登录。"))
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "cert":
@@ -152,29 +142,35 @@ func (c *controller) gateway() ui.FormSection {
 		}
 	case "atrust":
 
-		form.Children = append(form.Children, c.sourceField("vpn.atrust.auth_domain", "认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择", false), c.field("设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用", false))
+		if !c.handoff() {
+			form.Children = append(form.Children, c.yamlField("vpn.atrust.auth_domain", "认证域", &v.ATrust.AuthDomain, "留空自动获取，多域时登录选择"))
+		}
+		form.Children = append(form.Children, c.yamlField("vpn.atrust.device_id", "设备 ID", &v.ATrust.DeviceID, "留空自动生成并复用"))
 	case "topsec":
 		if v.Topsec == nil {
 			v.Topsec = &client.TopsecOptions{}
 		}
-		form.Children = append(form.Children, c.field("设备 ID", &v.Topsec.DeviceID, "留空自动生成", false))
+		form.Children = append(form.Children, c.yamlField("vpn.topsec.device_id", "设备 ID", &v.Topsec.DeviceID, "留空自动生成并复用"))
 	}
 	switch {
 	case v.Protocol == "atrust" && v.ATrust.LoginMethod == "sms":
 		form.Children = append(form.Children, gatewayHint("手机号登录需要手动输入短信验证码，断线后请手动连接。"))
 	case v.Protocol == "atrust" && (v.ATrust.BrowserLogin() || v.ATrust.LoginMethod == "cert" || v.ATrust.LoginMethod == "qrcode"):
 		form.Children = append(form.Children, gatewayHint("断线后请手动重新连接。"))
+	case c.external("connection.reconnect"):
+		form.Children = append(form.Children, yamlRow("断线后自动重连"))
 	default:
 		conn := &c.file.Connection
+		reconnect := core.NewSignal(cx, conn.Reconnect == nil || *conn.Reconnect)
 		form.Children = append(form.Children, ui.FormRow{Title: "断线后自动重连", Control: ui.Switch{
 			Label: "自动重连", TestID: "自动重连", Disabled: c.locked,
-			Checked:  func() bool { c.refresh.Get(); return conn.Reconnect == nil || *conn.Reconnect },
-			OnChange: func(on bool) { conn.Reconnect = &on; c.changed(); c.redraw() },
+			Checked:  reconnect.Get,
+			OnChange: func(on bool) { conn.Reconnect = &on; reconnect.Set(on); c.changed() },
 		}})
 	}
 
 	// Collapsible insets both the trigger and content by 2 pt. Match the 12 pt form inset.
-	advanced := c.gatewayAdvanced()
+	advanced := c.gatewayAdvanced(cx)
 	advanced.Style.Margin.Left = -2
 	form.Children = append(form.Children, ui.Collapsible{
 		// The trigger adds 4 pt above and below its children in a 40 pt form row.
@@ -202,53 +198,77 @@ func certificateField(field ui.FormField, detail string) core.Node {
 	}}
 }
 
-func (c *controller) gatewayAdvanced() ui.FormSection {
+func (c *controller) gatewayAdvanced(cx *core.Scope) ui.FormSection {
 	v := &c.file.VPN
 	form := section()
 	tls := &c.file.Connection.TLS
-	ignoreErrors := func() bool {
-		c.refresh.Get()
-		return tls.Verify != nil && !*tls.Verify
-	}
+	ignored := core.NewSignal(cx, !c.verificationRequired() && tls.Verify != nil && !*tls.Verify)
+	ignoreErrors := ignored.Get
 	pins := c.list("网关证书指纹")
 	pins.disabled = func() bool { return c.locked() || ignoreErrors() }
 	pins.onEdit = func() {
 		tls.Fingerprint = strings.Join(splitList(strings.Join(c.rulesDraft.pins, ",")), ",")
 		c.pinChanged.Set(c.pinChanged.GetUntracked() + 1)
 	}
-	pinned := func() bool { c.pinChanged.Get(); return tls.Fingerprint != "" }
+	pinned := func() bool {
+		c.pinChanged.Get()
+		return tls.Fingerprint != "" || c.external("connection.tls.fingerprint")
+	}
 	ca := c.field("CA 证书路径", &tls.CA, "可选，PEM 文件", false)
 	ca.Input.Disabled = func() bool { return c.locked() || ignoreErrors() || pinned() }
-	warning := "开启后无法验证网关身份，建议优先配置 CA 证书。"
-	if c.suspendedFingerprint != "" {
-		warning = "开启后无法验证网关身份，保存配置将移除已填指纹。"
+	warning := func() string {
+		if c.verificationRequired() {
+			return "当前登录方式必须验证网关身份。"
+		}
+		if ignoreErrors() && c.suspendedFingerprint != "" {
+			return "开启后无法验证网关身份，保存配置将移除已填指纹。"
+		}
+		return "开启后无法验证网关身份，建议优先配置 CA 证书。"
 	}
-	form.Children = append(form.Children,
-		ui.FormRow{Title: "忽略网关证书错误", Detail: warning, Control: ui.Switch{
-			Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: c.locked,
-			Checked: ignoreErrors,
-			OnChange: func(ignore bool) {
-				// A profile cannot enable both modes. Keep the draft until the editor changes profiles.
-				if ignore {
-					c.suspendedFingerprint, tls.Fingerprint = tls.Fingerprint, ""
-				} else {
-					tls.Fingerprint, c.suspendedFingerprint = c.suspendedFingerprint, ""
-				}
-				verify := !ignore
-				tls.Verify = &verify
-				c.changed()
-				c.redraw()
-			},
-		}},
-	)
-	pins.rows(&form, "SHA-256 指纹，64 位十六进制字符", &c.rulesDraft.pins, true)
-	form.Children = append(form.Children, gatewayHint("填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。"),
-		certificateField(ca, ""),
-	)
+	if c.external("connection.tls.verify") {
+		form.Children = append(form.Children, yamlRow("网关证书验证"))
+	} else {
+		form.Children = append(form.Children,
+			ui.FormRow{Title: "忽略网关证书错误", DetailFunc: warning, Control: ui.Switch{
+				Label: "忽略网关证书错误", TestID: "忽略网关证书错误", Disabled: func() bool { return c.locked() || c.verificationRequired() || c.external("connection.tls.fingerprint") },
+				Checked: ignoreErrors,
+				OnChange: func(ignore bool) {
+					// A profile cannot enable both modes. Keep the draft until the editor changes profiles.
+					if ignore {
+						c.suspendedFingerprint, tls.Fingerprint = tls.Fingerprint, ""
+					} else {
+						tls.Fingerprint, c.suspendedFingerprint = c.suspendedFingerprint, ""
+					}
+					verify := !ignore
+					tls.Verify = &verify
+					ignored.Set(ignore)
+					c.changed()
+				},
+			}},
+		)
+	}
+	if c.external("connection.tls.fingerprint") {
+		form.Children = append(form.Children, yamlRow("网关证书指纹"))
+	} else {
+		pins.rows(&form, "SHA-256 指纹，64 位十六进制字符", &c.rulesDraft.pins, true)
+		form.Children = append(form.Children, gatewayHint("填写后仅核对证书指纹，跳过 CA、有效期和域名检查。请通过可信渠道确认指纹。"))
+	}
+	if c.external("connection.tls.ca") {
+		form.Children = append(form.Children, yamlRow("CA 证书路径"))
+	} else {
+		form.Children = append(form.Children, certificateField(ca, ""))
+	}
 	if v.ATrust != nil {
+		if _, ok := c.file.Sources["vpn.atrust.tunnel_fingerprints"]; ok {
+			form.Children = append(form.Children, yamlRow("隧道指纹"))
+		}
 		for _, address := range slices.Sorted(maps.Keys(v.ATrust.TunnelFingerprints)) {
 			values := splitList(v.ATrust.TunnelFingerprints[address])
 			title := "隧道指纹 · " + address
+			if c.external("vpn.atrust.tunnel_fingerprints." + address) {
+				form.Children = append(form.Children, yamlRow(title))
+				continue
+			}
 			form.Children = append(form.Children, ui.FormRow{Title: title})
 			for i, pin := range values {
 				remove := func() {
@@ -264,43 +284,49 @@ func (c *controller) gatewayAdvanced() ui.FormSection {
 				form.Children = append(form.Children, box("px-3 py-2 flex-row items-center gap-2", core.Text{Content: pin, Selectable: core.SelectableOn, Class: "flex-1 font-mono text-xs"}, ui.Button{Label: "移除" + title, Icon: lucide.Minus, Variant: ui.ButtonGhost, Disabled: c.locked, OnPress: remove}))
 			}
 		}
-		captcha := &v.ATrust.CaptchaType
-		form.Children = append(form.Children, choiceRow("图片验证码", func() string {
-			if *captcha == "" {
-				return "auto"
-			}
-			return *captcha
-		}, func(mode string) { *captcha = mode; c.changed(); c.redraw() }, c.locked, "auto", "自动", "text", "字符", "click", "点选"))
+		if c.external("vpn.atrust.captcha_type") {
+			form.Children = append(form.Children, yamlRow("图片验证码"))
+		} else {
+			captcha := &v.ATrust.CaptchaType
+			form.Children = append(form.Children, choiceRow("图片验证码", func() string {
+				if *captcha == "" {
+					return "auto"
+				}
+				return *captcha
+			}, func(mode string) { *captcha = mode; c.changed(); c.redraw() }, c.locked, "auto", "自动", "text", "字符", "click", "点选"))
+		}
 		cert := &v.ATrust.Certificate
-		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))
+		form.Children = append(form.Children, c.yamlField("vpn.atrust.client_certificate.cert", "客户端证书", &cert.Cert, "PEM 文件"), c.yamlField("vpn.atrust.client_certificate.key", "证书私钥", &cert.Key, "与证书同时填写"))
 	}
 	if v.EasyConnect != nil {
 		ec := v.EasyConnect
 		cert := &ec.Certificate
-		form.Children = append(form.Children, c.field("客户端证书", &cert.Cert, "可选，PEM 文件", false), c.field("证书私钥", &cert.Key, "与证书同时填写", false))
+		form.Children = append(form.Children, c.yamlField("vpn.easyconnect.client_certificate.cert", "客户端证书", &cert.Cert, "可选，PEM 文件"), c.yamlField("vpn.easyconnect.client_certificate.key", "证书私钥", &cert.Key, "与证书同时填写"))
+		manual := core.NewSignal(cx, ec.HID != nil)
 		form.Children = append(form.Children, ui.FormRow{Title: "手动指定硬件特征码", Detail: "默认自动采集本机设备信息。", Control: ui.Switch{
-			Label: "手动指定硬件特征码", TestID: "手动指定硬件特征码", Disabled: c.locked, Checked: func() bool { c.refresh.Get(); return ec.HID != nil },
+			Label: "手动指定硬件特征码", TestID: "手动指定硬件特征码", Disabled: func() bool { return c.locked() || c.external("vpn.easyconnect.hid") }, Checked: manual.Get,
 			OnChange: func(on bool) {
 				if on {
 					ec.HID = &client.EasyConnectHIDOptions{}
 				} else {
 					ec.HID = nil
 				}
+				manual.Set(on)
 				c.changed()
-				c.redraw()
 			},
+		}}, core.Show{When: manual.Get, Then: func(*core.Scope) core.Node {
+			hid := ec.HID
+			return core.Group{
+				c.yamlField("vpn.easyconnect.hid.id", "硬件特征码", &hid.ID, "1 至 5 组 32 位十六进制字符，连续填写"),
+				c.yamlField("vpn.easyconnect.hid.mac", "MAC 地址", &hid.MAC, "可选，如 02:00:00:00:00:01"),
+				c.yamlField("vpn.easyconnect.hid.hostname", "主机名", &hid.HostName, "可选，填写原文"),
+			}
 		}})
-		if hid := ec.HID; hid != nil {
-			form.Children = append(form.Children, c.field("硬件特征码", &hid.ID, "1 至 5 组 32 位十六进制字符，连续填写", false),
-				c.field("MAC 地址", &hid.MAC, "可选，如 02:00:00:00:00:01", false),
-				c.field("主机名", &hid.HostName, "可选，填写原文", false))
-		}
 	}
-	form.Children = append(form.Children, c.sourceSettings())
 	return form
 }
 
-func (c *controller) editor() ui.FormSection {
+func (c *controller) editor(cx *core.Scope) ui.FormSection {
 	n := &c.file.Network
 	switch c.tab.Get() {
 	case "本机接入":
@@ -308,16 +334,19 @@ func (c *controller) editor() ui.FormSection {
 		if c.file.VPN.Protocol == "atrust" {
 			modes = append(modes, "web", "网页应用")
 		}
+		if c.external("network.mode") {
+			return section(yamlRow("接入模式"))
+		}
 		form := section(c.choices("接入模式", &n.Mode, modes...))
 		if n.Mode == "web" {
 			form.Footer = "仅保持网页应用会话，不创建隧道。浏览器可能需要单独登录。"
 			return form
 		}
 		if n.Mode == "socks" {
-			if n.SocksListen == "" {
+			if n.SocksListen == "" && !c.external("network.socks_listen") {
 				n.SocksListen = "127.0.0.1:1081"
 			}
-			form.Children = append(form.Children, c.sourceField("network.socks_listen", "本地监听地址", &n.SocksListen, "127.0.0.1:1081", false))
+			form.Children = append(form.Children, c.yamlField("network.socks_listen", "本地监听地址", &n.SocksListen, "127.0.0.1:1081"))
 			form.Footer = "端口填 0 可自动分配，例如 127.0.0.1:0。"
 		} else {
 			form.Footer = "连接时按系统提示临时授权。最后一个 TUN 连接断开后，辅助进程自动退出。"
@@ -331,7 +360,7 @@ func (c *controller) editor() ui.FormSection {
 	case "出站方式":
 		return c.outbound()
 	}
-	return c.gateway()
+	return c.gateway(cx)
 }
 
 func protocolName(protocol string) string {
@@ -342,7 +371,7 @@ func (c *controller) flow() core.Node {
 	n := &c.file.Network
 	mode, rules, summary := "SOCKS5", "域名解析", "DNS 与映射"
 	if n.Mode == "web" {
-		mode, summary = "网页应用", "浏览器设置"
+		mode = "网页应用"
 	}
 	if n.Mode == "tun" {
 		mode, rules, summary = "系统 TUN", "分流规则", "网关下发"
@@ -354,7 +383,18 @@ func (c *controller) flow() core.Node {
 	}
 	protocol := protocolName(c.file.VPN.Protocol)
 	out := "直连"
-	if c.proxy.mode == "socks5" {
+	if c.external("network.mode") {
+		mode = "外部来源"
+	}
+	if c.external("vpn.protocol") {
+		protocol = "外部来源"
+	}
+	if c.external("network.tun_routes.mode") && n.Mode == "tun" {
+		summary = "外部来源"
+	}
+	if c.external("connection.transport", "connection.use_proxy") || c.external("connection.proxy_url") && c.proxy.mode != "socks5" {
+		out = "外部来源"
+	} else if c.proxy.mode == "socks5" {
 		out = "SOCKS5"
 	} else if c.proxy.mode == "ssh" {
 		out = "SSH"
@@ -370,6 +410,9 @@ func (c *controller) flow() core.Node {
 		{"出站方式", out, lucide.Network()},
 		{"VPN 网关", protocol, lucide.ShieldCheck()},
 	} {
+		if i == 1 && n.Mode == "web" {
+			continue
+		}
 		if i > 0 {
 			row.Children = append(row.Children, core.Icon{SVG: lucide.ArrowRight(), Class: "size-4 text-text-muted"})
 		}
@@ -396,7 +439,7 @@ const (
 )
 
 func (c *controller) editorPane(cx *core.Scope) core.Node {
-	form := c.editor()
+	form := c.editor(cx)
 	form.CardStyleFunc = func() core.Style {
 		return core.Style{BorderWidth: 1, BorderColor: cx.Palette().Border, Background: cx.Palette().Surface}
 	}

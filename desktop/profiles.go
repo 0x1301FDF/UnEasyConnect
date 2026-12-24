@@ -81,8 +81,12 @@ func (c *controller) nextPath(name string) string {
 func (c *controller) selectFile(path string, f client.ProfileFile) {
 	c.editorRevision++
 	c.file = f
+	c.drafts = gatewayDrafts{}
 	c.suspendedFingerprint = ""
 	c.proxy = readProxy(f.Connection.ProxyURL)
+	if f.Connection.Transport == "socks5" || f.Connection.UseProxy {
+		c.proxy.mode = "socks5"
+	}
 	if f.Connection.Transport == "ssh" {
 		c.proxy.mode = "ssh"
 	}
@@ -93,6 +97,10 @@ func (c *controller) selectFile(path string, f client.ProfileFile) {
 	}
 	c.dirty = f.Path == ""
 	c.notice.Set("")
+	if c.requireVerification() {
+		c.dirty = true
+		c.notice.Set("当前登录方式必须验证网关身份，已开启验证，请保存配置")
+	}
 	c.tab.Set("VPN 网关")
 	c.resetRules()
 	if !c.dirty {
