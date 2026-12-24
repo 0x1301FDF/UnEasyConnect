@@ -642,7 +642,7 @@ func (c *controller) flow(cx *core.Scope) core.Node {
 			StyleFunc: func() core.Style {
 				if selected() {
 					return core.Style{
-						Background: colors.Surface(), BorderColor: colors.Accent(),
+						Background: ui.Mix(colors.Surface(), colors.Accent(), 0.05), BorderColor: colors.Accent(),
 						OutlineWidth: 0.5, OutlineColor: colors.Accent(),
 						Shadows: []core.BoxShadow{{Offset: core.Point{Y: 2}, Blur: 8, Color: ui.Alpha(colors.Accent(), 0.14)}},
 					}
@@ -790,8 +790,8 @@ func (c *controller) window(cx *core.Scope) core.Node {
 									core.Text{Class: "flex-1 text-xs text-text-muted", ContentFunc: c.notice.Get},
 								},
 							},
-							button("检测网关", false, c.locked, c.probeGateway),
-							button("还原", false, func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, func() { c.load(c.path) }),
+							ui.Button{Text: "检测网关", Variant: ui.ButtonOutline, Disabled: c.locked, OnPress: c.probeGateway},
+							ui.Button{Text: "还原", Variant: ui.ButtonOutline, Disabled: func() bool { c.notice.Get(); return !c.dirty || c.file.Path == "" }, OnPress: func() { c.load(c.path) }},
 							button("保存配置", true, c.locked, func() { c.save() }),
 						},
 					})

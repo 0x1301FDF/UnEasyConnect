@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -313,15 +314,32 @@ func telemetryCell(cx *core.Scope, title string, value core.Node) core.Node {
 func sessionInfo(cx *core.Scope, s *connection) core.Node {
 	colors := ui.ColorsOf(cx)
 	var cells []core.Node
+	monoVal := core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Regular}
 	if addr := s.listen; addr != "" {
-		cells = append(cells, telemetryCell(cx, "本地代理", ui.Button{
-			Text: addr + " · 复制", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
-			TextStyle: core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium, Color: colors.Accent()},
-			Style:     core.Style{AlignSelf: core.AlignStart, Margin: core.Edges{Left: -8}},
-			OnPress:   func() { cx.SetClipboard(addr) },
-		}))
+		copyBtn := ui.Tooltip{
+			Text: "复制代理地址",
+			Trigger: base.Button{
+				Label:   addr + " · 复制",
+				OnPress: func(core.PressEvent) { cx.SetClipboard(addr) },
+				Style: core.Style{
+					Direction: core.Row, AlignItems: core.AlignCenter, AlignSelf: core.AlignStart,
+					Gap: 5, Padding: core.Symmetric(1, 5), Margin: core.Edges{Left: -5},
+					CornerRadius: 5,
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Hover:  &core.Style{Background: colors.Hover()},
+						Active: &core.Style{Background: colors.Pressed()},
+					}
+				},
+				Children: []core.Node{
+					core.Text{Content: addr, MaxLines: 1, Style: monoVal, StyleFunc: ui.Colored(colors.Accent)},
+					ui.Icon(lucide.Copy, 12.5, colors.Accent),
+				},
+			},
+		}
+		cells = append(cells, telemetryCell(cx, "本地代理", copyBtn))
 	} else if s.tunnel.IP.IsValid() {
-		monoVal := core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium}
 		cells = append(cells, telemetryCell(cx, "虚拟网卡 · IP", box("flex-row items-center gap-1.5 min-w-0",
 			core.Text{Content: s.tunnel.Interface, MaxLines: 1, Style: monoVal},
 			text("·", "text-xs text-text-muted"),
@@ -346,7 +364,7 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 			cx.AfterFunc(time.Second, tick)
 		}
 		tick()
-		clockText := ui.Tabular(core.Text{ContentFunc: elapsed.Get, Style: core.Style{FontFamily: ui.Mono, FontSize: 12.5, FontWeight: ui.Medium}})
+		clockText := ui.Tabular(core.Text{ContentFunc: elapsed.Get, Style: monoVal})
 		cells = append(cells, telemetryCell(cx, "在线时长", clockText))
 	}
 
@@ -409,7 +427,16 @@ func tunnelDetails(cx *core.Scope, s *connection) core.Node {
 		n := total
 		heading := box("flex-row items-center gap-2",
 			core.Icon{SVG: lucide.Route(), Class: "size-3.5 text-text-muted"},
-			text(fmt.Sprintf("系统路由 · %d 条", total), "flex-1 text-xs font-semibold text-text-muted"))
+			text("系统路由", "text-xs font-semibold text-text-muted"),
+			core.View{
+				Style:     core.Style{Padding: core.Symmetric(1, 6), CornerRadius: 5, AlignSelf: core.AlignCenter, FlexShrink: core.NoShrink},
+				StyleFunc: ui.Filled(colors.Inset),
+				Children: []core.Node{core.Text{
+					Content: fmt.Sprintf("%d", total), TestID: "系统路由数量",
+					Style: core.Style{FontSize: 11, FontWeight: ui.Medium}, StyleFunc: ui.Colored(colors.Muted),
+				}},
+			},
+			box("flex-1"))
 		if total > limit {
 			label, caption := "收起", "收起"
 			if !expanded.Get() {

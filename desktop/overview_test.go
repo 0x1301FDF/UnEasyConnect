@@ -108,7 +108,10 @@ func TestOverviewRouteLayout(t *testing.T) {
 		c.updateStatus()
 	})
 	w := app.Surface("title:UnEasyConnect")
-	w.Find("text:系统路由 · 4 条")
+	w.Find("text:系统路由")
+	if got := w.Find("id:系统路由数量").Text; got != "4" {
+		t.Fatalf("route count = %q, want 4", got)
+	}
 	checkColumn := func(indices ...int) {
 		t.Helper()
 		first := w.Find("text:" + routes[indices[0]]).Bounds()
@@ -133,7 +136,10 @@ func TestOverviewRouteLayout(t *testing.T) {
 		info.Routes = append(info.Routes, netip.MustParsePrefix(route))
 	}
 	c.manager.OnTunnel(path, info)
-	w.WaitFor("text:系统路由 · 7 条", time.Second)
+	w.WaitFor("text:展开全部 (+1)", time.Second)
+	if got := w.Find("id:系统路由数量").Text; got != "7" {
+		t.Fatalf("route count = %q, want 7", got)
+	}
 	checkColumn(0, 3)
 	checkColumn(1, 4)
 	checkColumn(2, 5)

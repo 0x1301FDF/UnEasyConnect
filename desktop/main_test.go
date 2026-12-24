@@ -352,7 +352,7 @@ func TestIndependentConnections(t *testing.T) {
 		c.log(b, "second session")
 	}, opts...)
 	w := app.Surface("title:UnEasyConnect")
-	w.Find("text:127.0.0.1:51234 · 复制")
+	w.Find("text:127.0.0.1:51234")
 	if nsgotest.Target() != "" {
 		w.Screenshot("multi")
 	}
@@ -465,12 +465,17 @@ func TestOverviewTunnel(t *testing.T) {
 	w.Find("text:01:00:00")
 	app.Advance(time.Second)
 	w.Find("text:01:00:01")
-	for _, v := range []string{"utun8", "10.1.1.2", "10.1.1.53", "系统路由 · 1 条", "10.1.0.0/16"} {
+	for _, v := range []string{"utun8", "10.1.1.2", "10.1.1.53", "系统路由", "10.1.0.0/16"} {
 		w.Find("text:" + v)
+	}
+	if got := w.Find("id:系统路由数量").Text; got != "1" {
+		t.Fatalf("route count = %q, want 1", got)
 	}
 	info.Routes = append(info.Routes, netip.MustParsePrefix("10.2.1.5/32"))
 	c.manager.OnTunnel(path, info)
-	w.Find("text:系统路由 · 2 条")
+	if got := w.Find("id:系统路由数量").Text; got != "2" {
+		t.Fatalf("route count = %q, want 2", got)
+	}
 	w.Find("text:10.2.1.5/32")
 	for i := 1; i <= 5; i++ {
 		info.Routes = append(info.Routes, netip.MustParsePrefix(fmt.Sprintf("10.9.0.%d/32", i)))
