@@ -195,18 +195,27 @@ func disclosureRow(cx *core.Scope, title string, open *core.Signal[bool]) core.N
 func (c *controller) fileButton(cx *core.Scope, label, title, defaultDir string, current func() string, disabled func() bool, onPick func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
 	return inputAddonButton(cx, "选择"+label, "选择"+label, "选择文件", disabled, func() {
-		profilePath := c.path
+		profilePath, revision := c.path, c.editorRevision
+		tab, refresh := c.tab.GetUntracked(), c.refresh.GetUntracked()
 		opts := core.PickFilesOptions{
 			Title:  title,
 			Button: "选择",
 			Start:  filePickerStart(current(), profilePath, defaultDir),
 		}
 		cx.PickFiles(opts, func(files []core.File, err error) {
+			if c.path != profilePath || c.editorRevision != revision || c.overview.GetUntracked() || c.tab.GetUntracked() != tab {
+				return
+			}
+			// A refresh can replace the form without changing its draft. Ignore
+			// callbacks for fields that were simply closed or became read-only.
+			if (cx.Disposed() && c.refresh.GetUntracked() == refresh) || (disabled != nil && disabled()) {
+				return
+			}
 			if err != nil {
 				c.notice.Set(err.Error())
 				return
 			}
-			if len(files) == 0 || c.path != profilePath || (disabled != nil && disabled()) {
+			if len(files) == 0 {
 				return
 			}
 			onPick(files[0].Path)
@@ -218,8 +227,13 @@ func (c *controller) fileField(cx *core.Scope, label, title, defaultDir string, 
 	val := core.NewSignal(cx, *value)
 	set := func(s string) {
 		*value = s
-		val.Set(s)
 		c.changed()
+		if cx.Disposed() {
+			// Another profile may have finished deleting while the picker was open.
+			c.redraw()
+		} else {
+			val.Set(s)
+		}
 	}
 	picker := c.fileButton(cx, label, title, defaultDir, func() string { return *value }, disabled, set)
 	in := base.Input{
@@ -720,6 +734,7 @@ func (c *controller) window(cx *core.Scope) core.Node {
 	// Keep the scroll view mounted while the current profile and tab stay selected.
 	selected := core.NewMemo(cx, func() string { c.refresh.Get(); return c.path })
 	isOverview := func() bool { return c.overview.Get() || selected.Get() == "" }
+	summaries := c.profileSummaries(cx)
 
 	shell := ui.SidebarShell{
 		Variant: ui.SidebarShellInset,
@@ -731,7 +746,7 @@ func (c *controller) window(cx *core.Scope) core.Node {
 		},
 		DefaultWidth:  236,
 		Fixed:         true,
-		Sidebar:       c.sidebarContent(cx),
+		Sidebar:       c.sidebarContent(cx, summaries),
 		SidebarFooter: c.sidebarFooter(cx),
 		Header: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			if isOverview() {
@@ -756,7 +771,7 @@ func (c *controller) window(cx *core.Scope) core.Node {
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if isOverview() {
 					c.refresh.Get()
-					return c.overviewPane(cx)
+					return c.overviewPane(cx, summaries())
 				}
 				return box("flex-1 min-h-0",
 					core.Show{When: c.locked, Then: c.lockedBanner},

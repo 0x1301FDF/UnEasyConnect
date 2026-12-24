@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -47,17 +49,53 @@ func (c *controller) overviewActions(cx *core.Scope) []core.Node {
 	}
 }
 
-func (c *controller) profileSummaries() map[string]profileSummary {
-	summaries := make(map[string]profileSummary, len(c.paths))
-	for _, path := range c.paths {
-		summaries[path] = c.profileSummary(path)
-	}
-	return summaries
+type savedSummary struct {
+	info    os.FileInfo
+	summary profileSummary
 }
 
-func (c *controller) overviewPane(cx *core.Scope) core.Node {
-	// Read only when the overview or profile library changes, never on route updates.
-	summaries := c.profileSummaries()
+func (s savedSummary) updated(path string) savedSummary {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return savedSummary{}
+	}
+	if s.info != nil && info.Size() == s.info.Size() && info.ModTime().Equal(s.info.ModTime()) && os.SameFile(info, s.info) {
+		return s
+	}
+	f, err := client.OpenProfile(path)
+	if err != nil {
+		return savedSummary{}
+	}
+	return savedSummary{info, summarizeProfile(f)}
+}
+
+// The sidebar and overview share display data only. Keep the current draft
+// live, and check other files for external edits when returning to the overview.
+func (c *controller) profileSummaries(cx *core.Scope) func() map[string]profileSummary {
+	var saved map[string]savedSummary
+	return core.NewMemoFunc(cx, func() map[string]profileSummary {
+		c.refresh.Get()
+		overview := c.overview.Get()
+		next := make(map[string]savedSummary, len(c.paths))
+		summaries := make(map[string]profileSummary, len(c.paths))
+		for _, path := range c.paths {
+			if path == c.path {
+				summaries[path] = summarizeProfile(c.file)
+				continue
+			}
+			item, ok := saved[path]
+			if !ok || overview {
+				item = item.updated(path)
+			}
+			next[path] = item
+			summaries[path] = item.summary
+		}
+		saved = next
+		return summaries
+	}, maps.Equal).Get
+}
+
+func (c *controller) overviewPane(cx *core.Scope, summaries map[string]profileSummary) core.Node {
 	colors := ui.ColorsOf(cx)
 	return box("flex-1",
 		core.Scroll{Class: "flex-1", Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
@@ -182,15 +220,7 @@ func subtlePill(cx *core.Scope, label string) core.Node {
 
 type profileSummary struct{ protocol, mode, gateway string }
 
-func (c *controller) profileSummary(path string) profileSummary {
-	f := c.file
-	if path != c.path {
-		var err error
-		f, err = client.OpenProfile(path)
-		if err != nil {
-			return profileSummary{}
-		}
-	}
+func summarizeProfile(f client.ProfileFile) profileSummary {
 	var host string
 	if u, err := url.Parse(f.VPN.Server); err == nil {
 		host = u.Host
@@ -304,7 +334,7 @@ func (c *controller) idleProfileRow(cx *core.Scope, path string, summary profile
 	return box("flex-row items-center px-4 py-2.5 gap-3", iconTile, identity, actions)
 }
 
-func telemetryCell(cx *core.Scope, title string, value core.Node) core.Node {
+func telemetryCell(cx *core.Scope, title string, value core.Node) core.View {
 	colors := ui.ColorsOf(cx)
 	return box("flex-1 min-w-0 gap-0.5",
 		ui.Text(title, 11, ui.Regular, colors.Muted),
@@ -341,17 +371,19 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 		cells = append(cells, telemetryCell(cx, "本地代理", copyBtn))
 	} else if s.tunnel.IP.IsValid() {
 		cells = append(cells, telemetryCell(cx, "虚拟网卡 · IP", box("flex-row items-center gap-1.5 min-w-0",
-			core.Text{Content: s.tunnel.Interface, MaxLines: 1, Style: monoVal},
+			ui.Tooltip{
+				Text: s.tunnel.Interface, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				Trigger: core.Text{Content: s.tunnel.Interface, MaxLines: 1, Style: monoVal},
+			},
 			text("·", "text-xs text-text-muted"),
 			core.Text{Content: s.tunnel.IP.String(), MaxLines: 1, Selectable: core.SelectableOn, Style: monoVal})))
 		if len(s.tunnel.DNS) > 0 {
-			dns := make([]string, len(s.tunnel.DNS))
-			for i, ip := range s.tunnel.DNS {
-				dns[i] = ip.String()
+			// Wrap between DNS servers, never in the middle of an address.
+			dns := box("flex-row flex-wrap gap-x-3")
+			for _, ip := range s.tunnel.DNS {
+				dns.Children = append(dns.Children, core.Text{Content: ip.String(), Selectable: core.SelectableOn, Style: monoVal})
 			}
-			cells = append(cells, telemetryCell(cx, "DNS", core.Text{
-				Content: strings.Join(dns, "  "), MaxLines: 1, Selectable: core.SelectableOn, Style: monoVal,
-			}))
+			cells = append(cells, telemetryCell(cx, "DNS", dns))
 		}
 	}
 	if !s.connectedAt.IsZero() {
@@ -365,7 +397,12 @@ func sessionInfo(cx *core.Scope, s *connection) core.Node {
 		}
 		tick()
 		clockText := ui.Tabular(core.Text{ContentFunc: elapsed.Get, Style: monoVal})
-		cells = append(cells, telemetryCell(cx, "在线时长", clockText))
+		clock := telemetryCell(cx, "在线时长", clockText)
+		if len(cells) == 2 {
+			// Leave room for the adapter and DNS addresses when both are present.
+			clock.Style.MaxWidth = core.Pt(80)
+		}
+		cells = append(cells, clock)
 	}
 
 	details := box("px-4 pb-2 gap-1.5")

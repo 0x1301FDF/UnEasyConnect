@@ -43,7 +43,7 @@ func statusDot(cx *core.Scope, state func() string) core.Node {
 	}
 }
 
-func (c *controller) sidebarContent(cx *core.Scope) []core.Node {
+func (c *controller) sidebarContent(cx *core.Scope, summaries func() map[string]profileSummary) []core.Node {
 	search := core.NewSignal(cx, "")
 	showSearch := core.NewSignal(cx, false)
 	colors := ui.ColorsOf(cx)
@@ -115,18 +115,14 @@ func (c *controller) sidebarContent(cx *core.Scope) []core.Node {
 		profilesHeader,
 		core.Show{
 			When: showSearch.Get,
-			Then: func(*core.Scope) core.Node {
+			Then: func(cx *core.Scope) core.Node {
+				input := &core.Ref{}
+				cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways, FocusWithin: input}, toggleSearch)
 				return core.View{
 					Style: core.Style{Padding: core.Edges{Top: 4, Right: 10, Bottom: 6, Left: 10}, FlexShrink: core.NoShrink},
 					Children: []core.Node{ui.Input{
 						AutoFocus: true, Label: "搜索配置", TestID: "搜索配置", Placeholder: "筛选配置名称…",
-						Value: search.Get, OnChange: search.Set,
-						OnKeyPress: func(key string) {
-							if strings.EqualFold(key, "escape") {
-								search.Set("")
-								showSearch.Set(false)
-							}
-						},
+						Ref: input, Value: search.Get, OnChange: search.Set,
 					}},
 				}
 			},
@@ -163,10 +159,6 @@ func (c *controller) sidebarContent(cx *core.Scope) []core.Node {
 							}
 							return ""
 						}
-						summary := core.NewMemo(itemScope, func() profileSummary {
-							c.refresh.Get()
-							return c.profileSummary(p)
-						})
 						moreRef := &core.Ref{}
 						selectedItem := func() bool {
 							c.refresh.Get()
@@ -195,7 +187,7 @@ func (c *controller) sidebarContent(cx *core.Scope) []core.Node {
 										core.Text{
 											ContentFunc: func() string {
 												c.changes.Get()
-												return summary.Get().label(c.sessions[p])
+												return summaries()[p].label(c.sessions[p])
 											},
 											MaxLines:  1,
 											Style:     core.Style{FontSize: 11.5, LineHeight: 15},

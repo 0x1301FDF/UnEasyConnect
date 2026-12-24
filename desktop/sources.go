@@ -37,7 +37,11 @@ func (c *controller) sourceField(cx *core.Scope, key, label string, value *strin
 		colors, tints := ui.ColorsOf(cx), ui.TintsOf(cx)
 		_, kind, ref := sourceDisplay(s)
 		if len(s.Command) > 0 {
-			ref = strings.Join(s.Command, " ")
+			if secret {
+				ref = s.Command[0]
+			} else {
+				ref = strings.Join(s.Command, " ")
+			}
 		}
 		kindChip := core.View{
 			Style: core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4, Margin: core.Edges{Left: 6}, FlexShrink: core.NoShrink},
@@ -148,7 +152,7 @@ func (c *controller) sourceDialog(cx *core.Scope, panel ui.Dialog, cancel core.N
 					warning.Set("")
 				}
 				picker := c.fileButton(scope, "来源文件", "选择来源文件", "", func() string { return draft[m] }, c.locked, func(picked string) {
-					if c.dialog.GetUntracked() == panel.Title {
+					if !scope.Disposed() && c.dialog.GetUntracked() == panel.Title {
 						set(picked)
 					}
 				})

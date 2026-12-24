@@ -275,5 +275,7 @@ func (c *controller) more(cx *core.Scope, at core.Point) {
 		{Separator: true},
 		{Label: "检查更新", OnSelect: c.checkAndShowUpdate},
 		{Label: aboutTitle, OnSelect: c.showAbout},
+		{Separator: true},
+		{Label: "退出应用", OnSelect: c.app.RequestQuit},
 	}, at, nil)
 }

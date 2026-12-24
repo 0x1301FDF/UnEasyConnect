@@ -37,19 +37,30 @@ func TestFieldSources(t *testing.T) {
 	w.Press("外部命令")
 	w.Type("id:来源内容", `["bw","get","password","Company VPN"]`)
 	w.Press("应用")
-	w.Find("text:bw get password Company VPN")
+	w.Find(`text:"bw"`)
 	w.Press("id:TOTP 密钥来源")
 	w.Press("外部命令")
 	w.Type("id:来源内容", `["bw","get","totp","Company VPN"]`)
 	w.Press("应用")
 	w.Press("保存配置")
 	w.Find("text:配置已保存")
+	if len(w.Query(`text:"bw"`)) != 2 || w.Exists("text:Company VPN") {
+		t.Fatal("password and TOTP summaries should show only the command name")
+	}
+	w.Press("id:TOTP来源")
+	if got := w.Find("id:来源内容").Text; got != `["bw","get","totp","Company VPN"]` {
+		t.Fatal("the TOTP source editor lost command arguments")
+	}
+	w.Press("取消")
 	p := filepath.Join(dir, "demo.yaml")
 	f, e := client.OpenProfile(p)
 	if e != nil || f.Sources["vpn.username"].Env != "VPN_USER" || len(f.Sources["vpn.password"].Command) != 4 || len(f.Sources["vpn.totp_code"].Command) != 4 {
 		t.Fatal(e, f.Sources)
 	}
 	w.Press("id:密码来源")
+	if got := w.Find("id:来源内容").Text; got != `["bw","get","password","Company VPN"]` {
+		t.Fatal("the password source editor lost command arguments")
+	}
 	w.Press("直接填写")
 	w.Press("应用")
 	w.Type("id:密码", "placeholder")
@@ -57,6 +68,55 @@ func TestFieldSources(t *testing.T) {
 	f, e = client.OpenProfile(p)
 	if e != nil || f.VPN.Password != "placeholder" || len(f.Sources) != 2 {
 		t.Fatal(e, f.Sources)
+	}
+}
+
+func TestFilePickerAcrossEditorRefresh(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses simulated file picker")
+	}
+	app, c := startOverview(t)
+	w := app.Surface("title:UnEasyConnect")
+	other := filepath.Join(c.dir, "远程接入.yaml")
+	app.Post(func() {
+		c.sessions[other] = &connection{state: "已连接", cancel: func() {}}
+		c.updateStatus()
+	})
+	w.Press("id:远程接入的更多操作")
+	app.ChoosePopup("删除…")
+	w.Press("断开并删除")
+	w.Press("总部办公")
+	w.Press("出站方式")
+	w.Press("SSH 隧道")
+	w.Type("id:SSH 主机", "exit-test")
+	w.Press("高级设置")
+	path := c.path
+	picked := filepath.Join(c.dir, "ssh-bin")
+	app.PickFiles = func(nsgotest.FilePick) []core.File {
+		app.Post(func() { c.finished(other, nil) })
+		return []core.File{{Path: picked}}
+	}
+	w.Press("id:选择SSH 可执行文件")
+	if got := w.Find("id:SSH 可执行文件").Text; got != picked {
+		t.Fatalf("after deleting another profile, field shows %q, want %q", got, picked)
+	}
+	w.Press("保存配置")
+	saved, err := client.OpenProfile(path)
+	if err != nil || saved.Connection.SSH.Executable != picked {
+		t.Fatalf("saved SSH executable = %q, err = %v", saved.Connection.SSH.Executable, err)
+	}
+
+	// A reload of this same profile invalidates the picker, even on the same tab.
+	app.PickFiles = func(nsgotest.FilePick) []core.File {
+		app.Post(func() {
+			c.load(path)
+			c.tab.Set("出站方式")
+		})
+		return []core.File{{Path: filepath.Join(c.dir, "stale")}}
+	}
+	w.Press("id:选择SSH 可执行文件")
+	if c.dirty || c.file.Connection.SSH.Executable != picked || w.Find("id:SSH 可执行文件").Text != picked {
+		t.Fatal("stale file selection modified the reloaded profile")
 	}
 }
 

@@ -283,12 +283,22 @@ func (c *controller) editorHeader(cx *core.Scope) core.Node {
 	c.notice.Get()
 	path := c.path
 	s := c.sessions[path]
-	row := box("flex-row items-center gap-2 min-w-0",
+	name := c.name(path)
+	row := box("flex-1 flex-row items-center gap-2 min-w-0",
 		iconAction("返回连接概览", lucide.ArrowLeft, func() { c.overview.Set(true) }),
-		core.Text{Content: c.name(path), MaxLines: 1, Class: "text-base font-semibold", Style: core.Style{FlexShrink: core.Shrink(1)}})
+		ui.Tooltip{
+			Text: name, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			Trigger: core.Text{Content: name, MaxLines: 1, Class: "text-base font-semibold"},
+		})
 	row.Style.Padding.Left = 6
-	if label := c.profileSummary(path).label(s); label != "" {
-		row.Children = append(row.Children, subtlePill(cx, label))
+	if label := summarizeProfile(c.file).label(s); label != "" {
+		// The SOCKS5 address and native window controls both take header space.
+		// Keep the name and status visible first. The sidebar also shows this summary.
+		wide := core.NewSignal(cx, false)
+		row.OnLayout = func(b core.Bounds) { wide.Set(b.Size.Width >= 352) }
+		row.Children = append(row.Children, core.Show{When: wide.Get, Then: func(cx *core.Scope) core.Node {
+			return subtlePill(cx, label)
+		}})
 	}
 	if s != nil {
 		row.Children = append(row.Children, stateBadge(cx, s.state))

@@ -45,8 +45,8 @@ func TestOverviewProfileStates(t *testing.T) {
 			t.Fatalf("expected 连接概览 in sidebar and header, got %d", len(w.Query("text:连接概览")))
 		}
 		for _, label := range []string{"EasyConnect · SOCKS5", "aTrust · TUN", "TopSAP · TUN"} {
-			if len(w.Query("text:" + label)) != 2 {
-				t.Fatalf("expected %q in sidebar and overview, got %d", label, len(w.Query("text:" + label)))
+			if len(w.Query("text:"+label)) != 2 {
+				t.Fatalf("expected %q in sidebar and overview, got %d", label, len(w.Query("text:"+label)))
 			}
 		}
 		if w.Exists("text:未连接 ·") || w.Exists("text:全部断开") {
@@ -88,6 +88,39 @@ func TestOverviewProfileStates(t *testing.T) {
 	app.Post(func() { c.finished(path, nil) })
 	w.WaitForGone("text:全部断开", time.Second)
 	checkIdle()
+}
+
+func TestProfileSummariesAcrossEdits(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated editor")
+	}
+	app, c := startOverview(t)
+	w := app.Surface("title:UnEasyConnect")
+	w.Press("总部办公")
+	other := filepath.Join(c.dir, "研发环境.yaml")
+	changed := "vpn: {protocol: easyconnect, server: 'https://new.example.com', username: demo, password: demo}\nnetwork: {mode: tun}\n"
+	if err := os.WriteFile(other, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Editing a draft should only change its own summary, without reopening
+	// the unrelated file. Returning to the overview picks up external edits.
+	w.Press("aTrust")
+	w.Press("手机号短信")
+	w.Find("id:sidebar-panel >> text:aTrust · SOCKS5")
+	w.Find("id:sidebar-panel >> text:TopSAP · TUN")
+	w.Press("返回连接概览")
+	w.Find("text:new.example.com")
+	for _, label := range []string{"aTrust · SOCKS5", "EasyConnect · TUN"} {
+		if len(w.Query("text:"+label)) != 2 {
+			t.Fatalf("sidebar and overview should both show %q", label)
+		}
+	}
+	w.Press("总部办公")
+	w.Press("还原")
+	w.Find("id:sidebar-panel >> text:EasyConnect · SOCKS5")
+	w.Press("研发环境")
+	w.Find("id:sidebar-panel >> text:EasyConnect · SOCKS5")
+	w.Find("id:content-header >> text:EasyConnect · TUN")
 }
 
 func TestOverviewRouteLayout(t *testing.T) {
@@ -183,7 +216,7 @@ func TestOverviewProfileActions(t *testing.T) {
 		t.Fatalf("unexpected duplicate: %v, %v", f.VPN.Protocol, err)
 	}
 	w.Press("id:更多操作")
-	wantGlobal := []string{"导入 YAML…", "", "检查更新", aboutTitle}
+	wantGlobal := []string{"导入 YAML…", "", "检查更新", aboutTitle, "", "退出应用"}
 	if len(app.PopupMenu) != len(wantGlobal) {
 		t.Fatalf("unexpected sidebar menu: %+v", app.PopupMenu)
 	}
