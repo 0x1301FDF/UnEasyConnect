@@ -32,7 +32,17 @@ func makeTestCaptchaPNG(t *testing.T, w, h int) []byte {
 
 func getState(t *testing.T, url string) captchaStateResponse {
 	t.Helper()
-	resp, err := http.Get(url)
+	return getPageState(t, url, "")
+}
+
+func getPageState(t *testing.T, url, page string) captchaStateResponse {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Captcha-Page", page)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +50,12 @@ func getState(t *testing.T, url string) captchaStateResponse {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unexpected state status: %d", resp.StatusCode)
 	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var st captchaStateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+	if err := json.Unmarshal(body, &st); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -554,6 +568,49 @@ func TestCaptchaServerConcurrentFinishAndMFAHandoff(t *testing.T) {
 	case <-finished:
 	case <-time.After(time.Second):
 		t.Fatal("finish(true) did not return promptly after delivering done state")
+	}
+}
+
+func TestCaptchaServerFinishWaitsForEachPage(t *testing.T) {
+	for _, status := range []string{captchaStatusDone, captchaStatusFailed} {
+		t.Run(status, func(t *testing.T) {
+			cs, err := startCaptchaServer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cs.srv.Close()
+			url := cs.URL() + "state"
+			getPageState(t, url, "desktop")
+			getPageState(t, url, "phone")
+			cs.mu.Lock()
+			changed := cs.changed
+			cs.mu.Unlock()
+			finished := make(chan struct{})
+			go func() {
+				cs.finish(status == captchaStatusDone)
+				close(finished)
+			}()
+			<-changed
+			// A duplicate poll from the first tab must not count for the second.
+			for range 2 {
+				if got := getPageState(t, url, "desktop"); got.Status != status {
+					t.Fatalf("desktop got %+v, want %s", got, status)
+				}
+			}
+			select {
+			case <-finished:
+				t.Fatal("server shut down between polls on the second page")
+			case <-time.After(50 * time.Millisecond):
+			}
+			if got := getPageState(t, url, "phone"); got.Status != status {
+				t.Fatalf("phone got %+v, want %s", got, status)
+			}
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("server waited after both pages received the result")
+			}
+		})
 	}
 }
 

@@ -18,7 +18,9 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP（实验性），�
 
 运行 `./uneasyconnect debug probe -summary -config ./vpn.local.yaml` 可[检测网关](CONFIGURATION.md#检测网关)。aTrust 会列出登录方式和认证域，并标注客户端尚未接入的方式。
 
-模板默认使用 TUN 模式。连接多个 VPN 时可重复指定 `-config`。命令行版遇到图片验证码时默认启动临时网页（同时监听 `127.0.0.1` 与内网 IPv4，检测到图形会话时自动打开默认浏览器）；无法访问网页时可添加 `-captcha terminal` 改用终端输入。
+模板默认使用 TUN 模式。连接多个 VPN 时可重复指定 `-config`。
+
+图片验证码需要交互式终端（TTY）。通过 SSH 直接执行命令时，请用 `ssh -t` 分配终端。客户端默认启动临时网页，同时监听 `127.0.0.1` 和内网 IPv4 地址。有本地图形会话时会自动打开浏览器。无法访问网页时，可添加 `-captcha terminal` 改用终端输入。
 
 | 系统 | 启动命令 |
 |---|---|

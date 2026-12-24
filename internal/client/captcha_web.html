@@ -298,6 +298,8 @@
     errorLine: document.getElementById('errorLine'),
   };
 
+  // Each tab polls independently, even when the same link is open on two devices.
+  const pageId = crypto.getRandomValues(new Uint32Array(2)).join('-');
   let state = { seq: 0, status: '', kind: '', width: 0, height: 0, canSwitch: false };
   let points = [];
   let busy = false;
@@ -418,7 +420,7 @@
     try {
       const res = await fetch('action', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Captcha-Page': pageId },
         body: JSON.stringify(Object.assign({ seq: state.seq }, payload)),
       });
       if (!res.ok) {
@@ -494,7 +496,7 @@
       try {
         const url = first ? 'state' : 'state?v=' + encodeURIComponent(String(state.seq));
         first = false;
-        const res = await fetch(url, { cache: 'no-store' });
+        const res = await fetch(url, { cache: 'no-store', headers: { 'X-Captcha-Page': pageId } });
         if (!res.ok) {
           throw new Error('http ' + res.status);
         }

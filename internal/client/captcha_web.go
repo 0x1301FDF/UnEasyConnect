@@ -41,6 +41,8 @@ const (
 	captchaStatusFailed  = "failed"
 
 	maxCaptchaBodyBytes = 4 << 10
+	maxCaptchaPages     = 64
+	maxCaptchaPageIDLen = 32
 	captchaPollTimeout  = 20 * time.Second
 	captchaDoneGrace    = 1500 * time.Millisecond
 )
@@ -164,9 +166,8 @@ type captchaServer struct {
 	mimeType       string
 	resultCh       chan captchaOutcome
 	changed        chan struct{}
-	browserSeen    bool
+	pendingPages   map[string]struct{}
 	closed         bool
-	finalOnce      sync.Once
 	finalDelivered chan struct{}
 }
 
@@ -209,6 +210,7 @@ func startCaptchaServer() (*captchaServer, error) {
 		token:          []byte(token),
 		status:         captchaStatusWaiting,
 		changed:        make(chan struct{}),
+		pendingPages:   make(map[string]struct{}),
 		finalDelivered: make(chan struct{}),
 	}
 	mux := http.NewServeMux()
@@ -360,13 +362,11 @@ func (cs *captchaServer) finish(ok bool) {
 		return
 	}
 	cs.closed = true
-	waitForBrowser := ok && cs.browserSeen
-	cs.notifyLocked()
+	waitForPages := len(cs.pendingPages) > 0
 	cs.mu.Unlock()
 
-	if waitForBrowser {
-		// Wait briefly for the browser's next GET /state to receive the final status
-		// before shutting down the HTTP server (even if it is between two polls).
+	if waitForPages {
+		// All pages share a single deadline, including tabs closed between polls.
 		timer := time.NewTimer(captchaDoneGrace)
 		defer timer.Stop()
 		select {
@@ -377,12 +377,6 @@ func (cs *captchaServer) finish(ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = cs.srv.Shutdown(ctx)
-}
-
-func (cs *captchaServer) markFinalDelivered() {
-	cs.finalOnce.Do(func() {
-		close(cs.finalDelivered)
-	})
 }
 
 func (cs *captchaServer) setFinalStatus(status, message string) {
@@ -495,9 +489,15 @@ func (cs *captchaServer) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	hasSeen := r.URL.Query().Has("v")
 
+	page := r.Header.Get("X-Captcha-Page")
 	cs.mu.Lock()
-	cs.browserSeen = true
-	if hasSeen && cs.seq == seen && cs.status != captchaStatusDone && cs.status != captchaStatusFailed && !cs.closed {
+	// Freeze the set of waiting pages at the final state. Bound it even if
+	// a client supplies a different ID on every request.
+	active := !cs.closed && (cs.status == captchaStatusReady || cs.status == captchaStatusWaiting)
+	if active && len(page) <= maxCaptchaPageIDLen && len(cs.pendingPages) < maxCaptchaPages {
+		cs.pendingPages[page] = struct{}{}
+	}
+	if active && hasSeen && cs.seq == seen {
 		ch := cs.changed
 		cs.mu.Unlock()
 		timer := time.NewTimer(captchaPollTimeout)
@@ -513,10 +513,29 @@ func (cs *captchaServer) handleState(w http.ResponseWriter, r *http.Request) {
 	resp := cs.snapshotLocked()
 	cs.mu.Unlock()
 
+	cs.writeState(w, r, resp)
+}
+
+// A page may receive its final result through a poll or its own cancel action.
+func (cs *captchaServer) writeState(w http.ResponseWriter, r *http.Request, resp captchaStateResponse) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(resp)
-	if resp.Status == captchaStatusDone || resp.Status == captchaStatusFailed {
-		cs.markFinalDelivered()
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		return
+	}
+	if resp.Status != captchaStatusDone && resp.Status != captchaStatusFailed {
+		return
+	}
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		return
+	}
+	page := r.Header.Get("X-Captcha-Page")
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if _, pending := cs.pendingPages[page]; pending {
+		delete(cs.pendingPages, page)
+		if cs.closed && len(cs.pendingPages) == 0 {
+			close(cs.finalDelivered)
+		}
 	}
 }
 
@@ -635,8 +654,7 @@ func (cs *captchaServer) handleAction(w http.ResponseWriter, r *http.Request) {
 	cs.mu.Unlock()
 
 	resultCh <- outcome
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(resp)
+	cs.writeState(w, r, resp)
 }
 
 func hasSSHEnv() bool {
