@@ -8,8 +8,6 @@ UnEasyConnect 支持 EasyConnect、aTrust 和天融信 TopSAP，可在 macOS、L
 
 ## 桌面版
 
-点击菜单栏或系统托盘图标打开「连接概览」，可管理多个连接、查看系统路由或复制 SOCKS5 地址。左侧可新建配置或导入 YAML。填写网关地址后，可在保存前点击「检测网关」查看登录方式和兼容性，无需填写 VPN 账号密码。
-
 ![桌面版连接概览示例，展示 aTrust 的系统路由和 EasyConnect 的 SOCKS5 地址](screenshots/desktop-overview.png)
 
 ## 命令行版
