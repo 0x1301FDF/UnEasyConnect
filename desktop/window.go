@@ -392,7 +392,7 @@ func (c *controller) flow() core.Node {
 
 const (
 	headerClass = "h-13 justify-center border-b border-border"
-	footerClass = "h-14 flex-row items-center border-t border-border"
+	footerClass = "h-12 flex-row items-center border-t border-border"
 )
 
 func (c *controller) editorPane(cx *core.Scope) core.Node {

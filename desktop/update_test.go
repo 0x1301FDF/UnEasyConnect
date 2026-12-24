@@ -98,7 +98,8 @@ func TestUpdateSidebar(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) { c = start(cx, dir); c.watchUpdates() }, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	w := app.Surface("title:UnEasyConnect")
 	w.WaitUntil(time.Second, func() bool { return !c.updates.GetUntracked().checking })
-	if w.Exists("下载更新") || w.Exists("text:检查更新") || w.Exists("text:v0.9.0") {
+	w.Find("text:UnEasyConnect v0.9.0")
+	if w.Exists("下载更新") || w.Exists("text:检查更新") {
 		t.Fatal("unexpected update controls")
 	}
 	w.Close()
@@ -114,6 +115,7 @@ func TestUpdateSidebar(t *testing.T) {
 	app.ClickTray("index:0", core.MouseButtonLeft)
 	w = app.Surface("title:UnEasyConnect")
 	w.WaitFor("下载更新", time.Second)
+	w.Find("text:UnEasyConnect v0.9.0")
 	w.Press("下载更新")
 	result = app.Surface("title:检查更新")
 	result.Find("text:发现新版本 v0.10.0")

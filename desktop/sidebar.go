@@ -73,6 +73,7 @@ func (c *controller) sidebar(cx *core.Scope) core.Node {
 					}
 					return []ui.SidebarSection{group}
 				}}),
+		text(appName+" "+currentVersion(), "px-4 py-2 text-xs text-text-muted"),
 		box(footerClass+" px-3 justify-between",
 			ui.Button{Label: "添加配置", TestID: "添加配置", Icon: lucide.Plus, IconSize: 17, Variant: ui.ButtonGhost, OnPress: func() { c.leave(cx, func() { c.dialog.Set("新建配置") }) }},
 			ui.Button{Label: "删除配置", TestID: "删除配置", Icon: lucide.Minus, IconSize: 17, Variant: ui.ButtonGhost, Disabled: func() bool {
