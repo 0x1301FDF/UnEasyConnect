@@ -173,7 +173,7 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 			if prefix.Bits() != 32 {
 				continue
 			}
-			if err := cfg.session.protect(prefix.Addr()); err != nil {
+			if err := cfg.session.protectEndpoint(ctx, prefix.Addr()); err != nil {
 				return err
 			}
 		}
@@ -209,7 +209,7 @@ func runSSH(ctx context.Context, base *Config, path string, out io.Writer, recon
 			}
 			for _, ip := range ips {
 				if ip.Unmap().Is4() {
-					if err := cfg.session.protect(ip); err != nil {
+					if err := cfg.session.protectEndpoint(ctx, ip); err != nil {
 						return err
 					}
 					cfg.sshFirstHop = append(cfg.sshFirstHop, ip.Unmap())

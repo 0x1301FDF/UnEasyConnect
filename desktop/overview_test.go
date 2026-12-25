@@ -274,3 +274,23 @@ func TestOverviewProfileActions(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectedRouteWarning(t *testing.T) {
+	app, c := startOverview(t)
+	path := filepath.Join(c.dir, "远程接入.yaml")
+	const notice = "与 UnEasyConnect 配置「总部办公」重叠的 10.2.0.0/24 保留在原连接。192.0.2.1 仍由其他隧道 utun4 接管。"
+	app.Post(func() {
+		done := make(chan struct{})
+		close(done)
+		c.sessions[path] = &connection{state: "已连接", routeNotice: notice, cancel: func() {}, done: done}
+		c.updateStatus()
+	})
+	w := app.Surface("title:UnEasyConnect")
+	w.WaitFor("text:"+notice, time.Second)
+	w.Find("id:content >> text:已连接")
+	if len(c.errorWindows) != 0 {
+		t.Fatal("coexistence triggered a blocking error")
+	}
+	app.Post(func() { c.finished(path, nil) })
+	w.WaitForGone("text:"+notice, time.Second)
+}

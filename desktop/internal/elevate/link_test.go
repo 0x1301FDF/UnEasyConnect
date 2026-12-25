@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -316,5 +318,73 @@ func TestSetupErrorAcrossHelper(t *testing.T) {
 	}
 	if got := systemtun.SetupDiagnostic(err); got != " stage=route reason=already_exists" {
 		t.Fatalf("unexpected diagnostic: %q", got)
+	}
+}
+
+type dynamicConflictLink struct{ *fakeLink }
+
+func (l *dynamicConflictLink) AddRoute(ip netip.Addr) error {
+	return &systemtun.SetupError{Stage: "route_verify", Prefix: netip.PrefixFrom(ip, 32), Reason: "interface_mismatch", Err: errors.New("sensitive.example")}
+}
+
+func TestRouteEventsAcrossHelper(t *testing.T) {
+	for _, outcome := range []string{"success", "failure", "validation"} {
+		t.Run(outcome, func(t *testing.T) {
+			ip := netip.MustParseAddr("198.51.100.8")
+			host := netip.PrefixFrom(ip, 32)
+			skip := systemtun.RouteEvent{Prefix: host, Action: "skip", Reason: "other_tunnel", Source: "tunnel", Interface: "utun5"}
+			fail := systemtun.RouteEvent{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Action: "failed", Reason: "lookup_failed"}
+			pool := Pool{launch: func(context.Context) (net.Conn, error) {
+				a, b := net.Pipe()
+				go serve(b, func(_ netip.Addr, transport systemtun.PacketTunnel, p systemtun.Plan) (systemtun.Link, error) {
+					if outcome == "validation" || p.Report == nil || !slices.Contains(p.Optional, ip) {
+						return nil, errors.New("unexpected open")
+					}
+					p.Report(skip)
+					if outcome == "failure" {
+						p.Report(fail)
+						return nil, &systemtun.SetupError{Stage: "route_lookup", Prefix: fail.Prefix, Reason: fail.Reason, Err: errors.New("lookup failed")}
+					}
+					return &dynamicConflictLink{&fakeLink{PacketTunnel: transport}}, nil
+				})
+				return a, nil
+			}}
+			open, release, err := pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			tunnel, peer := testTransport()
+			defer tunnel.Close()
+			defer peer.Close()
+			var events []systemtun.RouteEvent
+			p := systemtun.Plan{Routes: []netip.Prefix{host, fail.Prefix}, Optional: []netip.Addr{ip}, Report: func(e systemtun.RouteEvent) { events = append(events, e) }}
+			if outcome == "validation" {
+				p.Guarded, p.Exclude = []netip.Addr{ip}, []netip.Addr{ip}
+			}
+			link, err := open(netip.MustParseAddr("203.0.113.1"), tunnel, p)
+			switch outcome {
+			case "validation":
+				if err == nil || len(events) != 1 || events[0].Reason != "excluded" {
+					t.Fatal("missing validation failure event", events, err)
+				}
+			case "failure":
+				if err == nil || !slices.Equal(events, []systemtun.RouteEvent{skip, fail}) || !strings.Contains(systemtun.SetupDiagnostic(err), "stage=route_lookup reason=lookup_failed prefix=192.0.2.0/24") {
+					t.Fatal("lost failure events", events, err)
+				}
+			case "success":
+				if err != nil || !slices.Equal(events, []systemtun.RouteEvent{skip}) {
+					t.Fatal("lost skip", events, err)
+				}
+				defer link.Close()
+				if err := link.AddRoute(ip); err == nil || err.Error() != "invalid dynamic TUN route" {
+					t.Fatal("attempted to install skipped route", err)
+				}
+				err = link.AddRoute(netip.MustParseAddr("203.0.113.100"))
+				if got := systemtun.SetupDiagnostic(err); got != " stage=route_verify reason=interface_mismatch prefix=203.0.113.100/32" {
+					t.Fatalf("incorrect dynamic route metadata: %q", got)
+				}
+			}
+		})
 	}
 }

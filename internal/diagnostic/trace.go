@@ -73,7 +73,8 @@ func Start(ctx context.Context, protocol string) context.Context {
 	return ctx
 }
 
-// Printf accepts only constant labels, counts and locally defined enums.
+// Printf accepts constant labels, counts, locally defined enums and parsed
+// network addresses, prefixes and ports. Never pass a raw URL or credentials.
 func Printf(ctx context.Context, format string, args ...any) {
 	if ctx == nil {
 		return

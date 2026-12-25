@@ -54,15 +54,71 @@ type session struct {
 	openTUN   systemtun.Backend
 	file      os.FileInfo
 	label     string
+	name      string
 	endpoints map[netip.Addr]bool
 	plan      systemtun.Plan
 	ip        netip.Addr
 	listen    string
 	retrying  bool
+	tunReady  bool // A reservation alone is not proof of a working peer route.
 }
 type sessionKey struct{}
+type profileNameKey struct{}
+
+// WithProfileName preserves the desktop display name independently of the
+// configuration file's path. It is only used in local conflict messages.
+func WithProfileName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, profileNameKey{}, name)
+}
+
+type sessionConflict struct{ error }
+
+func (e *sessionConflict) Unwrap() error { return e.error }
+
+// SessionConflictMessage recovers the actionable detail inside a wrapped
+// transport error without exposing the request URL in the desktop prompt.
+func SessionConflictMessage(err error) string {
+	var conflict *sessionConflict
+	if errors.As(err, &conflict) {
+		return conflict.Error()
+	}
+	return ""
+}
+
+// Called with manager.mu held. CLI profiles from different directories may
+// have the same file name. Never display an absolute path here.
+func (s *session) displayName() string {
+	dir := filepath.Base(filepath.Dir(s.label))
+	duplicates, sameDir, position := 0, 0, 1
+	for _, peer := range s.manager.sessions {
+		if peer != s && peer.name == s.name {
+			duplicates++
+			if filepath.Base(filepath.Dir(peer.label)) == dir {
+				sameDir++
+			}
+			if peer.label < s.label {
+				position++
+			}
+		}
+	}
+	if sameDir != 0 || duplicates > 0 && (dir == "." || strings.ContainsAny(dir, "\r\n/\\")) {
+		return fmt.Sprintf("%s（同名配置 %d）", s.name, position)
+	}
+	if duplicates > 0 {
+		return fmt.Sprintf("%s（%s）", s.name, dir)
+	}
+	return s.name
+}
+
+func (s *session) conflict(reason error) error {
+	return &sessionConflict{fmt.Errorf("与 UnEasyConnect 配置「%s」冲突，%w", s.displayName(), reason)}
+}
 
 func (m *Manager) acquire(path string) (*session, error) {
+	return m.acquireNamed(path, "")
+}
+
+func (m *Manager) acquireNamed(path, name string) (*session, error) {
 	file, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -71,13 +127,18 @@ func (m *Manager) acquire(path string) (*session, error) {
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
 		if os.SameFile(file, s.file) || path == s.label {
-			return nil, fmt.Errorf("configuration already running: %s", path)
+			return nil, s.conflict(errors.New("此配置已经在运行"))
 		}
 	}
 	if m.sessions == nil {
 		m.sessions = make(map[string]*session)
 	}
-	s := &session{manager: m, file: file, label: path, endpoints: make(map[netip.Addr]bool)}
+	if name == "" {
+		name = filepath.Base(path)
+		name = strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
+	}
+	name = strings.NewReplacer("\n", " ", "\r", " ").Replace(name)
+	s := &session{manager: m, file: file, label: path, name: name, endpoints: make(map[netip.Addr]bool)}
 	m.sessions[path] = s
 	return s, nil
 }
@@ -93,7 +154,8 @@ func (s *session) release() {
 // observe receives the bound SOCKS address when ready, or an empty address for TUN.
 func (m *Manager) Connect(ctx context.Context, path string, out io.Writer, observe func(ready bool, listen string)) (result error) {
 	defer func() { diag.Printf(ctx, "session.end result=%s", diag.Result(result)) }()
-	s, err := m.acquire(path)
+	name, _ := ctx.Value(profileNameKey{}).(string)
+	s, err := m.acquireNamed(path, name)
 	if err != nil {
 		ctx = diag.Start(ctx, "")
 		return err
@@ -148,6 +210,7 @@ func (s *session) beginRetry() {
 	s.manager.mu.Lock()
 	defer s.manager.mu.Unlock()
 	s.retrying = true
+	s.tunReady = false
 	clear(s.endpoints)
 }
 
@@ -163,11 +226,19 @@ func (s *session) protect(ip netip.Addr) error {
 			continue
 		}
 		if other.ip == ip || contains(other.plan.Routes, ip) {
-			return &stopReconnectError{fmt.Errorf("outbound address %s conflicts with VPN %s", ip, other.label)}
+			return &stopReconnectError{other.conflict(fmt.Errorf("出口地址 %s 已被该配置的虚拟地址或路由占用", ip))}
 		}
 	}
 	s.endpoints[ip] = true
 	return nil
+}
+
+func (s *session) protectEndpoint(ctx context.Context, ip netip.Addr) error {
+	err := s.protect(ip)
+	if err != nil {
+		reportRoute(ctx, systemtun.RouteEvent{Prefix: netip.PrefixFrom(ip.Unmap(), 32), Action: "failed", Reason: "session_conflict", Source: "session"})
+	}
+	return err
 }
 
 // DNS may have rotated since the connection was opened. Keep actual socket
@@ -197,30 +268,54 @@ func contains(routes []netip.Prefix, ip netip.Addr) bool {
 // reserve replaces the previous attempt's plan only after checking all peers.
 // A failed setup is released by Connect after the caller's cleanup completes.
 func (s *session) reserve(ip netip.Addr, p systemtun.Plan) error {
+	_, _, err := s.reserveTUN(ip, p, false)
+	return err
+}
+
+type peerBypass struct {
+	name   string
+	routes []netip.Prefix
+}
+
+func (s *session) reserveTUN(ip netip.Addr, p systemtun.Plan, automatic bool) (systemtun.Plan, []peerBypass, error) {
 	if s == nil {
-		return nil
+		return p, nil, nil
 	}
 	s.manager.mu.Lock()
 	defer s.manager.mu.Unlock()
+	var peers []peerBypass
+	requested := p.Routes
 	for _, peer := range s.manager.sessions {
 		for addr := range peer.endpoints {
-			if addr == ip || contains(p.Routes, addr) {
-				return fmt.Errorf("outbound address %s reserved by %s", addr, peer.label)
+			if addr == ip || contains(requested, addr) {
+				if p.Report != nil {
+					p.Report(systemtun.RouteEvent{Action: "failed", Reason: "session_conflict", Source: "session", Prefix: netip.PrefixFrom(addr, 32)})
+				}
+				return p, nil, peer.conflict(fmt.Errorf("本次虚拟地址或路由覆盖了该配置的出口地址 %s", addr))
 			}
 		}
 		if peer == s {
 			continue
 		}
+		if automatic && !p.Manual && peer.tunReady && !peer.retrying {
+			var skipped []netip.Prefix
+			p, skipped = systemtun.Coexist(ip, p, peer.ip, peer.plan)
+			if len(skipped) != 0 {
+				peers = append(peers, peerBypass{peer.displayName(), skipped})
+			}
+		}
 		if err := systemtun.Conflict(ip, p, peer.ip, peer.plan); err != nil {
-			return fmt.Errorf("conflict with %s: %w", peer.label, err)
+			return p, nil, peer.conflict(err)
 		}
 	}
 	// systemtun.Open re-normalizes its copy. Keep our shared slices independent.
-	p.Routes = slices.Clone(p.Routes)
-	p.Domains = slices.Clone(p.Domains)
+	p.Report = nil
 	s.ip, s.plan = ip, p
+	s.plan.Routes = slices.Clone(p.Routes)
+	s.plan.Domains = slices.Clone(p.Domains)
 	s.retrying = false
-	return nil
+	s.tunReady = false
+	return p, peers, nil
 }
 
 // Called with manager.mu held. A reserved plan is only ever appended to
@@ -245,7 +340,8 @@ func (s *session) addRoute(name string, ip netip.Addr, add func(string, netip.Ad
 	}
 	for _, peer := range s.manager.sessions {
 		if peer.endpoints[ip] || peer.ip == ip || contains(peer.plan.Routes, ip) {
-			return fmt.Errorf("dynamic route %s conflicts with %s", ip, peer.label)
+			return &systemtun.SetupError{Stage: "route_add", Reason: "session_conflict", Source: "session", Prefix: netip.PrefixFrom(ip, 32),
+				Err: peer.conflict(fmt.Errorf("动态路由 %s 命中了该配置的出口地址、虚拟地址或路由", ip))}
 		}
 	}
 	if err := add(name, ip); err != nil {
@@ -264,7 +360,7 @@ func (s *session) reserveListener(address string) error {
 	defer s.manager.mu.Unlock()
 	for _, peer := range s.manager.sessions {
 		if peer != s && peer.listen == address {
-			return fmt.Errorf("SOCKS address %s reserved by %s", address, peer.label)
+			return peer.conflict(fmt.Errorf("SOCKS 监听地址 %s 已被占用", address))
 		}
 	}
 	s.listen = address
@@ -317,12 +413,12 @@ func runMany(ctx context.Context, paths []string, out io.Writer) error {
 func (s *session) dialer(timeout time.Duration) *net.Dialer {
 	d := &net.Dialer{Timeout: timeout}
 	if s != nil {
-		d.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
+		d.ControlContext = func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
 				return err
 			}
-			return s.protect(ap.Addr())
+			return s.protectEndpoint(ctx, ap.Addr())
 		}
 	}
 	return d

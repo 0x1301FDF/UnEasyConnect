@@ -34,7 +34,7 @@ func command(name string, args ...string) error {
 	}
 	return nil
 }
-func createDevice(ip netip.Addr, plan Plan) (device tun.Device, name string, err error) {
+func createDevice(ip netip.Addr, _ Plan) (device tun.Device, name string, err error) {
 	if err = CheckSupport(); err != nil {
 		return nil, "", err
 	}
@@ -58,12 +58,7 @@ func createDevice(ip netip.Addr, plan Plan) (device tun.Device, name string, err
 	if err = command("/sbin/ifconfig", name, "inet", ip.String(), ip.String(), "netmask", "255.255.255.255", "up"); err != nil {
 		return nil, "", err
 	}
-	for _, route := range plan.Routes {
-		if err = command("/sbin/route", "-n", "add", "-net", route.String(), "-interface", name); err != nil {
-			return nil, "", fmt.Errorf("add VPN route %s (existing routes are never replaced): %w", route, err)
-		}
-	}
-	// macOS owns these interface-scoped routes. Closing the utun FD removes
+	// macOS owns routes installed through the utun interface. Closing the utun FD removes
 	// the interface and its routes even after SIGKILL, without restore scripts.
 	success = true
 	return device, name, nil
@@ -141,10 +136,6 @@ func configureDNSKey(key string, plan Plan, ports ...uint16) (func() error, erro
 	// Keeping stdin open keeps the dynamic-store session alive. EOF on normal
 	// exit or parent death removes this temporary DNS key automatically.
 	return closeDNS, nil
-}
-
-func AddRoute(name string, ip netip.Addr) error {
-	return command("/sbin/route", "-n", "add", "-host", ip.String(), "-interface", name)
 }
 
 // ConfigureMappingDNS installs a separate supplemental resolver, leaving the

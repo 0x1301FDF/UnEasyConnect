@@ -135,6 +135,11 @@ func (c *controller) overviewPane(cx *core.Scope, summaries map[string]profileSu
 				}
 				body := box("flex-1 min-w-0", c.activeProfileRow(cx, path, summary, s))
 				if s.state == "已连接" {
+					if s.routeNotice != "" {
+						body.Children = append(body.Children, box("flex-row px-4 pb-2 gap-2",
+							ui.Icon(lucide.CircleAlert, 15, colors.Warn),
+							core.Text{Content: s.routeNotice, Class: "flex-1 text-xs", Selectable: core.SelectableOn, StyleFunc: ui.Colored(colors.Warn)}))
+					}
 					if info := sessionInfo(cx, s); info != nil {
 						body.Children = append(body.Children, info)
 					}

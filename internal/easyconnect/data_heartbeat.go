@@ -20,6 +20,11 @@ const (
 )
 
 func (t *Tunnel) dataHeartbeatPacket() []byte {
+	if t.Policy != nil {
+		if _, restricted := t.Policy.limits[t.heartbeatIP]; restricted {
+			return nil
+		}
+	}
 	if !ValidHostIP(t.IP) || !ValidHostIP(t.heartbeatIP) || t.heartbeatIP == t.IP {
 		return nil
 	}

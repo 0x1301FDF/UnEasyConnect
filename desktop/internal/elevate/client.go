@@ -122,6 +122,11 @@ func (h *helper) open(ip netip.Addr, tunnel systemtun.PacketTunnel, p systemtun.
 		return nil, err
 	}
 	reply, err := call(ctrl, request{Op: "open", IP: ip, Plan: &p, Mappings: p.Mappings})
+	if p.Report != nil {
+		for _, event := range reply.Events {
+			p.Report(event)
+		}
+	}
 	if err != nil {
 		ctrl.Close()
 		data.Close()

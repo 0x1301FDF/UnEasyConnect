@@ -25,6 +25,7 @@ type connection struct {
 	connectedAt       time.Time
 	expanded          bool
 	tunnel            client.TunnelInfo
+	routeNotice       string
 	wasReady          bool
 	cancel            context.CancelFunc
 	done              chan struct{}
@@ -75,6 +76,15 @@ func (c *controller) connect(path string) {
 	c.closeSessionError(path)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}
+	ctx = client.WithProfileName(ctx, c.name(path))
+	ctx = client.WithRouteNotice(ctx, func(message string) {
+		c.app.Post(func() {
+			if c.sessions[path] == s && s.state != "正在断开" {
+				s.routeNotice = message
+				c.changes.Set(c.changes.GetUntracked() + 1)
+			}
+		})
+	})
 	c.sessions[path] = s
 	c.overview.Set(true)
 	c.updateStatus()
@@ -95,6 +105,7 @@ func (c *controller) connect(path string) {
 					s.state, s.listen = "已连接", listen
 				} else {
 					s.tunnel = client.TunnelInfo{}
+					s.routeNotice = ""
 				}
 				c.updateStatus()
 			})
@@ -268,7 +279,7 @@ func (c *controller) showLogs(path string) {
 			if copied.Get() {
 				return "已复制 DEBUG 日志"
 			}
-			return "仅复制脱敏 DEBUG 记录"
+			return "DEBUG 日志包含 IP、网段和端口"
 		}}
 		return box("flex-1 bg-background", box("flex-row items-center px-4 py-3 gap-3", tabs, status, copyReport), core.Scroll{
 			Ref: scroll, TestID: "session-logs", Class: "flex-1 bg-background p-5",

@@ -257,6 +257,12 @@ func (t *Tunnel) ReadPacket() ([]byte, error) {
 			}
 			if t.Policy != nil {
 				if e := t.Policy.ObserveDNS(p); e != nil {
+					var routeErr *dnsRouteError
+					if errors.As(e, &routeErr) {
+						// Withhold the entire reply, including any unroutable
+						// address, without spending a channel recovery attempt.
+						continue
+					}
 					return nil, e
 				}
 			}
@@ -337,6 +343,7 @@ func (c *Client) OpenEnrolledTunnel(ctx context.Context, username, password stri
 }
 
 func (c *Client) OpenTunnel(ctx context.Context) (t *Tunnel, err error) {
+	c.resourceView = nil
 	sessionCtx := context.WithoutCancel(ctx)
 	ctx, cancel := context.WithTimeout(ctx, c.timeout*4)
 	defer cancel()
@@ -348,6 +355,7 @@ func (c *Client) OpenTunnel(ctx context.Context) (t *Tunnel, err error) {
 	if err != nil {
 		return nil, err
 	}
+	c.resourceView = policy.view
 	// Some gateways reject immediate IP allocation after token/resource fetch.
 	select {
 	case <-time.After(time.Second):
@@ -388,6 +396,9 @@ func (c *Client) OpenTunnel(ctx context.Context) (t *Tunnel, err error) {
 	}
 	t.IP = netip.AddrFrom4([4]byte{reply[4], reply[5], reply[6], reply[7]})
 	t.heartbeatIP = netip.AddrFrom4([4]byte(reply[12:16]))
+	if _, limited := policy.limits[t.IP]; limited {
+		return nil, errors.New("VPN 虚拟 IP 与受限资源冲突")
+	}
 	if t.IP.IsUnspecified() || t.IP.IsMulticast() {
 		return nil, errors.New("gateway returned invalid virtual IP")
 	}

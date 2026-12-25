@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -21,6 +22,7 @@ type PacketTunnel interface {
 }
 type Session struct {
 	Name     string
+	skipped  map[netip.Addr]string
 	device   tun.Device
 	tunnel   PacketTunnel
 	dnsClose func() error
@@ -36,11 +38,19 @@ func Open(ip netip.Addr, transport PacketTunnel, plan Plan) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if slices.Contains(plan.Guarded, ip) {
+		return nil, ErrGuardedRoute
+	}
 	device, name, err := createDevice(ip, plan)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{Name: name, device: device, tunnel: transport, done: make(chan struct{}), failures: make(chan error, 3)}
+	skipped, err := systemRoutes().apply(name, ip, plan)
+	if err != nil {
+		device.Close()
+		return nil, err
+	}
+	s := &Session{Name: name, skipped: skipped, device: device, tunnel: transport, done: make(chan struct{}), failures: make(chan error, 3)}
 	s.dnsClose, err = configureDNS(name, plan)
 	if err != nil {
 		device.Close()
@@ -83,14 +93,7 @@ func Open(ip netip.Addr, transport PacketTunnel, plan Plan) (*Session, error) {
 			}
 			for i := 0; i < n; i++ {
 				p := buf[i][packetHeadroom : packetHeadroom+sizes[i]]
-				allowed := allowOutbound(p, ip, plan.Routes)
-				if !allowed {
-					if policy, ok := transport.(interface{ AllowsPacket([]byte) bool }); ok && len(p) >= 20 {
-						dst := netip.AddrFrom4([4]byte(p[16:20]))
-						allowed = allowOutbound(p, ip, []netip.Prefix{netip.PrefixFrom(dst, 32)}) && policy.AllowsPacket(p)
-					}
-				}
-				if !allowed {
+				if !s.allowPacket(p, ip, plan) {
 					dropped++
 					if dropped <= 3 {
 						log.Print("TUN ignored local/out-of-route packet (not sent to VPN)")
@@ -122,6 +125,7 @@ func Open(ip netip.Addr, transport PacketTunnel, plan Plan) (*Session, error) {
 	}()
 	return s, nil
 }
+
 func (s *Session) fail(err error) {
 	select {
 	case <-s.done:
@@ -163,4 +167,25 @@ func allowOutbound(p []byte, ip netip.Addr, routes []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+// The original gateway ACL may still allow a destination ceded to a peer.
+// Never let a dynamic grant reintroduce such an address on this interface.
+func (s *Session) allowPacket(packet []byte, self netip.Addr, plan Plan) bool {
+	if len(packet) < 20 {
+		return false
+	}
+	dst := netip.AddrFrom4([4]byte(packet[16:20]))
+	if s.skipped[dst] != "" {
+		return false
+	}
+	if allowOutbound(packet, self, plan.Routes) {
+		return true
+	}
+	policy, ok := s.tunnel.(interface{ AllowsPacket([]byte) bool })
+	if !ok || IsReserved(dst) || slices.ContainsFunc(plan.Bypass, func(r netip.Prefix) bool { return r.Contains(dst) }) ||
+		slices.ContainsFunc(plan.Exclude, func(ip netip.Addr) bool { return ip.Unmap() == dst }) {
+		return false
+	}
+	return allowOutbound(packet, self, []netip.Prefix{netip.PrefixFrom(dst, 32)}) && policy.AllowsPacket(packet)
 }

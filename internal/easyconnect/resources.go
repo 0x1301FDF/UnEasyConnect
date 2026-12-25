@@ -19,7 +19,12 @@ type Resources struct {
 	Domains []string
 }
 
-func (c *Client) Resources() (Resources, error) { return parseResources(c.resources) }
+func (c *Client) Resources() (Resources, error) {
+	if c.resourceView != nil {
+		return c.resourceView.copyForPlan(), nil
+	}
+	return parseResources(c.resources)
+}
 func parseResources(data []byte) (Resources, error) {
 	var doc struct {
 		XMLName xml.Name `xml:"Resource"`

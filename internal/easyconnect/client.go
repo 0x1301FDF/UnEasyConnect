@@ -111,6 +111,7 @@ type Client struct {
 	passwordSession string
 	passwordCode    int
 	resources       []byte
+	resourceView    *Resources
 	server          string
 	dialer          Dialer
 	http            *http.Client

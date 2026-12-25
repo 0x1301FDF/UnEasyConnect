@@ -1,6 +1,9 @@
 package systemtun
 
-import "net/netip"
+import (
+	"errors"
+	"net/netip"
+)
 
 // Backend is scoped to the lifetime of a connection, including retries.
 // A Link owns one attempt's interface and its network settings.
@@ -26,8 +29,13 @@ func OpenLocal(ip netip.Addr, transport PacketTunnel, plan Plan) (Link, error) {
 	}
 	return &localLink{s, plan}, nil
 }
-func (s *localLink) InterfaceName() string        { return s.Name }
-func (s *localLink) AddRoute(ip netip.Addr) error { return AddRoute(s.Name, ip) }
+func (s *localLink) InterfaceName() string { return s.Name }
+func (s *localLink) AddRoute(ip netip.Addr) error {
+	if s.skipped[ip] != "" {
+		return errors.New("该地址由其他隧道接管")
+	}
+	return AddRoute(s.Name, ip)
+}
 func (s *localLink) MapDNS(addr netip.AddrPort) (func() error, error) {
 	return ConfigureMappingDNS(s.Name, addr, s.plan.Mappings, s.plan)
 }

@@ -10,10 +10,14 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"uneasyconnect/internal/client"
 )
 
 // Keep secondary errors and the full transport details in the session log.
 func primaryError(err error) string {
+	if summary := client.SessionConflictMessage(err); summary != "" {
+		return summary
+	}
 	line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
 	switch line {
 	case "VPN rejected username/password authentication":

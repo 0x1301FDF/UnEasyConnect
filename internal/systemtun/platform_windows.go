@@ -5,6 +5,7 @@ package systemtun
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -55,7 +56,7 @@ func command(name string, args ...string) error {
 func CheckSupport() error { return nil } // Wintun creation reports missing driver or elevation.
 var deviceSequence atomic.Uint64
 
-func createDevice(ip netip.Addr, p Plan) (d tun.Device, name string, err error) {
+func createDevice(ip netip.Addr, _ Plan) (d tun.Device, name string, err error) {
 	if err = ensureWintun(); err != nil {
 		err = windowsSetupError("wintun", "加载 Wintun", err)
 		return
@@ -80,18 +81,22 @@ func createDevice(ip netip.Addr, p Plan) (d tun.Device, name string, err error) 
 		err = windowsSetupError("address", "设置虚拟 IP "+ip.String(), err)
 		return
 	}
-	for _, r := range p.Routes {
-		if err = command("netsh", "interface", "ipv4", "add", "route", "prefix="+r.String(), "interface="+name, "store=active"); err != nil {
-			err = windowsSetupError("route", "添加路由 "+r.String(), err)
-			return
-		}
-	}
 	ok = true
 	return
 }
-func AddRoute(name string, ip netip.Addr) error {
-	return command("netsh", "interface", "ipv4", "add", "route", "prefix="+ip.String()+"/32", "interface="+name, "store=active")
+
+func lookupInterface(_ context.Context, ip netip.Addr) (string, error) {
+	var index uint32
+	if err := windows.GetBestInterfaceEx(&windows.SockaddrInet4{Addr: ip.As4()}, &index); err != nil {
+		return "", err
+	}
+	iface, err := net.InterfaceByIndex(int(index))
+	if err != nil {
+		return "", err
+	}
+	return iface.Name, nil
 }
+
 func configureDNS(name string, p Plan) (func() error, error) {
 	cleanup, err := configureWindowsDNS(name, p)
 	return cleanup, windowsSetupError("dns", "配置系统 DNS", err)

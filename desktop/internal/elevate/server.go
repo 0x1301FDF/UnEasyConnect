@@ -80,16 +80,24 @@ func serveLink(ctrl net.Conn, data *packets, open systemtun.Backend) {
 	if receive(ctrl, &init) != nil {
 		return
 	}
+	var report systemtun.RouteEvents
+	if init.Plan != nil {
+		init.Plan.Report = report.Record
+	}
 	p, err := validatePlan(init)
 	if err != nil {
-		send(ctrl, response{Error: err.Error()})
+		send(ctrl, response{Error: err.Error(), Events: report.Events})
 		return
 	}
 	link, err := open(init.IP, data, p)
+	if err == nil && report.Err != nil {
+		link.Close()
+		err = report.Err
+	}
 	if err != nil {
 		var setup *systemtun.SetupError
 		errors.As(err, &setup)
-		send(ctrl, response{Error: err.Error(), Setup: setup})
+		send(ctrl, response{Error: err.Error(), Setup: setup, Events: report.Events})
 		return
 	}
 	done := make(chan struct{})
@@ -119,7 +127,7 @@ func serveLink(ctrl net.Conn, data *packets, open systemtun.Backend) {
 			data.Close()
 		}
 	}()
-	if send(ctrl, response{Name: link.InterfaceName()}) != nil {
+	if send(ctrl, response{Name: link.InterfaceName(), Events: report.Events}) != nil {
 		return
 	}
 	for {
@@ -135,7 +143,7 @@ func serveLink(ctrl net.Conn, data *packets, open systemtun.Backend) {
 			default:
 			}
 		case "route":
-			if !allowedRoute(r.IP, init.IP, p) {
+			if report.Skipped[r.IP] || !allowedRoute(r.IP, init.IP, p) {
 				opErr = errors.New("invalid dynamic TUN route")
 				break
 			}
@@ -163,6 +171,7 @@ func serveLink(ctrl net.Conn, data *packets, open systemtun.Backend) {
 		var reply response
 		if opErr != nil {
 			reply.Error = opErr.Error()
+			errors.As(opErr, &reply.Setup)
 		}
 		if send(ctrl, reply) != nil || r.Op == "close" {
 			return

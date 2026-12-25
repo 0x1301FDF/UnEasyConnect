@@ -1,9 +1,52 @@
 package systemtun
 
 import (
+	"encoding/json"
+	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 )
+
+func TestGuardedRoutes(t *testing.T) {
+	target := netip.MustParseAddr("192.0.2.20")
+	host := netip.PrefixFrom(target, 32)
+	subnet := netip.MustParsePrefix("192.0.2.0/24")
+	for _, routes := range [][]netip.Prefix{
+		{host}, {subnet, host}, {subnet}, {netip.MustParsePrefix("0.0.0.0/0")},
+	} {
+		p, err := Normalize(Plan{Manual: true, Routes: routes, Guarded: []netip.Addr{target}})
+		if err != nil || !slices.Contains(p.Routes, host) {
+			t.Fatal("covered target lost its host route", err)
+		}
+		wire, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var after Plan
+		if json.Unmarshal(wire, &after) != nil || !slices.Equal(after.Guarded, p.Guarded) {
+			t.Fatal("helper IPC lost a guarded target")
+		}
+		after, err = Normalize(after)
+		if err != nil || !slices.Equal(after.Routes, p.Routes) {
+			t.Fatal("helper normalization changed route coverage", err)
+		}
+	}
+	for _, p := range []Plan{
+		{Manual: true, Routes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}},
+		{Routes: []netip.Prefix{subnet}, Exclude: []netip.Addr{target}},
+		{Routes: []netip.Prefix{subnet}, Exclude: []netip.Addr{netip.MustParseAddr("::ffff:192.0.2.20")}},
+		{Routes: []netip.Prefix{subnet}, Bypass: []netip.Prefix{host}},
+		{Routes: []netip.Prefix{subnet}, Bypass: []netip.Prefix{subnet}},
+		{Routes: []netip.Prefix{subnet}, DNS: []netip.Addr{target}},
+		{DNS: []netip.Addr{target}},
+	} {
+		p.Guarded = []netip.Addr{target}
+		if _, err := Normalize(p); !errors.Is(err, ErrGuardedRoute) {
+			t.Fatal("guard overrode an exclusion, DNS or missing route", err)
+		}
+	}
+}
 
 func TestExcludeUnderlayWithoutLosingOtherHosts(t *testing.T) {
 	ip := netip.MustParseAddr("10.0.0.3")

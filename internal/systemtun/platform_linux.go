@@ -6,18 +6,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.zx2c4.com/wireguard/tun"
 	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 func command(name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(out)))
 	}
@@ -30,7 +36,7 @@ func CheckSupport() error {
 	_, err := exec.LookPath("ip")
 	return err
 }
-func createDevice(ip netip.Addr, p Plan) (d tun.Device, name string, err error) {
+func createDevice(ip netip.Addr, _ Plan) (d tun.Device, name string, err error) {
 	if err = CheckSupport(); err != nil {
 		return
 	}
@@ -54,17 +60,31 @@ func createDevice(ip netip.Addr, p Plan) (d tun.Device, name string, err error) 
 	if err = command("ip", "link", "set", "dev", name, "up"); err != nil {
 		return
 	}
-	for _, r := range p.Routes {
-		if err = command("ip", "route", "add", r.String(), "dev", name); err != nil {
-			return
-		}
-	}
 	ok = true
 	return
 }
-func AddRoute(name string, ip netip.Addr) error {
-	return command("ip", "route", "add", ip.String()+"/32", "dev", name)
+func lookupInterface(ctx context.Context, ip netip.Addr) (string, error) {
+	b, err := exec.CommandContext(ctx, "ip", "-4", "-o", "route", "get", ip.String()).Output()
+	if err != nil {
+		return "", err
+	}
+	return parseRouteInterface(string(b)), nil
 }
+
+func parseRouteInterface(text string) string {
+	var name string
+	fields := strings.Fields(text)
+	for i, field := range fields {
+		if field == "dev" {
+			if i+1 >= len(fields) || name != "" {
+				return ""
+			}
+			name = fields[i+1]
+		}
+	}
+	return name
+}
+
 func configureDNS(name string, p Plan) (func() error, error) {
 	noop := func() error { return nil }
 	// One resolver per link handles both exact mappings and VPN DNS.

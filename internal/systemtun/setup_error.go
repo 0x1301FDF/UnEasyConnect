@@ -4,20 +4,43 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 )
 
-// SetupError carries the failing Windows operation across the desktop helper
-// boundary. The wrapped, local-only message may contain network addresses.
+// SetupError carries the failing operation across the desktop helper boundary.
 type SetupError struct {
-	Stage  string
-	Reason string
-	Err    error `json:"-"`
+	Stage     string
+	Reason    string
+	Prefix    netip.Prefix `json:",omitzero"`
+	Guarded   bool         `json:",omitempty"`
+	Source    string       `json:",omitempty"`
+	Interface string       `json:",omitempty"`
+	Err       error        `json:"-"`
 }
 
-func (e *SetupError) Error() string { return e.Err.Error() }
-func (e *SetupError) Unwrap() error { return e.Err }
+func (e *SetupError) Error() string        { return e.Err.Error() }
+func (e *SetupError) Unwrap() error        { return e.Err }
+func (e *SetupError) Is(target error) bool { return e.Guarded && target == ErrGuardedRoute }
+
+func (e *SetupError) RouteInterface() string {
+	if len(e.Interface) <= 64 && systemInterface.MatchString(e.Interface) {
+		return e.Interface
+	}
+	return ""
+}
+
+func knownReason(s string) bool {
+	switch s {
+	case "already_exists", "access_denied", "timeout", "other", "lookup_failed", "unreadable",
+		"interface_mismatch", "limit", "dns_conflict", "self", "excluded", "missing", "session_conflict",
+		"unavailable", "owned", "other_tunnel", "verified":
+		return true
+	}
+	return false
+}
 
 // SetupDiagnostic accepts only known labels, including on replies from the helper.
 func SetupDiagnostic(err error) string {
@@ -26,16 +49,68 @@ func SetupDiagnostic(err error) string {
 		return ""
 	}
 	switch e.Stage {
-	case "wintun", "adapter", "address", "route", "dns":
+	case "wintun", "adapter", "address", "route", "dns", "route_add", "route_lookup", "route_verify":
 	default:
 		return ""
 	}
-	switch e.Reason {
-	case "already_exists", "access_denied", "timeout", "other":
+	if !knownReason(e.Reason) {
+		return ""
+	}
+	s := " stage=" + e.Stage + " reason=" + e.Reason
+	if e.Prefix.IsValid() && e.Prefix.Addr().Is4() {
+		s += " prefix=" + e.Prefix.String()
+	}
+	switch e.Source {
+	case "tunnel", "session", "system":
+		s += " source=" + e.Source
+	}
+	if name := e.RouteInterface(); name != "" {
+		s += " interface=" + name
+	}
+	return s
+}
+
+// RouteEvent is also the wire format for privileged helper diagnostics.
+// Never pass through arbitrary command output or user-named adapters.
+type RouteEvent struct {
+	Prefix            netip.Prefix
+	Action, Reason    string
+	Interface, Source string
+	Guarded, DNS      bool
+}
+
+var systemInterface = regexp.MustCompile(`^(?:(?:utun|tun|wg|uec|ppp|tap|en|eth|lo|bridge|if|ipsec|awdl|veth|wlan|wl|vpn)[0-9]+|lo|UnEasyConnect-[0-9]+-[0-9]+)$`)
+
+func (e RouteEvent) Diagnostic() string {
+	if !e.Prefix.IsValid() || !e.Prefix.Addr().Is4() || !knownReason(e.Reason) {
+		return ""
+	}
+	switch e.Action {
+	case "split", "reuse", "skip", "verify", "failed", "pin":
 	default:
 		return ""
 	}
-	return " stage=" + e.Stage + " reason=" + e.Reason
+	s := fmt.Sprintf(" action=%s prefix=%s reason=%s guarded=%t dns=%t", e.Action, e.Prefix, e.Reason, e.Guarded, e.DNS)
+	switch e.Source {
+	case "":
+	case "session", "system", "tunnel":
+		s += " source=" + e.Source
+	default:
+		return ""
+	}
+	if e.Interface != "" {
+		if !systemInterface.MatchString(e.Interface) {
+			return ""
+		}
+		s += " interface=" + e.Interface
+	}
+	return s
+}
+
+func (p Plan) report(e RouteEvent) {
+	if p.Report != nil {
+		p.Report(e)
+	}
 }
 
 func windowsSetupError(stage, operation string, err error) error {

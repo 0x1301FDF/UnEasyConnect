@@ -23,11 +23,12 @@ func TestCopyReport(t *testing.T) {
 		c.log("office.yaml", "[DEBUG] private-error")
 		diagnostic.Start(c.reportContext(t.Context(), "other.yaml"), "atrust")
 		ctx := diagnostic.Start(c.reportContext(t.Context(), "office.yaml"), "topsec")
-		diagnostic.Printf(ctx, "example")
+		diagnostic.Printf(ctx, "tun.route.rule prefix=192.0.2.0/24 protocol=6 ports=443~8443")
 		c.showLogs("office.yaml")
 	}, opts...)
 	win := app.Surface("title:会话日志 · office")
 	win.Press("DEBUG")
+	win.Find("text:DEBUG 日志包含 IP、网段和端口")
 	win.Find("text:protocol=topsec")
 	win.Press("复制报障日志")
 	win.Find("text:已复制 DEBUG 日志")
@@ -36,7 +37,7 @@ func TestCopyReport(t *testing.T) {
 	app.Advance(50 * time.Millisecond)
 	header, _, _ := strings.Cut(got, "\n")
 	want := "session.start version=" + currentVersion() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH + " protocol=topsec"
-	if !strings.Contains(header, want) || !strings.HasSuffix(got, " example") || strings.Count(got, "\n") != 1 || strings.Contains(got, "private") {
+	if !strings.Contains(header, want) || !strings.HasSuffix(got, " tun.route.rule prefix=192.0.2.0/24 protocol=6 ports=443~8443") || strings.Count(got, "\n") != 1 || strings.Contains(got, "private") {
 		t.Fatal(got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,20 @@ type domainGrant struct {
 	rule    ResourceRule
 	expires time.Time
 }
+type policyRecord struct {
+	ID      string `xml:"id,attr"`
+	Type    string `xml:"type,attr"`
+	Host    string `xml:"host,attr"`
+	Port    string `xml:"port,attr"`
+	Proto   string `xml:"proto,attr"`
+	Service string `xml:"svc,attr"`
+}
+
 type ResourcePolicy struct {
+	// Immutable after parsing. A limit can veto a grant, never create one.
+	limits map[netip.Addr]map[uint16]bool
+	view   *Resources
+
 	mu       sync.RWMutex
 	rules    []ResourceRule
 	dns      []netip.Addr
@@ -40,14 +54,9 @@ func parsePolicy(data []byte) (*ResourcePolicy, error) {
 	return parsePolicyWithContext(context.Background(), data)
 }
 
-func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, error) {
+func parsePolicyWithContext(ctx context.Context, data []byte) (applied *ResourcePolicy, err error) {
 	var doc struct {
-		Records []struct {
-			Type  string `xml:"type,attr"`
-			Host  string `xml:"host,attr"`
-			Port  string `xml:"port,attr"`
-			Proto string `xml:"proto,attr"`
-		} `xml:"Rcs>Rc"`
+		Records []policyRecord `xml:"Rcs>Rc"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		diag.Printf(ctx, "easyconnect.policy result=failed reason=invalid_xml")
@@ -58,7 +67,16 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 		diag.Printf(ctx, "easyconnect.policy result=failed reason=invalid_resources")
 		return nil, err
 	}
+	excluded, err := selectResources(data)
+	if err != nil {
+		diag.Printf(ctx, "easyconnect.policy result=failed reason=selection")
+		return nil, err
+	}
 	p := &ResourcePolicy{dns: r.DNS, grants: map[netip.Addr][]domainGrant{}}
+	var endpoints policyEndpointLog
+	// Later selection and DNS checks can still reject the entire policy.
+	defer func() { endpoints.emit(ctx, applied) }()
+	conflicts, ambiguous := 0, 0
 	emptyPorts := 0
 	for index, record := range doc.Records {
 		if record.Type != "1" && record.Type != "2" {
@@ -68,6 +86,10 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 		switch record.Proto {
 		case "", "-1":
 			protocol = 0
+			// An application link does not itself publish UDP or ICMP.
+			if record.Type == "1" && record.Proto == "-1" {
+				protocol = 6
+			}
 		case "0":
 			protocol = 6
 		case "1":
@@ -77,9 +99,15 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 		default:
 			continue
 		}
+		start := len(p.rules)
+		firstConflict := 0
+		if strings.Count(record.Host, ";") >= 4096 || strings.Count(record.Port, ";") >= 4096 {
+			diag.Printf(ctx, "easyconnect.policy result=failed record=%d reason=too_many_items", index+1)
+			return nil, fmt.Errorf("VPN 资源策略解析失败（第 %d 条）：资源项过多", index+1)
+		}
 		hosts := strings.Split(record.Host, ";")
 		ports := strings.Split(record.Port, ";")
-		// Only local labels and one-based positions may appear in logs or errors.
+		// Keep errors and ordinary status messages independent of resource values.
 		invalid := func(pos int, reason, message string) error {
 			diag.Printf(ctx, "easyconnect.policy result=failed record=%d item=%d reason=%s", index+1, pos, reason)
 			return fmt.Errorf("VPN 资源策略解析失败（第 %d 条，第 %d 项）：%s", index+1, pos, message)
@@ -87,23 +115,20 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 		if record.Port != "" && len(hosts) != len(ports) {
 			return nil, invalid(min(len(hosts), len(ports))+1, "count_mismatch", "主机与端口数量不一致")
 		}
+		var tail resourceTail
 		for i, host := range hosts {
 			host = strings.TrimSpace(host)
 			if host == "" {
 				continue
 			}
+			uncertain := tail.ambiguous(host)
 			rule := ResourceRule{Protocol: protocol, MinPort: 0, MaxPort: 65535}
 			if record.Port != "" {
-				a, b, ok := strings.Cut(ports[i], "~")
+				lo, hi, ok := policyPortRange(ports[i])
 				if !ok {
-					b = a
-				}
-				lo, e1 := strconv.ParseUint(a, 10, 16)
-				hi, e2 := strconv.ParseUint(b, 10, 16)
-				if e1 != nil || e2 != nil || lo > hi {
 					return nil, invalid(i+1, "invalid_port_range", "独立端口或范围无效")
 				}
-				rule.MinPort, rule.MaxPort = uint16(lo), uint16(hi)
+				rule.MinPort, rule.MaxPort = lo, hi
 			}
 			if a, b, ok := strings.Cut(host, "~"); ok {
 				first, e1 := netip.ParseAddr(a)
@@ -146,7 +171,13 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 						}
 						// An inline port can narrow the gateway range, never override it.
 						if uint16(n) < rule.MinPort || uint16(n) > rule.MaxPort {
-							return nil, invalid(i+1, "port_conflict", "主机端口不在独立端口范围内")
+							// Finish validating the entire record before considering
+							// recovery. This pair must never generate a rule.
+							if firstConflict == 0 {
+								firstConflict = i + 1
+							}
+							conflicts++
+							continue
 						}
 						rule.MinPort, rule.MaxPort = uint16(n), uint16(n)
 					}
@@ -157,8 +188,31 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 					rule.Domain = strings.ToLower(strings.TrimSuffix(host, "."))
 				}
 			}
+			if uncertain {
+				// A semicolon inside a URL cannot confer another grant.
+				ambiguous++
+				continue
+			}
 			p.rules = append(p.rules, rule)
 		}
+		if excluded[record.ID] {
+			p.rules = p.rules[:start]
+		}
+		if firstConflict != 0 {
+			endpoints.collect(index+1, protocol, record.Service, hosts, ports)
+			if !p.limitRecord(record, hosts, ports, p.rules[start:]) {
+				return nil, invalid(firstConflict, "port_conflict", "主机端口不在独立端口范围内")
+			}
+		}
+	}
+	if ambiguous > 0 {
+		diag.Printf(ctx, "easyconnect.policy omitted_ambiguous=%d", ambiguous)
+	}
+	if p.Restricted() || len(excluded) > 0 {
+		if err := p.finishSelection(ctx, doc.Records, r, excluded, conflicts); err != nil {
+			return nil, err
+		}
+		r = *p.view
 	}
 	for host, ips := range r.Hosts {
 		for _, ip := range ips {
@@ -171,6 +225,17 @@ func parsePolicyWithContext(ctx context.Context, data []byte) (*ResourcePolicy, 
 	diag.Printf(ctx, "easyconnect.policy result=ok rules=%d empty_inline_ports=%d", len(p.rules), emptyPorts)
 	return p, nil
 }
+
+func policyPortRange(port string) (uint16, uint16, bool) {
+	a, b, ok := strings.Cut(port, "~")
+	if !ok {
+		b = a
+	}
+	lo, e1 := strconv.ParseUint(a, 10, 16)
+	hi, e2 := strconv.ParseUint(b, 10, 16)
+	return uint16(lo), uint16(hi), e1 == nil && e2 == nil && lo <= hi
+}
+
 func domainMatches(pattern, name string) bool {
 	pattern = strings.TrimSuffix(strings.ToLower(pattern), ".")
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
@@ -204,6 +269,10 @@ func (p *ResourcePolicy) Allow(packet []byte) bool {
 		port = binary.BigEndian.Uint16(packet[h+2 : h+4])
 	}
 	ip := netip.AddrFrom4([4]byte(packet[16:20]))
+	// Apply the endpoint veto before DNS, subnet and learned-domain grants.
+	if allowed, limited := p.limits[ip]; limited && (proto != 6 || !allowed[port]) {
+		return false
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	for _, dns := range p.dns {
@@ -235,7 +304,24 @@ func (p *ResourcePolicy) SetRouteHandler(fn func(netip.Addr) error) {
 	defer p.mu.Unlock()
 	p.addRoute = fn
 }
+
+// A failed route affects this answer only. Preserve the cause for callers
+// that learn addresses directly instead of reading DNS replies from the tunnel.
+type dnsRouteError struct{ error }
+
+func (e *dnsRouteError) Unwrap() error { return e.error }
+
 func (p *ResourcePolicy) Learn(domain string, ip netip.Addr, ttl uint32) error {
+	if p.view != nil {
+		// Never replace a guarded static destination by learning another IP.
+		pinned := p.view.Hosts[strings.TrimSuffix(strings.ToLower(domain), ".")]
+		if p.RestrictedDNS(pinned) && !slices.Contains(pinned, ip) {
+			return nil
+		}
+		if _, limited := p.limits[ip]; limited {
+			return nil
+		}
+	}
 	if !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return nil
 	}
@@ -270,7 +356,7 @@ func (p *ResourcePolicy) Learn(domain string, ip netip.Addr, ttl uint32) error {
 	}
 	if p.addRoute != nil {
 		if err := p.addRoute(ip); err != nil {
-			return err
+			return &dnsRouteError{err}
 		}
 	}
 	current := p.grants[ip][:0]

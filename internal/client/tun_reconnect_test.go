@@ -185,7 +185,7 @@ func TestTUNDomainRoutesRespectUserExclusions(t *testing.T) {
 		added = append(added, addr)
 		return nil
 	}}
-	learn := runtime.domainRouteHandler("fake", p)
+	learn := runtime.domainRouteHandler(t.Context(), "fake", p)
 	for _, addr := range []netip.Addr{ip("10.0.0.8"), ip("10.0.0.9"), ip("10.0.0.17"), ip("10.0.0.42"), ip("10.0.0.65")} {
 		if p.Contains(addr) {
 			t.Errorf("initial routes include bypassed address %s", addr)

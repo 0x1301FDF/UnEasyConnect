@@ -35,7 +35,8 @@ type request struct {
 }
 type response struct {
 	Name, Error string
-	Setup       *systemtun.SetupError `json:",omitempty"`
+	Setup       *systemtun.SetupError  `json:",omitempty"`
+	Events      []systemtun.RouteEvent `json:",omitempty"`
 }
 
 const maxControl = 2 << 20

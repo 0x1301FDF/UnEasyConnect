@@ -443,7 +443,10 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	if ac, ok := c.(*atrust.Client); ok {
 		showWebApps(cfg, ac.WebApplications(), out, false)
 	}
-	fmt.Fprintln(out, "VPN virtual IP:", tunnel.IP)
+	restricted := tunnel.Policy != nil && tunnel.Policy.Restricted()
+	if !restricted {
+		fmt.Fprintln(out, "VPN virtual IP:", tunnel.IP)
+	}
 	if *mode == "connect" || *mode == "plan" {
 		underlay := *proxy
 		if *direct {
@@ -464,12 +467,19 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 				}
 			}
 		}
-		p, err = cfg.session.excludeEndpoints(p)
+		if restricted {
+			if err := checkPolicyDNS(ctx, tunnel.Policy, p.DNS); err != nil {
+				return err
+			}
+			p.Guarded = tunnel.Policy.RestrictedAddresses()
+		}
+		p, err = cfg.session.finalizeTUNPlan(ctx, tunnel.IP, p)
 		if err != nil {
 			return err
 		}
 		diag.Printf(ctx, "tun.plan routes=%d excluded=%d dns=%d", len(p.Routes), len(p.Exclude), len(p.DNS))
 		if *mode == "plan" {
+			p.Guarded = nil // Transport metadata for the TUN helper only.
 			return json.NewEncoder(out).Encode(p)
 		}
 		return runTUN(ctx, c, tunnel, p, cfg.Hosts, out, ready, cfg.session)
@@ -491,6 +501,9 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		}
 	}
 	if tunnel.Policy != nil {
+		if err := checkPolicyDNS(ctx, tunnel.Policy, dnsIPs); err != nil {
+			return err
+		}
 		tunnel.Policy.SetDNS(dnsIPs)
 	}
 	network, err := vpn.New(tunnel, dnsIPs, resources.Hosts, cfg.Hosts)
@@ -517,6 +530,9 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		defer cancel()
 		result := make(chan error, 1)
 		go func() { result <- socks5.Serve(runCtx, ln, network) }()
+		if restricted {
+			fmt.Fprintln(out, restrictedNotice)
+		}
 		if cfg.sources["network.socks_listen"].present() {
 			fmt.Fprintln(out, "VPN ready; local SOCKS5 listening")
 		} else {
@@ -572,6 +588,18 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		return err
 	}
 	fmt.Fprintf(out, "VPN target HTTP status: %d; content-type: %s; sampled bytes: %d\n", response.StatusCode, response.Header.Get("Content-Type"), len(b))
+	return nil
+}
+
+const restrictedNotice = "部分资源受限，仅允许访问策略明确授权的端口。"
+
+func checkPolicyDNS(ctx context.Context, policy *easyconnect.ResourcePolicy, ips []netip.Addr) error {
+	for _, ip := range ips {
+		if policy.RestrictedDNS([]netip.Addr{ip}) {
+			diag.Printf(ctx, "easyconnect.policy result=failed reason=restricted_dns ip=%s", ip.Unmap())
+			return &stopReconnectError{fmt.Errorf("DNS 服务器 %s 与受限资源地址重叠，已停止连接", ip.Unmap())}
+		}
+	}
 	return nil
 }
 

@@ -4,18 +4,56 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 )
 
 type Plan struct {
-	Manual   bool           `json:"-"` // Do not learn extra routes from gateway domains.
-	Mappings []string       `json:"-"`
-	Bypass   []netip.Prefix `json:",omitempty"`
-	Routes   []netip.Prefix
-	DNS      []netip.Addr
-	Domains  []string
-	Exclude  []netip.Addr
+	Report     func(RouteEvent) `json:"-"`          // Synchronous, only during setup.
+	Required   []netip.Addr     `json:",omitempty"` // Static mappings to verify, never a source of new routes.
+	PeerBypass []netip.Prefix   `json:"-"`
+	Optional   []netip.Addr     `json:",omitempty"` // Ordinary automatic host routes, never a source of new targets.
+	Manual     bool             `json:"-"`          // Do not learn extra routes from gateway domains.
+	Mappings   []string         `json:"-"`
+	Guarded    []netip.Addr     `json:",omitempty"` // Targets requiring a verified TUN route, including across helper IPC.
+	Bypass     []netip.Prefix   `json:",omitempty"`
+	Routes     []netip.Prefix
+	DNS        []netip.Addr
+	Domains    []string
+	Exclude    []netip.Addr
+}
+
+var ErrGuardedRoute = errors.New("受限资源与 TUN 路由或 DNS 配置冲突，已停止连接")
+
+// MarkOptional is only used for automatic IP routes. Never allow
+// a static name to be directed to an address claimed by a different tunnel.
+func (p *Plan) MarkOptional(self netip.Addr, hosts map[string][]netip.Addr) {
+	p.Optional = nil
+	p.Required = nil
+	if p.Manual {
+		return
+	}
+	required := map[netip.Addr]bool{self: true}
+	for _, ips := range hosts {
+		for _, ip := range ips {
+			if !required[ip.Unmap()] {
+				p.Required = append(p.Required, ip.Unmap())
+			}
+			required[ip.Unmap()] = true
+		}
+	}
+	slices.SortFunc(p.Required, netip.Addr.Compare)
+	for _, ips := range [][]netip.Addr{p.DNS, p.Guarded} {
+		for _, ip := range ips {
+			required[ip] = true
+		}
+	}
+	for _, r := range p.Routes {
+		if r.Bits() == 32 && !required[r.Addr()] {
+			p.Optional = append(p.Optional, r.Addr())
+		}
+	}
 }
 
 // reservedPrefixes are never routed into the VPN TUN interface. Gateway route
@@ -127,7 +165,7 @@ func Normalize(p Plan) (Plan, error) {
 			}
 			pieces = next
 		}
-		if len(routes)+len(pieces) > 16384 {
+		if len(routes)+len(pieces) > maxRoutes {
 			return p, errors.New("VPN route plan exceeds 16384 prefixes")
 		}
 		routes = append(routes, pieces...)
@@ -151,8 +189,45 @@ func Normalize(p Plan) (Plan, error) {
 			p.Routes = append(p.Routes, r)
 		}
 	}
+	// A broader prefix (including a manual default route) may have absorbed
+	// an original host route. Pin only addresses already covered after all
+	// exclusions. A guard must never introduce a new destination.
+	for _, ip := range p.Guarded {
+		reason := ""
+		switch {
+		case !ip.Is4():
+			reason = "missing"
+		case slices.Contains(p.DNS, ip):
+			reason = "dns_conflict"
+		case slices.ContainsFunc(p.Exclude, func(a netip.Addr) bool { return a.Unmap() == ip }) ||
+			slices.ContainsFunc(p.Bypass, func(b netip.Prefix) bool { return b.Contains(ip) }):
+			reason = "excluded"
+		case !p.Contains(ip):
+			reason = "missing"
+		}
+		if reason != "" {
+			p.report(RouteEvent{Prefix: netip.PrefixFrom(ip, 32), Action: "failed", Reason: reason, Guarded: true})
+			return p, ErrGuardedRoute
+		}
+		host := netip.PrefixFrom(ip, 32)
+		if !slices.Contains(p.Routes, host) {
+			if len(p.Routes) >= maxRoutes {
+				p.report(RouteEvent{Prefix: host, Action: "failed", Reason: "limit", Guarded: true})
+				return p, ErrGuardedRoute
+			}
+			p.Routes = append(p.Routes, host)
+		}
+	}
 	if len(p.Routes) == 0 {
 		return p, errors.New("no VPN routes remain after exclusions")
+	}
+	if len(p.Required) > maxRoutes || len(p.Optional) > maxRoutes {
+		return p, errors.New("too many TUN host targets")
+	}
+	for _, ip := range p.Required {
+		if !ip.Is4() || !p.Contains(ip) {
+			return p, fmt.Errorf("静态映射地址 %s 不在本次 TUN 路由范围内", ip)
+		}
 	}
 	var dns []netip.Addr
 	for _, ip := range p.DNS {
@@ -173,12 +248,7 @@ func subtractIP(p netip.Prefix, ip netip.Addr) []netip.Prefix {
 	if p.Bits() == 32 {
 		return nil
 	}
-	bits := p.Bits() + 1
-	a := p.Addr().As4()
-	index := p.Bits() / 8
-	a[index] |= byte(1 << (7 - p.Bits()%8))
-	left := netip.PrefixFrom(p.Addr(), bits)
-	right := netip.PrefixFrom(netip.AddrFrom4(a), bits)
+	left, right := splitPrefix(p)
 	return append(subtractIP(left, ip), subtractIP(right, ip)...)
 }
 
@@ -196,4 +266,14 @@ func subtractPrefix(p, excluded netip.Prefix) []netip.Prefix {
 	left := netip.PrefixFrom(p.Addr(), bits)
 	right := netip.PrefixFrom(netip.AddrFrom4(a), bits)
 	return append(subtractPrefix(left, excluded), subtractPrefix(right, excluded)...)
+}
+
+func splitPrefix(p netip.Prefix) (netip.Prefix, netip.Prefix) {
+	bits := p.Bits() + 1
+	a := p.Addr().As4()
+	index := p.Bits() / 8
+	a[index] |= byte(1 << (7 - p.Bits()%8))
+	left := netip.PrefixFrom(p.Addr(), bits)
+	right := netip.PrefixFrom(netip.AddrFrom4(a), bits)
+	return left, right
 }
