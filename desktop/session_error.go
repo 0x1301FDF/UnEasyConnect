@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"uneasyconnect/internal/client"
+	"uneasyconnect/internal/systemtun"
 )
 
 // Keep secondary errors and the full transport details in the session log.
@@ -28,6 +29,11 @@ func primaryError(err error) string {
 	// Keep the first error of a joined failure, even if cleanup also failed.
 	if group, ok := err.(interface{ Unwrap() []error }); ok && len(group.Unwrap()) > 0 {
 		return primaryError(group.Unwrap()[0])
+	}
+	// The helper adds operation context for logs. A route error already
+	// describes the affected destination and the next step.
+	if setup, ok := errors.AsType[*systemtun.SetupError](err); ok && setup.Prefix.IsValid() {
+		line, _, _ = strings.Cut(setup.Error(), "\n")
 	}
 	if _, ok := errors.AsType[*net.OpError](err); ok {
 		switch {

@@ -1,7 +1,7 @@
 package systemtun
 
 import (
-	"errors"
+	"fmt"
 	"net/netip"
 )
 
@@ -32,7 +32,7 @@ func OpenLocal(ip netip.Addr, transport PacketTunnel, plan Plan) (Link, error) {
 func (s *localLink) InterfaceName() string { return s.Name }
 func (s *localLink) AddRoute(ip netip.Addr) error {
 	if s.skipped[ip] != "" {
-		return errors.New("该地址由其他隧道接管")
+		return fmt.Errorf("%s 正由其他 VPN 或网络工具使用，暂时无法通过当前 VPN 访问该地址。", ip)
 	}
 	return AddRoute(s.Name, ip)
 }

@@ -2,13 +2,16 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"uneasyconnect/internal/systemtun"
 )
 
 func TestSessionErrorDetails(t *testing.T) {
@@ -36,11 +39,15 @@ func TestSessionErrorDetails(t *testing.T) {
 }
 
 func TestPrimaryError(t *testing.T) {
+	const conflict = "192.0.2.40 正由其他 VPN 或网络工具使用，当前 VPN 无法正常访问该地址。请断开其他 VPN 或退出相关网络工具后重试。"
+	setup := &systemtun.SetupError{Stage: "route_verify", Reason: "interface_mismatch", Prefix: netip.MustParsePrefix("192.0.2.40/32"), Interface: "utun5", VPNInterface: "utun8", Err: errors.New(conflict)}
 	for _, tc := range []struct {
 		err  error
 		want string
 	}{
 		{errors.New("主错误\n附加信息"), "主错误"},
+		{fmt.Errorf("创建系统 TUN 失败：%w", setup), conflict},
+		{errors.Join(errors.New("主错误"), setup), "主错误"},
 		{errors.Join(errors.New("主错误"), &net.OpError{Err: syscall.ECONNREFUSED}), "主错误"},
 		{&net.OpError{Err: syscall.EADDRINUSE}, "本地端口已被占用，请更换监听端口。"},
 		{errors.New("VPN rejected username/password authentication"), "网关拒绝了登录请求，请检查用户名和密码。"},

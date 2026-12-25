@@ -23,6 +23,54 @@ func (l *testRouteLink) InterfaceName() string { return "utun3" }
 func (l *testRouteLink) Errors() <-chan error  { return nil }
 func (l *testRouteLink) Close() error          { l.closed = true; return nil }
 
+func TestRouteNoticeExamples(t *testing.T) {
+	var routes []netip.Prefix
+	var events []systemtun.RouteEvent
+	for i := byte(1); i <= 5; i++ {
+		host := netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 0, 2, i}), 32)
+		routes = append(routes, host)
+		events = append(events, systemtun.RouteEvent{Action: "skip", Prefix: host, Interface: "utun5"})
+	}
+	peer := peerBypass{name: "总部办公", routes: routes}
+	for _, message := range []string{routeNotice([]peerBypass{peer}, nil), routeNotice(nil, events)} {
+		if !strings.HasPrefix(message, "192.0.2.1、192.0.2.2、192.0.2.3（另有 2 个地址）") ||
+			strings.Contains(message, "192.0.2.4") || !strings.Contains(message, "访问这些地址") {
+			t.Fatal(message)
+		}
+	}
+	others := []peerBypass{{"总部办公", routes[:2]}, {"研发", routes[2:4]}, {"测试", routes[4:]}}
+	if message := routeNotice(others, nil); strings.Count(message, "192.0.2.") != 3 ||
+		!strings.Contains(message, "另有 1 个地址") || !strings.Contains(message, "「测试」") {
+		t.Fatal(message)
+	}
+	reuse := systemtun.RouteEvent{Action: "reuse", Prefix: routes[0], Interface: "utun8"}
+	if message := routeNotice(nil, []systemtun.RouteEvent{reuse}); message != "" {
+		t.Fatalf("existing working route triggered a warning: %s", message)
+	}
+	pin := systemtun.RouteEvent{Action: "pin", Prefix: routes[1], Interface: "utun5"}
+	if message := routeNotice(nil, []systemtun.RouteEvent{reuse, pin}); message != "192.0.2.2 存在网络冲突，已自动处理，访问该地址时将使用当前 VPN。" {
+		t.Fatal(message)
+	}
+}
+
+func TestDynamicRouteNoticeSources(t *testing.T) {
+	ip := netip.MustParseAddr("192.0.2.40")
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{peerRouteError(ip, "总部办公"), "正由「总部办公」使用"},
+		{&systemtun.SetupError{Stage: "route_verify", Reason: "interface_mismatch", Source: "system", Interface: "en0", Err: errors.New("private")}, "与当前系统的网络设置冲突"},
+		{errors.New("private"), "暂时无法通过当前 VPN 访问 192.0.2.40"},
+	} {
+		got := dynamicRouteNotice(ip, fmt.Errorf("private: %w", tc.err))
+		if !strings.Contains(got, tc.want) || !strings.HasSuffix(got, "其他连接不受影响。") ||
+			strings.Contains(got, "private") || strings.Contains(got, "en0") || strings.Contains(got, "其他 VPN") {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestTUNCoexistenceNotice(t *testing.T) {
 	ip, prefix := netip.MustParseAddr, netip.MustParsePrefix
 	var info TunnelInfo
@@ -62,12 +110,13 @@ func TestTUNCoexistenceNotice(t *testing.T) {
 	if len(notices) != 1 || !strings.Contains(output.String(), notices[0]) || strings.Contains(output.String(), "VPN route: 198.51.100.7") {
 		t.Fatal("missing or misleading co-existence notice", output.String(), notices)
 	}
-	for _, field := range []string{"与 UnEasyConnect 配置「已重命名」冲突", "192.0.2.0/25", "跳过 1 个", "198.51.100.7 utun5", "其他隧道", "192.0.2.128/25 utun4", "198.51.100.8 utun3"} {
-		if !strings.Contains(notices[0], field) {
-			t.Fatal("missing route detail", field)
-		}
+	want := "192.0.2.0/25 已由「已重命名」使用，访问该网段时将继续使用「已重命名」。\n" +
+		"198.51.100.7 正由其他 VPN 或网络工具使用，访问该地址时将不会经过当前 VPN。\n" +
+		"192.0.2.128/25 存在网络冲突，已自动处理，访问该网段时将使用当前 VPN。"
+	if notices[0] != want {
+		t.Fatalf("unexpected notice:\n%s", notices[0])
 	}
-	for _, field := range []string{"reason=session_conflict", "source=session", "action=skip prefix=198.51.100.7/32", "interface=utun5", "tun.open result=ok"} {
+	for _, field := range []string{"reason=session_conflict", "source=session", "action=skip prefix=198.51.100.7/32", "interface=utun5", "action=reuse prefix=198.51.100.8/32", "interface=utun3", "tun.open result=ok"} {
 		if !strings.Contains(debug.String(), field) {
 			t.Fatal("missing diagnostic", field)
 		}
@@ -116,7 +165,7 @@ func TestTUNPeerConflictBoundaries(t *testing.T) {
 			ctx := diagnostic.Start(diagnostic.WithSink(t.Context(), func(line string) { debug.WriteString(line) }), "easyconnect")
 			err := runTUN(ctx, &reconnectClient{}, tunnel, p, hosts, &output, func() { t.Fatal("unexpected readiness") }, next)
 			message := SessionConflictMessage(fmt.Errorf("raw request: %w", err))
-			if err == nil || retrySession(err) || !strings.Contains(message, "与 UnEasyConnect 配置「peer」冲突") || !strings.Contains(message, want) || strings.Contains(message, existing.label) {
+			if err == nil || retrySession(err) || !strings.Contains(message, "「peer」") || !strings.Contains(message, want) || strings.Contains(message, existing.label) || strings.Contains(message, "/32") || strings.Contains(message, "raw request") {
 				t.Fatalf("unexpected local failure %v", err)
 			}
 			if strings.Contains(debug.String(), "private.example") || strings.Contains(debug.String(), "peer") || (kind != "duplicate-domain" && !strings.Contains(debug.String(), want)) {
@@ -154,7 +203,7 @@ func TestTUNDynamicConflicts(t *testing.T) {
 		t.Fatal("expected one rate-limited notice")
 	}
 	message := <-notices
-	if !strings.Contains(message, "其他隧道") || !strings.Contains(message, "utun5") || !strings.Contains(message, "198.51.100.1") || !strings.Contains(debug.String(), "reason=interface_mismatch prefix=198.51.100.1/32") || strings.Contains(message+debug.String(), "private.example") || strings.Contains(debug.String(), "姓名") {
+	if message != "198.51.100.1 正由其他 VPN 或网络工具使用，暂时无法通过当前 VPN 访问该地址。其他连接不受影响。" || !strings.Contains(debug.String(), "reason=interface_mismatch prefix=198.51.100.1/32 source=tunnel interface=utun5") || strings.Contains(message+debug.String(), "private.example") || strings.Contains(debug.String(), "姓名") {
 		t.Fatal("missing dynamic route metadata or unsafe dynamic error")
 	}
 }
@@ -212,7 +261,7 @@ func TestSessionConflictNames(t *testing.T) {
 	if err := named.reserveListener("127.0.0.1:1080"); err != nil {
 		t.Fatal(err)
 	}
-	if message := SessionConflictMessage(b.reserveListener("127.0.0.1:1080")); !strings.Contains(message, "配置「显示名」") || !strings.Contains(message, "127.0.0.1:1080") {
+	if message := SessionConflictMessage(b.reserveListener("127.0.0.1:1080")); !strings.Contains(message, "「显示名」") || !strings.Contains(message, "127.0.0.1:1080") {
 		t.Fatal("missing desktop display name or conflicting listener")
 	}
 }

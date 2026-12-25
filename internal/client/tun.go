@@ -170,14 +170,14 @@ func (r tunRuntime) domainRouteHandler(ctx context.Context, name string, p syste
 			diag.Printf(ctx, "tun.route.dynamic result=failed reason=session_conflict ip=%s", ip)
 			for _, peer := range r.peers {
 				if contains(peer.routes, ip) {
-					return &sessionConflict{fmt.Errorf("与 UnEasyConnect 配置「%s」冲突，动态路由 %s 已由该配置接管", peer.name, ip)}
+					return peerRouteError(ip, peer.name)
 				}
 			}
-			return fmt.Errorf("动态路由 %s 与其他 UnEasyConnect 配置冲突", ip)
+			return fmt.Errorf("%s 正由其他 UnEasyConnect 配置使用，暂时无法通过当前 VPN 访问该地址。", ip)
 		}
 		if r.skipped[ip] {
 			diag.Printf(ctx, "tun.route.dynamic result=failed reason=other_tunnel ip=%s", ip)
-			return fmt.Errorf("动态路由 %s 已由其他隧道接管", ip)
+			return fmt.Errorf("%s 正由其他 VPN 或网络工具使用，暂时无法通过当前 VPN 访问该地址。", ip)
 		}
 		// Bypass rules already keep the address off the TUN, even if the
 		// gateway or SSH first hop also falls within a bypassed subnet.
@@ -360,7 +360,7 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 			return nil
 		case message := <-runtime.notices:
 			fmt.Fprintln(out, message)
-			RouteNotice(ctx, strings.TrimSpace(initialNotice+" "+message))
+			RouteNotice(ctx, strings.TrimSpace(initialNotice+"\n"+message))
 		case err := <-hostErrors:
 			return &stopReconnectError{err}
 		case err := <-session.errors:

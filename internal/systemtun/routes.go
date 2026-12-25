@@ -3,7 +3,6 @@ package systemtun
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -59,9 +58,7 @@ func (e RouteEvent) on(info routeInfo) RouteEvent {
 	if info.tunnel {
 		e.Source = "tunnel"
 	}
-	if systemInterface.MatchString(info.iface) {
-		e.Interface = info.iface
-	}
+	e.Interface = diagnosticInterface(info.iface)
 	return e
 }
 
@@ -69,46 +66,52 @@ func (i *routeInstaller) fail(r netip.Prefix, stage, reason string, owner ...rou
 	e := i.event(r, "failed", reason)
 	if len(owner) > 0 {
 		e = e.on(owner[0])
+		// A different prefix on our own device is not evidence of another VPN.
+		if owner[0].iface == i.name {
+			e.Source = "system"
+		}
 	}
 	i.plan.report(e)
-	hint := "无法添加系统路由"
+	failure := &SetupError{Stage: stage, Reason: reason, Prefix: r, Guarded: e.Guarded, Source: e.Source,
+		Interface: e.Interface, VPNInterface: diagnosticInterface(i.name)}
+	if len(owner) > 0 && owner[0].prefix.IsValid() && owner[0].prefix != r {
+		failure.MatchedPrefix = owner[0].prefix
+	}
+	target, kind := RouteTarget(r), "该网段"
+	if r.IsSingleIP() {
+		kind = "该地址"
+		if e.DNS {
+			target = "DNS 服务器 " + target
+		} else if slices.Contains(i.plan.Required, r.Addr()) {
+			target = "域名映射地址 " + target
+		}
+	}
+	message := "无法通过当前 VPN 访问 " + target + "。请检查网络设置后重试。"
 	switch reason {
 	case "access_denied":
-		hint = "没有配置系统路由的权限"
+		message = "没有权限为 " + target + " 修改网络设置。请授予管理员权限后重试。"
 	case "timeout":
-		hint = "配置或查询系统路由超时"
+		message = "检查 " + target + " 的网络设置时超时，请稍后重试。"
 	case "lookup_failed", "unreadable":
-		hint = "无法确认系统路由的实际出接口"
+		message = "无法确认访问 " + target + " 时是否会使用当前 VPN。请检查网络设置后重试。"
 	case "limit":
-		hint = "路由冲突过多，已停止自动处理"
+		message = "当前 VPN 与已有网络设置的冲突过多，无法自动解决。请检查其他 VPN 或网络工具，或改用 SOCKS5 模式。"
 	case "interface_mismatch", "already_exists":
-		hint = "系统路由冲突"
 		if e.Source == "tunnel" {
-			hint = "与其他隧道的路由冲突"
-		}
-		if e.Interface != "" {
-			hint += "，实际接口为 " + e.Interface
-		}
-		if systemInterface.MatchString(i.name) {
-			hint += "，本次接口为 " + i.name
-		}
-		if len(owner) > 0 && owner[0].prefix.IsValid() && owner[0].prefix != r {
-			hint += "，系统匹配 " + owner[0].prefix.String()
+			message = target + " 正由其他 VPN 或网络工具使用，当前 VPN 无法正常访问" + kind + "。请断开其他 VPN 或退出相关网络工具后重试。"
+		} else {
+			message = target + " 与当前系统的网络设置冲突，无法通过此 VPN 访问。请检查网络设置，或改用 SOCKS5 模式。"
 		}
 	case "unavailable":
-		hint = "没有可由本次 VPN 接管的路由"
+		if len(i.plan.Routes) > 1 {
+			target += " 等地址"
+		}
+		message = target + " 正由其他 VPN 或网络工具使用，当前 VPN 没有可用的地址。请断开其他 VPN 或退出相关网络工具后重试。"
 	case "self":
-		hint = "目标与 VPN 虚拟地址冲突"
+		message = target + " 与当前 VPN 分配的 IP 地址相同。请联系管理员检查 VPN 设置。"
 	}
-	switch {
-	case e.Guarded:
-		hint = "受限资源 " + hint
-	case e.DNS:
-		hint = "VPN DNS " + hint
-	case slices.ContainsFunc(i.plan.Required, r.Contains):
-		hint = "静态域名映射 " + hint
-	}
-	return &SetupError{Stage: stage, Reason: reason, Prefix: r, Guarded: e.Guarded, Source: e.Source, Interface: e.Interface, Err: fmt.Errorf("%s %s", r, hint)}
+	failure.Err = errors.New(message)
+	return failure
 }
 
 func routeReason(err error, fallback string) string {
@@ -241,7 +244,7 @@ func (ops routeOps) apply(name string, self netip.Addr, plan Plan) (map[netip.Ad
 		}
 	}
 	if len(plan.Routes) == 0 {
-		return nil, errors.New("没有可安装的 TUN 路由")
+		return nil, errors.New("当前 VPN 没有可访问的地址，请检查分流规则。")
 	}
 	if len(i.installed) == 0 {
 		return nil, i.fail(plan.Routes[0], "route_add", "unavailable")

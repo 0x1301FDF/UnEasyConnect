@@ -18,14 +18,12 @@ type RouteEvents struct {
 func (r *RouteEvents) Record(e RouteEvent) {
 	// Interface names may be user-defined. Keep the event even if we cannot
 	// safely include the device name in a diagnostic or helper response.
-	if len(e.Interface) > 64 || !systemInterface.MatchString(e.Interface) {
-		e.Interface = ""
-	}
+	e.Interface = diagnosticInterface(e.Interface)
 	if e.Action == "skip" {
 		ip := e.Prefix.Addr()
 		if e.Diagnostic() == "" || e.Prefix.Bits() != 32 || e.Guarded || e.DNS || e.Reason != "other_tunnel" ||
 			(e.Source != "" && e.Source != "tunnel") || len(r.Skipped) >= maxSkippedHosts || r.Skipped[ip] {
-			r.Err = errors.New("无效的 TUN 路由跳过记录")
+			r.Err = errors.New("无法确认哪些地址会通过当前 VPN 访问。请重新连接。")
 			return
 		}
 		if r.Skipped == nil {

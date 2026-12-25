@@ -110,10 +110,6 @@ func (s *session) displayName() string {
 	return s.name
 }
 
-func (s *session) conflict(reason error) error {
-	return &sessionConflict{fmt.Errorf("与 UnEasyConnect 配置「%s」冲突，%w", s.displayName(), reason)}
-}
-
 func (m *Manager) acquire(path string) (*session, error) {
 	return m.acquireNamed(path, "")
 }
@@ -127,7 +123,7 @@ func (m *Manager) acquireNamed(path, name string) (*session, error) {
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
 		if os.SameFile(file, s.file) || path == s.label {
-			return nil, s.conflict(errors.New("此配置已经在运行"))
+			return nil, &sessionConflict{fmt.Errorf("「%s」已在运行，无需重复连接。", s.displayName())}
 		}
 	}
 	if m.sessions == nil {
@@ -226,7 +222,7 @@ func (s *session) protect(ip netip.Addr) error {
 			continue
 		}
 		if other.ip == ip || contains(other.plan.Routes, ip) {
-			return &stopReconnectError{other.conflict(fmt.Errorf("出口地址 %s 已被该配置的虚拟地址或路由占用", ip))}
+			return &stopReconnectError{&sessionConflict{fmt.Errorf("连接 VPN 需要的地址 %s 正由「%s」使用。请检查分流规则后重试。", ip, other.displayName())}}
 		}
 	}
 	s.endpoints[ip] = true
@@ -291,7 +287,7 @@ func (s *session) reserveTUN(ip netip.Addr, p systemtun.Plan, automatic bool) (s
 				if p.Report != nil {
 					p.Report(systemtun.RouteEvent{Action: "failed", Reason: "session_conflict", Source: "session", Prefix: netip.PrefixFrom(addr, 32)})
 				}
-				return p, nil, peer.conflict(fmt.Errorf("本次虚拟地址或路由覆盖了该配置的出口地址 %s", addr))
+				return p, nil, &sessionConflict{fmt.Errorf("当前 VPN 的网络设置会影响「%s」连接服务器 %s。请调整分流规则，或改用 SOCKS5 模式。", peer.displayName(), addr)}
 			}
 		}
 		if peer == s {
@@ -304,8 +300,8 @@ func (s *session) reserveTUN(ip netip.Addr, p systemtun.Plan, automatic bool) (s
 				peers = append(peers, peerBypass{peer.displayName(), skipped})
 			}
 		}
-		if err := systemtun.Conflict(ip, p, peer.ip, peer.plan); err != nil {
-			return p, nil, peer.conflict(err)
+		if err := systemtun.Conflict(ip, p, peer.ip, peer.plan, peer.displayName()); err != nil {
+			return p, nil, &sessionConflict{err}
 		}
 	}
 	// systemtun.Open re-normalizes its copy. Keep our shared slices independent.
@@ -341,7 +337,7 @@ func (s *session) addRoute(name string, ip netip.Addr, add func(string, netip.Ad
 	for _, peer := range s.manager.sessions {
 		if peer.endpoints[ip] || peer.ip == ip || contains(peer.plan.Routes, ip) {
 			return &systemtun.SetupError{Stage: "route_add", Reason: "session_conflict", Source: "session", Prefix: netip.PrefixFrom(ip, 32),
-				Err: peer.conflict(fmt.Errorf("动态路由 %s 命中了该配置的出口地址、虚拟地址或路由", ip))}
+				Err: peerRouteError(ip, peer.displayName())}
 		}
 	}
 	if err := add(name, ip); err != nil {
@@ -360,7 +356,7 @@ func (s *session) reserveListener(address string) error {
 	defer s.manager.mu.Unlock()
 	for _, peer := range s.manager.sessions {
 		if peer != s && peer.listen == address {
-			return peer.conflict(fmt.Errorf("SOCKS 监听地址 %s 已被占用", address))
+			return &sessionConflict{fmt.Errorf("SOCKS5 地址 %s 已由「%s」使用，请更换监听端口。", address, peer.displayName())}
 		}
 	}
 	s.listen = address

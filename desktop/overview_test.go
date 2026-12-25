@@ -278,7 +278,7 @@ func TestOverviewProfileActions(t *testing.T) {
 func TestConnectedRouteWarning(t *testing.T) {
 	app, c := startOverview(t)
 	path := filepath.Join(c.dir, "远程接入.yaml")
-	const notice = "与 UnEasyConnect 配置「总部办公」重叠的 10.2.0.0/24 保留在原连接。192.0.2.1 仍由其他隧道 utun4 接管。"
+	const notice = "10.2.0.0/24 已由「总部办公」使用，访问该网段时将继续使用「总部办公」。\n192.0.2.1 正由其他 VPN 或网络工具使用，访问该地址时将不会经过当前 VPN。"
 	app.Post(func() {
 		done := make(chan struct{})
 		close(done)

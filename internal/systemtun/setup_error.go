@@ -12,22 +12,24 @@ import (
 
 // SetupError carries the failing operation across the desktop helper boundary.
 type SetupError struct {
-	Stage     string
-	Reason    string
-	Prefix    netip.Prefix `json:",omitzero"`
-	Guarded   bool         `json:",omitempty"`
-	Source    string       `json:",omitempty"`
-	Interface string       `json:",omitempty"`
-	Err       error        `json:"-"`
+	Stage         string
+	Reason        string
+	Prefix        netip.Prefix `json:",omitzero"`
+	Guarded       bool         `json:",omitempty"`
+	Source        string       `json:",omitempty"`
+	Interface     string       `json:",omitempty"`
+	VPNInterface  string       `json:",omitempty"`
+	MatchedPrefix netip.Prefix `json:",omitzero"`
+	Err           error        `json:"-"`
 }
 
 func (e *SetupError) Error() string        { return e.Err.Error() }
 func (e *SetupError) Unwrap() error        { return e.Err }
 func (e *SetupError) Is(target error) bool { return e.Guarded && target == ErrGuardedRoute }
 
-func (e *SetupError) RouteInterface() string {
-	if len(e.Interface) <= 64 && systemInterface.MatchString(e.Interface) {
-		return e.Interface
+func diagnosticInterface(name string) string {
+	if len(name) <= 64 && systemInterface.MatchString(name) {
+		return name
 	}
 	return ""
 }
@@ -64,8 +66,14 @@ func SetupDiagnostic(err error) string {
 	case "tunnel", "session", "system":
 		s += " source=" + e.Source
 	}
-	if name := e.RouteInterface(); name != "" {
+	if name := diagnosticInterface(e.Interface); name != "" {
 		s += " interface=" + name
+	}
+	if name := diagnosticInterface(e.VPNInterface); name != "" {
+		s += " vpn_interface=" + name
+	}
+	if e.MatchedPrefix.IsValid() && e.MatchedPrefix.Addr().Is4() {
+		s += " matched_prefix=" + e.MatchedPrefix.String()
 	}
 	return s
 }

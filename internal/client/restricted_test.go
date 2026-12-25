@@ -40,15 +40,15 @@ func TestRestrictedTUNPlan(t *testing.T) {
 				t.Fatalf("route conflict must identify the affected address without retry: %v", err)
 			}
 		}
-		checkBlocked(target, "虚拟 IP")
+		checkBlocked(target, "当前 VPN 分配的 IP 地址")
 		p.Bypass = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
-		checkBlocked(self, "排除网段 198.51.100.0/24")
+		checkBlocked(self, "已排除的网段 198.51.100.0/24")
 		p.Bypass = nil
 		// An actual socket may use a different IP than the original URL.
 		if err := s.protect(target); err != nil {
 			t.Fatal(err)
 		}
-		checkBlocked(self, "出口地址")
+		checkBlocked(self, "连接 VPN 服务器所需的地址")
 		for _, field := range []string{"reason=restricted_route", "reason=self", "reason=excluded", "prefix=" + host.String()} {
 			if !strings.Contains(report.String(), field) {
 				t.Fatalf("missing diagnostic %s", field)

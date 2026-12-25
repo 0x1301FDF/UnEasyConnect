@@ -24,7 +24,7 @@ type Plan struct {
 	Exclude    []netip.Addr
 }
 
-var ErrGuardedRoute = errors.New("受限资源与 TUN 路由或 DNS 配置冲突，已停止连接")
+var ErrGuardedRoute = errors.New("无法确认必要的地址能通过当前 VPN 访问。请检查分流规则和 DNS 设置。")
 
 // MarkOptional is only used for automatic IP routes. Never allow
 // a static name to be directed to an address claimed by a different tunnel.
@@ -166,7 +166,7 @@ func Normalize(p Plan) (Plan, error) {
 			pieces = next
 		}
 		if len(routes)+len(pieces) > maxRoutes {
-			return p, errors.New("VPN route plan exceeds 16384 prefixes")
+			return p, errors.New("当前 VPN 需要设置的网段过多。请减少分流规则后重试。")
 		}
 		routes = append(routes, pieces...)
 	}
@@ -219,14 +219,14 @@ func Normalize(p Plan) (Plan, error) {
 		}
 	}
 	if len(p.Routes) == 0 {
-		return p, errors.New("no VPN routes remain after exclusions")
+		return p, errors.New("排除这些地址后，当前 VPN 没有可访问的地址。请检查分流规则。")
 	}
 	if len(p.Required) > maxRoutes || len(p.Optional) > maxRoutes {
-		return p, errors.New("too many TUN host targets")
+		return p, errors.New("当前 VPN 需要设置的地址过多。请检查分流规则和域名映射。")
 	}
 	for _, ip := range p.Required {
 		if !ip.Is4() || !p.Contains(ip) {
-			return p, fmt.Errorf("静态映射地址 %s 不在本次 TUN 路由范围内", ip)
+			return p, fmt.Errorf("域名映射中的地址 %s 不在当前 VPN 的访问范围内。请检查分流规则。", ip)
 		}
 	}
 	var dns []netip.Addr
@@ -237,7 +237,7 @@ func Normalize(p Plan) (Plan, error) {
 	}
 	p.DNS = dns
 	if len(p.Domains) > 0 && len(dns) == 0 {
-		return p, errors.New("no VPN DNS server remains for configured domains")
+		return p, errors.New("分流规则排除了所有可用于解析指定域名的 DNS 服务器。请检查分流规则和 DNS 设置。")
 	}
 	return p, nil
 }

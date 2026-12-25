@@ -397,7 +397,7 @@ func (c *Client) OpenTunnel(ctx context.Context) (t *Tunnel, err error) {
 	t.IP = netip.AddrFrom4([4]byte{reply[4], reply[5], reply[6], reply[7]})
 	t.heartbeatIP = netip.AddrFrom4([4]byte(reply[12:16]))
 	if _, limited := policy.limits[t.IP]; limited {
-		return nil, errors.New("VPN 虚拟 IP 与受限资源冲突")
+		return nil, fmt.Errorf("VPN 分配的 IP 地址 %s 与需要访问的地址相同。请联系管理员检查 VPN 设置。", t.IP)
 	}
 	if t.IP.IsUnspecified() || t.IP.IsMulticast() {
 		return nil, errors.New("gateway returned invalid virtual IP")

@@ -54,7 +54,7 @@ func Coexist(ip netip.Addr, p Plan, other netip.Addr, q Plan) (Plan, []netip.Pre
 	next, err := Normalize(next)
 	if err != nil || len(next.Routes) > len(p.Routes)+maxRouteSplits ||
 		!slices.Equal(next.DNS, p.DNS) || !slices.Equal(next.Domains, p.Domains) ||
-		Conflict(ip, next, other, q) != nil {
+		Conflict(ip, next, other, q, "") != nil {
 		return p, nil
 	}
 	for _, target := range next.Required {

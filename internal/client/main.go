@@ -597,7 +597,7 @@ func checkPolicyDNS(ctx context.Context, policy *easyconnect.ResourcePolicy, ips
 	for _, ip := range ips {
 		if policy.RestrictedDNS([]netip.Addr{ip}) {
 			diag.Printf(ctx, "easyconnect.policy result=failed reason=restricted_dns ip=%s", ip.Unmap())
-			return &stopReconnectError{fmt.Errorf("DNS 服务器 %s 与受限资源地址重叠，已停止连接", ip.Unmap())}
+			return &stopReconnectError{fmt.Errorf("VPN 限制了 %s 可用的端口，无法将它用作 DNS 服务器。请检查 DNS 设置。", ip.Unmap())}
 		}
 	}
 	return nil

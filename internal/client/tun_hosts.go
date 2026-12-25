@@ -54,7 +54,7 @@ func prepareTUNHosts(p systemtun.Plan, self netip.Addr, sources ...map[string][]
 				}
 			}
 			if !allowed {
-				return nil, nil, fmt.Errorf("TUN host mapping %s targets an excluded or unrouted address; include its authorized IPv4 in network.tun_routes", host)
+				return nil, nil, fmt.Errorf("域名 %s 指向的地址 %s 无法通过当前 VPN 访问。请检查域名映射和分流规则。", host, ip)
 			}
 		}
 		domains = append(domains, host)

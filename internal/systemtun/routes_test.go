@@ -66,7 +66,7 @@ func TestRouteCollisionRequiresExactOwnership(t *testing.T) {
 		{"reuse", ""}, {"skip", ""}, {"moved", "interface_mismatch"}, {"guard", "interface_mismatch"},
 		{"dns", "interface_mismatch"}, {"mapping", "interface_mismatch"}, {"manual", "interface_mismatch"},
 		{"physical", "already_exists"}, {"unknown", "unreadable"}, {"only", "unavailable"},
-		{"wider", "interface_mismatch"}, {"timeout", "timeout"}, {"permission", "access_denied"},
+		{"wider", "interface_mismatch"}, {"own_wider", "interface_mismatch"}, {"timeout", "timeout"}, {"permission", "access_denied"},
 		{"malformed", "lookup_failed"}, {"not_duplicate", "other"}, {"guard_elsewhere", ""},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -121,7 +121,10 @@ func TestRouteCollisionRequiresExactOwnership(t *testing.T) {
 						info.prefix = netip.Prefix{}
 					case "malformed":
 						return routeInfo{}, errors.New("private")
-					case "wider":
+					case "wider", "own_wider":
+						if tc.mode == "own_wider" {
+							info.iface = "utun7"
+						}
 						info.prefix = netip.MustParsePrefix("198.51.100.0/24")
 					}
 					return info, nil
@@ -143,18 +146,26 @@ func TestRouteCollisionRequiresExactOwnership(t *testing.T) {
 				return
 			}
 			var failure *SetupError
-			if !errors.As(err, &failure) || failure.Reason != tc.reason || failure.Prefix != host || !strings.Contains(err.Error(), host.String()) ||
+			if !errors.As(err, &failure) || failure.Reason != tc.reason || failure.Prefix != host || !strings.Contains(err.Error(), target.String()) ||
+				strings.Contains(err.Error(), "/32") || strings.Contains(err.Error(), "utun") || strings.Contains(err.Error(), "en0") ||
 				strings.Contains(err.Error()+SetupDiagnostic(err), "private") {
 				t.Fatal(err)
 			}
 			if errors.Is(err, ErrGuardedRoute) != (tc.mode == "guard") {
 				t.Fatal("wrong guard attribution")
 			}
-			if tc.mode == "guard" && (!strings.Contains(err.Error(), "其他隧道") || !strings.Contains(err.Error(), "utun5")) {
+			if tc.mode == "guard" && (err.Error() != "198.51.100.1 正由其他 VPN 或网络工具使用，当前 VPN 无法正常访问该地址。请断开其他 VPN 或退出相关网络工具后重试。" ||
+				!strings.Contains(SetupDiagnostic(err), "prefix=198.51.100.1/32 source=tunnel interface=utun5 vpn_interface=utun7")) {
 				t.Fatal(err)
 			}
-			if tc.mode == "physical" && (!strings.Contains(err.Error(), "系统路由") || !strings.Contains(err.Error(), "en0")) {
+			if tc.mode == "physical" && (!strings.Contains(err.Error(), "与当前系统的网络设置冲突") || !strings.Contains(SetupDiagnostic(err), "source=system interface=en0")) {
 				t.Fatal(err)
+			}
+			if tc.mode == "wider" && !strings.Contains(SetupDiagnostic(err), "matched_prefix=198.51.100.0/24") {
+				t.Fatal(err)
+			}
+			if tc.mode == "own_wider" && (failure.Source != "system" || strings.Contains(err.Error(), "其他 VPN")) {
+				t.Fatal("own route attributed to another VPN", err)
 			}
 			if (tc.mode == "not_duplicate" || tc.mode == "permission" || tc.mode == "timeout") && lookup != 0 {
 				t.Fatal("retried non-collision")
@@ -196,7 +207,7 @@ func TestRouteDiagnosticBoundaries(t *testing.T) {
 		if e.Diagnostic() != "" {
 			t.Fatal("untrusted interface")
 		}
-		failure := &SetupError{Stage: "route_verify", Reason: "interface_mismatch", Prefix: r, Source: p, Interface: p}
+		failure := &SetupError{Stage: "route_verify", Reason: "interface_mismatch", Prefix: r, Source: p, Interface: p, VPNInterface: p}
 		if strings.Contains(SetupDiagnostic(failure), p) {
 			t.Fatal("raw source")
 		}
@@ -243,7 +254,7 @@ func TestMappedAddressMayBePinnedButNeverSkipped(t *testing.T) {
 			},
 		}
 		skipped, err := ops.apply("utun8", self, actual)
-		if (err != nil) != blocked || len(skipped) > 0 || pinned == blocked || blocked && !strings.Contains(err.Error(), "静态域名映射") {
+		if (err != nil) != blocked || len(skipped) > 0 || pinned == blocked || blocked && !strings.Contains(err.Error(), "域名映射地址 "+target.String()) {
 			t.Fatal(err)
 		}
 	}

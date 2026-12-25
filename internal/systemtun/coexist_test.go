@@ -39,7 +39,7 @@ func TestCoexistExactAutomaticRoutes(t *testing.T) {
 	if !slices.Equal(overlap, want) || !slices.Equal(got.PeerBypass, want) || !slices.Equal(got.Bypass, slices.Concat(p.Bypass, want)) {
 		t.Fatalf("unexpected cuts %v, peer=%v, bypass=%v", overlap, got.PeerBypass, got.Bypass)
 	}
-	if Conflict(self, got, other, q) != nil || Conflict(other, q, self, got) != nil ||
+	if Conflict(self, got, other, q, "") != nil || Conflict(other, q, self, got, "") != nil ||
 		!slices.Contains(got.Routes, netip.PrefixFrom(guard, 32)) ||
 		!slices.Contains(got.Optional, keep) || slices.Contains(got.Optional, drop) ||
 		!slices.Equal(got.Domains, p.Domains) || !slices.Equal(got.DNS, p.DNS) || !slices.Equal(got.Required, p.Required) {
@@ -150,7 +150,7 @@ func TestCoexistPreservesConflicts(t *testing.T) {
 				t.Fatal("report callback lost")
 			}
 			got.Report, p.Report = nil, nil
-			if cuts != nil || !reflect.DeepEqual(got, p) || Conflict(self, got, other, q) == nil {
+			if cuts != nil || !reflect.DeepEqual(got, p) || Conflict(self, got, other, q, "") == nil {
 				t.Fatal("unsafe overlap was accepted", cuts)
 			}
 		})

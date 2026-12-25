@@ -26,26 +26,29 @@ func guardedRouteError(p systemtun.Plan, event systemtun.RouteEvent) error {
 	var hint string
 	switch event.Reason {
 	case "self":
-		hint = "与本次 VPN 虚拟 IP 相同"
+		hint = "与当前 VPN 分配的 IP 地址相同。请联系管理员检查 VPN 设置。"
 	case "dns_conflict":
-		hint = "与本次 VPN 的 DNS 服务器重叠"
+		hint = "同时用作 DNS 服务器，但 VPN 限制了该地址可用的端口。请检查 DNS 设置。"
 	case "excluded":
-		hint = "与必须排除的 VPN 出口地址重叠"
+		hint = "是连接 VPN 服务器所需的地址，不能同时通过当前 VPN 访问。请联系管理员检查 VPN 设置。"
 		for _, b := range p.Bypass {
 			if b.Contains(ip) {
-				hint = "位于排除网段 " + b.String()
+				hint = "已被分流规则排除，当前 VPN 必须能访问该地址。请检查分流规则。"
+				if !b.IsSingleIP() {
+					hint = "位于已排除的网段 " + systemtun.RouteTarget(b) + " 内，当前 VPN 必须能访问该地址。请检查分流规则。"
+				}
 				break
 			}
 		}
 	case "missing":
-		hint = "不在本次 VPN 的路由范围内"
+		hint = "不在当前 VPN 的访问范围内。请检查分流规则。"
 	case "limit":
-		hint = "无法添加专用路由，已达路由数量上限"
+		hint = "无法通过当前 VPN 访问，网络规则已达上限。请减少分流规则后重试。"
 	default:
 		return systemtun.ErrGuardedRoute
 	}
 	return &systemtun.SetupError{Stage: "route_verify", Reason: event.Reason, Prefix: event.Prefix, Guarded: true,
-		Err: fmt.Errorf("受限资源 %s %s，已停止连接", ip, hint)}
+		Err: fmt.Errorf("%s %s", ip, hint)}
 }
 
 // A skipped address must not appear in the displayed routes or become a
@@ -56,14 +59,14 @@ func (r *tunRuntime) applySkips(p *systemtun.Plan, report systemtun.RouteEvents)
 	}
 	for ip := range report.Skipped {
 		if p.Manual || !slices.Contains(p.Optional, ip) {
-			return errors.New("TUN 未能接管必要的路由，已停止连接")
+			return fmt.Errorf("当前 VPN 必须能访问 %s，但网络设置未生效。请检查分流规则后重试。", ip)
 		}
 	}
 	routes := slices.DeleteFunc(slices.Clone(p.Routes), func(prefix netip.Prefix) bool {
 		return prefix.Bits() == 32 && report.Skipped[prefix.Addr()]
 	})
 	if len(routes) == 0 || len(p.Routes)-len(routes) != len(report.Skipped) {
-		return errors.New("TUN 实际路由与配置不符，已停止连接")
+		return errors.New("部分网络设置未生效，无法确认哪些地址会通过当前 VPN 访问。请重新连接。")
 	}
 	r.skipped = report.Skipped
 	p.Routes = routes
@@ -75,77 +78,86 @@ func (r *tunRuntime) applySkips(p *systemtun.Plan, report systemtun.RouteEvents)
 	return nil
 }
 
-// Names and specific interfaces belong in the local UI and session log.
-// Only reportRoute sends structured fields to the shareable diagnostic.
+// Group by outcome and owner. Interface names belong in structured diagnostics.
 func routeNotice(peers []peerBypass, events []systemtun.RouteEvent) string {
 	const samples = 3
 	var lines []string
+	remaining := samples
 	for _, peer := range peers {
-		var prefixes []string
-		for _, p := range peer.routes[:min(samples, len(peer.routes))] {
-			prefixes = append(prefixes, p.String())
+		if len(peer.routes) == 0 {
+			continue
 		}
-		lines = append(lines, fmt.Sprintf("与 UnEasyConnect 配置「%s」冲突，%d 条重叠路由仍由该配置接管（%s）。",
-			peer.name, len(peer.routes), strings.Join(prefixes, "、")))
+		if remaining == 0 {
+			lines = append(lines, fmt.Sprintf("另有 %d 个地址或网段将继续使用「%s」。", len(peer.routes), peer.name))
+			continue
+		}
+		targets, kind := routeExamples(peer.routes, remaining)
+		remaining -= min(len(peer.routes), remaining)
+		lines = append(lines, fmt.Sprintf("%s 已由「%s」使用，访问%s时将继续使用「%s」。", targets, peer.name, kind, peer.name))
 	}
-	var skips, splits, reused, pins []string
+	var skipped, resolved []netip.Prefix
 	for _, event := range events {
-		target := event.Prefix.String()
-		if event.Prefix.Bits() == 32 {
-			target = event.Prefix.Addr().String()
-		}
-		if event.Interface != "" {
-			target += " " + event.Interface
-		}
 		switch event.Action {
 		case "skip":
-			skips = append(skips, target)
-		case "split":
-			splits = append(splits, target)
-		case "reuse":
-			reused = append(reused, target)
-		case "pin":
-			pins = append(pins, target)
+			skipped = append(skipped, event.Prefix)
+		case "split", "pin":
+			resolved = append(resolved, event.Prefix)
 		}
 	}
-	examples := func(s []string) string {
-		return strings.Join(s[:min(samples, len(s))], "、")
+	if len(skipped) != 0 {
+		targets, kind := routeExamples(skipped, samples)
+		lines = append(lines, targets+" 正由其他 VPN 或网络工具使用，访问"+kind+"时将不会经过当前 VPN。")
 	}
-	if len(skips) > 0 {
-		lines = append(lines, fmt.Sprintf("已跳过 %d 个由其他隧道接管的地址（%s），这些地址不经本 VPN。", len(skips), examples(skips)))
+	if len(resolved) != 0 {
+		targets, kind := routeExamples(resolved, samples)
+		lines = append(lines, targets+" 存在网络冲突，已自动处理，访问"+kind+"时将使用当前 VPN。")
 	}
-	if len(splits) > 0 {
-		lines = append(lines, "与其他隧道的路由冲突，已拆分网段并由本 VPN 接管（"+examples(splits)+"）。")
+	return strings.Join(lines, "\n")
+}
+
+func routeExamples(routes []netip.Prefix, samples int) (string, string) {
+	kind := "网段"
+	if slices.ContainsFunc(routes, netip.Prefix.IsSingleIP) {
+		kind = "地址"
 	}
-	if len(reused) > 0 {
-		lines = append(lines, "已复用本 VPN 接口上的已有路由（"+examples(reused)+"）。")
+	if len(routes) == 1 {
+		return systemtun.RouteTarget(routes[0]), "该" + kind
 	}
-	if len(pins) > 0 {
-		lines = append(lines, "已为冲突的地址添加本 VPN 专用路由（"+examples(pins)+"）。")
+	var examples []string
+	for _, p := range routes[:min(samples, len(routes))] {
+		examples = append(examples, systemtun.RouteTarget(p))
 	}
-	return strings.Join(lines, " ")
+	text := strings.Join(examples, "、")
+	if extra := len(routes) - samples; extra > 0 {
+		text += fmt.Sprintf("（另有 %d 个%s）", extra, kind)
+	}
+	return text, "这些" + kind
+}
+
+func peerRouteError(ip netip.Addr, name string) error {
+	return &sessionConflict{fmt.Errorf("%s 正由「%s」使用，暂时无法通过当前 VPN 访问该地址。其他连接不受影响。", ip, name)}
 }
 
 func dynamicRouteNotice(ip netip.Addr, err error) string {
 	if message := SessionConflictMessage(err); message != "" {
-		return message + "，已拒绝本次域名解析结果。"
+		return message
 	}
-	hint := "无法添加"
+	var hint string
 	var setup *systemtun.SetupError
 	if errors.As(err, &setup) && systemtun.SetupDiagnostic(err) != "" {
 		switch {
 		case setup.Source == "tunnel":
-			hint = "与其他隧道冲突"
+			hint = "正由其他 VPN 或网络工具使用"
 		case setup.Reason == "already_exists" || setup.Reason == "interface_mismatch":
-			hint = "与系统路由冲突"
+			hint = "与当前系统的网络设置冲突"
 		case setup.Reason == "timeout":
-			hint = "配置超时"
+			hint = "的网络设置超时"
 		case setup.Reason == "access_denied":
-			hint = "缺少配置权限"
-		}
-		if iface := setup.RouteInterface(); iface != "" {
-			hint += "（" + iface + "）"
+			hint = "的网络设置需要管理员权限"
 		}
 	}
-	return fmt.Sprintf("动态路由 %s %s，已拒绝本次域名解析结果。", ip, hint)
+	if hint != "" {
+		return fmt.Sprintf("%s %s，暂时无法通过当前 VPN 访问该地址。其他连接不受影响。", ip, hint)
+	}
+	return fmt.Sprintf("暂时无法通过当前 VPN 访问 %s。其他连接不受影响。", ip)
 }
