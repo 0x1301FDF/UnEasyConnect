@@ -331,7 +331,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	return runClientSession(ctx, cfg, c, out, reconnecting, ready)
 }
 
-func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writer, reconnecting bool, ready func()) error {
+func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writer, reconnecting bool, ready func()) (resultErr error) {
 	server, proxy, mode := &cfg.Server, &cfg.Proxy, &cfg.Mode
 	directValue := cfg.Outbound == "direct"
 	direct := &directValue
@@ -429,7 +429,17 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 		}
 	}
 	diag.Printf(ctx, "tunnel.connected")
-	defer tunnel.Close()
+	defer func() {
+		tunnel.Close()
+		// A data channel can fail concurrently with a server logout. Keep
+		// the logout authoritative and preserve any cleanup error.
+		if tunnel.SessionTerminated() && !errors.Is(resultErr, easyconnect.ErrSessionTerminated) {
+			resultErr = errors.Join(resultErr, easyconnect.ErrSessionTerminated)
+		}
+	}()
+	if ec, ok := c.(*easyconnect.Client); ok && (*mode == "connect" || *mode == "socks") {
+		ec.StartKeepAlive(tunnel)
+	}
 	if ac, ok := c.(*atrust.Client); ok {
 		showWebApps(cfg, ac.WebApplications(), out, false)
 	}
@@ -525,9 +535,16 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 				cancel()
 				<-result
 				return fmt.Errorf("VPN data channel closed: %w", err)
+			case err := <-tunnel.SessionErrors():
+				cancel()
+				<-result
+				return err
 			case err := <-result:
 				return err
 			case <-keepalive.ticks:
+				if !tunnel.NeedsKeepAliveCheck() {
+					continue
+				}
 				if err := keepalive.check(ctx, c, out); err != nil {
 					cancel()
 					<-result

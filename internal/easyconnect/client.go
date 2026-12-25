@@ -30,8 +30,11 @@ import (
 	diag "uneasyconnect/internal/diagnostic"
 )
 
-// ErrSessionExpired signals that HTTPS keepalive no longer accepts this session.
+// ErrSessionExpired signals an expired session that may be reauthenticated.
 var ErrSessionExpired = errors.New("VPN session keepalive rejected")
+
+// ErrSessionTerminated is an explicit server logout, not a transport failure.
+var ErrSessionTerminated = errors.New("EasyConnect 网关已主动结束此会话")
 
 // ErrKeepAliveUnsupported means the gateway lacks the optional HTTP heartbeat.
 var ErrKeepAliveUnsupported = errors.New("EasyConnect session keepalive unsupported")
@@ -117,6 +120,7 @@ type Client struct {
 	tls             *tls.Config
 	fingerprints    Fingerprints
 	session         string
+	anonymous       bool
 	enrolledAt      time.Time
 	timeout         time.Duration
 	intermediatesMu sync.RWMutex
@@ -151,6 +155,7 @@ func New(o Options) (*Client, error) {
 }
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()
+	c.anonymous = false
 	c.session = ""
 	c.enrolledAt = time.Time{}
 	c.passwordSession = ""
@@ -314,6 +319,7 @@ func (c *Client) Login(ctx context.Context, username, password string) error {
 }
 
 func (c *Client) login(ctx context.Context, username, password string, verifyOnly bool) (err error) {
+	c.anonymous = username == "Anonymous"
 	c.session = ""
 	c.enrolledAt = time.Time{}
 	c.passwordSession = ""

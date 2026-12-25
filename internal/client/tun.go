@@ -247,7 +247,12 @@ func runTUNRuntime(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p sy
 			return &stopReconnectError{err}
 		case err := <-session.errors:
 			return err
+		case err := <-t.SessionErrors():
+			return err
 		case <-runtime.keepalive.ticks:
+			if !t.NeedsKeepAliveCheck() {
+				continue
+			}
 			if err := runtime.keepalive.check(ctx, c, out); err != nil {
 				return err
 			}

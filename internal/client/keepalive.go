@@ -17,7 +17,7 @@ type keepaliveTimer struct {
 	cancel func()
 }
 
-// Keep all gateway I/O on the session loop, including checks after resume.
+// Schedule HTTP checks on the session loop, including checks after resume.
 func newKeepaliveTimer(c vpnClient) keepaliveTimer {
 	if _, ok := c.(*atrust.Client); ok && macSessionState != nil {
 		ticks, stop := resumeTicks(macSessionState)
@@ -42,7 +42,7 @@ func (k *keepaliveTimer) check(ctx context.Context, c vpnClient, out io.Writer) 
 		// Leave tunnel error handling active. A new session gets a fresh timer.
 		k.stop()
 		diag.Printf(ctx, "keepalive elapsed_ms=%d result=unsupported status=404", elapsed)
-		fmt.Fprintln(out, "EasyConnect session keepalive disabled (HTTP 404). VPN tunnel remains open.")
+		fmt.Fprintln(out, "EasyConnect HTTP session keepalive disabled (HTTP 404). VPN tunnel remains open.")
 		return nil
 	}
 	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", elapsed, diag.Result(err))
