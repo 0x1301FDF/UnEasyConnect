@@ -33,6 +33,9 @@ import (
 // ErrSessionExpired signals that HTTPS keepalive no longer accepts this session.
 var ErrSessionExpired = errors.New("VPN session keepalive rejected")
 
+// ErrKeepAliveUnsupported means the gateway lacks the optional HTTP heartbeat.
+var ErrKeepAliveUnsupported = errors.New("EasyConnect session keepalive unsupported")
+
 // ErrLoginUnconfirmed prevents replay when the gateway may have received the password.
 var ErrLoginUnconfirmed = errors.New("EasyConnect 登录结果未确认，请手动连接")
 
@@ -437,6 +440,10 @@ func (c *Client) KeepAlive(ctx context.Context) error {
 	}
 	reply, err := c.request(ctx, "GET", "/por/update_session.csp?apiversion=1&twfid="+url.QueryEscape(c.session), nil)
 	if err != nil {
+		var status *HTTPStatusError
+		if errors.As(err, &status) && status.Status == http.StatusNotFound {
+			return ErrKeepAliveUnsupported
+		}
 		return err
 	}
 	if reply["ErrorCode"] != "1" || reply["Message"] != "success" {

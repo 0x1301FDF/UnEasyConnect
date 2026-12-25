@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,6 +28,52 @@ func TestClientDevice(t *testing.T) {
 	}
 	if got := clientDevice(); got != want {
 		t.Fatalf("clientDevice() = %q, want %q", got, want)
+	}
+}
+
+func TestKeepAliveResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"success", 200, "<Auth><ErrorCode>1</ErrorCode><Message>success</Message></Auth>", nil},
+		{"expired", 200, "<Auth><ErrorCode>20014</ErrorCode></Auth>", ErrSessionExpired},
+		{"rejected", 200, "<Auth><ErrorCode>1</ErrorCode><Message>denied</Message></Auth>", ErrSessionExpired},
+		{"missing endpoint", 404, "", ErrKeepAliveUnsupported},
+		{"unauthorized", 401, "", &HTTPStatusError{Status: 401}},
+		{"forbidden", 403, "", &HTTPStatusError{Status: 403}},
+		{"unavailable", 503, "", &HTTPStatusError{Status: 503}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer gateway.Close()
+			c, err := New(Options{Server: gateway.URL, Insecure: true, Dialer: &net.Dialer{}, Timeout: 3 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.session = "test-session"
+			err = c.KeepAlive(t.Context())
+			if want, ok := tc.want.(*HTTPStatusError); ok {
+				var got *HTTPStatusError
+				if !errors.As(err, &got) || got.Status != want.Status {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+			} else if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.status == http.StatusNotFound {
+				var status *HTTPStatusError
+				if _, err := c.Probe(t.Context()); !errors.As(err, &status) || status.Status != http.StatusNotFound {
+					t.Fatalf("probe must still fail with HTTP 404, got %v", err)
+				}
+			}
+		})
 	}
 }
 

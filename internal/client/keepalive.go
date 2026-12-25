@@ -1,18 +1,55 @@
 package client
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"time"
 
 	"uneasyconnect/internal/atrust"
+	diag "uneasyconnect/internal/diagnostic"
+	"uneasyconnect/internal/easyconnect"
 )
 
+type keepaliveTimer struct {
+	ticks  <-chan time.Time
+	cancel func()
+}
+
 // Keep all gateway I/O on the session loop, including checks after resume.
-func keepaliveTicks(c vpnClient) (<-chan time.Time, func()) {
+func newKeepaliveTimer(c vpnClient) keepaliveTimer {
 	if _, ok := c.(*atrust.Client); ok && macSessionState != nil {
-		return resumeTicks(macSessionState)
+		ticks, stop := resumeTicks(macSessionState)
+		return keepaliveTimer{ticks, stop}
 	}
 	t := time.NewTicker(time.Minute)
-	return t.C, t.Stop
+	return keepaliveTimer{t.C, t.Stop}
+}
+
+func (k *keepaliveTimer) stop() {
+	if k.cancel != nil {
+		k.cancel()
+	}
+	*k = keepaliveTimer{}
+}
+
+func (k *keepaliveTimer) check(ctx context.Context, c vpnClient, out io.Writer) error {
+	start := time.Now()
+	err := c.KeepAlive(ctx)
+	elapsed := time.Since(start).Milliseconds()
+	if errors.Is(err, easyconnect.ErrKeepAliveUnsupported) {
+		// Leave tunnel error handling active. A new session gets a fresh timer.
+		k.stop()
+		diag.Printf(ctx, "keepalive elapsed_ms=%d result=unsupported status=404", elapsed)
+		fmt.Fprintln(out, "EasyConnect session keepalive disabled (HTTP 404). VPN tunnel remains open.")
+		return nil
+	}
+	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", elapsed, diag.Result(err))
+	if err == nil {
+		fmt.Fprintln(out, "VPN session keepalive succeeded")
+	}
+	return err
 }
 
 var macSessionState func() (locked, known bool)
