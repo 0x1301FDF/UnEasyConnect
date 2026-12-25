@@ -337,7 +337,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 	return runClientSession(ctx, cfg, c, configPath, out, reconnecting, ready)
 }
 
-func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string, out io.Writer, reconnecting bool, ready func()) error {
+func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string, out io.Writer, reconnecting bool, ready func()) (resultErr error) {
 	server, proxy, mode := &cfg.Server, &cfg.Proxy, &cfg.Mode
 	directValue := cfg.Outbound == "direct"
 	direct := &directValue
@@ -398,14 +398,14 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 		}
 		fmt.Fprintln(out, "网页应用会话已连接，未启动 TUN 或 SOCKS5。浏览器可能需要单独登录。")
 		ready()
-		ticks, stop := keepaliveTicks(c)
-		defer stop()
+		keepalive := newKeepaliveTimer(c)
+		defer keepalive.stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-ticks:
-				if err := checkKeepAlive(ctx, c); err != nil {
+			case <-keepalive.ticks:
+				if err := keepalive.check(ctx, io.Discard); err != nil {
 					return err
 				}
 			}
@@ -435,7 +435,17 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 		}
 	}
 	diag.Printf(ctx, "tunnel.connected")
-	defer tunnel.Close()
+	defer func() {
+		tunnel.Close()
+		// A data channel can fail concurrently with a server logout. Keep
+		// the logout authoritative and preserve any cleanup error.
+		if tunnel.SessionTerminated() && !errors.Is(resultErr, easyconnect.ErrSessionTerminated) {
+			resultErr = errors.Join(resultErr, easyconnect.ErrSessionTerminated)
+		}
+	}()
+	if ec, ok := c.(*easyconnect.Client); ok && (*mode == "connect" || *mode == "socks") {
+		ec.StartKeepAlive(tunnel)
+	}
 	// Query the device trust status in the background so it never delays the
 	// ready callback. The request is cancelled if the session ends first.
 	if cfg.session != nil && cfg.session.trust != nil {
@@ -536,8 +546,8 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 			fmt.Fprintln(out, "VPN ready; local SOCKS5:", ln.Addr())
 		}
 		ready()
-		ticks, stopTicks := keepaliveTicks(c)
-		defer stopTicks()
+		keepalive := newKeepaliveTimer(c)
+		defer keepalive.stop()
 		for {
 			select {
 			case <-ctx.Done():
@@ -548,15 +558,18 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 				cancel()
 				<-result
 				return fmt.Errorf("VPN data channel closed: %w", err)
+			case err := <-tunnel.SessionErrors():
+				cancel()
+				<-result
+				return err
 			case err := <-result:
 				return err
-			case <-ticks:
-				if err := checkKeepAlive(ctx, c); err != nil {
+			case <-keepalive.ticks:
+				if err := keepalive.check(ctx, out); err != nil {
 					cancel()
 					<-result
 					return fmt.Errorf("VPN keepalive: %w", err)
 				}
-				fmt.Fprintln(out, "VPN session keepalive succeeded")
 			}
 		}
 	}
@@ -590,14 +603,6 @@ type vpnClient interface {
 	Login(context.Context, string, string) error
 	OpenTunnel(context.Context) (*easyconnect.Tunnel, error)
 	Resources() (easyconnect.Resources, error)
-	KeepAlive(context.Context) error
-}
-
-func checkKeepAlive(ctx context.Context, c vpnClient) error {
-	start := time.Now()
-	err := c.KeepAlive(ctx)
-	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diag.Result(err))
-	return err
 }
 
 func showWebApps(cfg *Config, entries []atrust.Application, out io.Writer, list bool) int {

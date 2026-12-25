@@ -30,8 +30,11 @@ import (
 	diag "uneasyconnect/internal/diagnostic"
 )
 
-// ErrSessionExpired signals that HTTPS keepalive no longer accepts this session.
-var ErrSessionExpired = errors.New("VPN session keepalive rejected")
+// ErrSessionExpired signals an expired session that may be reauthenticated.
+var ErrSessionExpired = errors.New("VPN session expired")
+
+// ErrSessionTerminated is an explicit server logout, not a transport failure.
+var ErrSessionTerminated = errors.New("EasyConnect 网关已主动结束此会话")
 
 // ErrLoginUnconfirmed prevents replay when the gateway may have received the password.
 var ErrLoginUnconfirmed = errors.New("EasyConnect 登录结果未确认，请手动连接")
@@ -114,6 +117,7 @@ type Client struct {
 	tls             *tls.Config
 	fingerprints    Fingerprints
 	session         string
+	anonymous       bool
 	enrolledAt      time.Time
 	timeout         time.Duration
 	intermediatesMu sync.RWMutex
@@ -148,6 +152,7 @@ func New(o Options) (*Client, error) {
 }
 func (c *Client) Close() {
 	c.http.CloseIdleConnections()
+	c.anonymous = false
 	c.session = ""
 	c.enrolledAt = time.Time{}
 	c.passwordSession = ""
@@ -311,6 +316,7 @@ func (c *Client) Login(ctx context.Context, username, password string) error {
 }
 
 func (c *Client) login(ctx context.Context, username, password string, verifyOnly bool) (err error) {
+	c.anonymous = username == "Anonymous"
 	c.session = ""
 	c.enrolledAt = time.Time{}
 	c.passwordSession = ""
@@ -427,20 +433,6 @@ func (c *Client) checkPasswordChange(reply map[string]string) error {
 		c.passwordSession = session
 		c.passwordCode = code
 		return &PasswordChangeRequired{Code: code}
-	}
-	return nil
-}
-
-func (c *Client) KeepAlive(ctx context.Context) error {
-	if c.session == "" {
-		return errors.New("not authenticated")
-	}
-	reply, err := c.request(ctx, "GET", "/por/update_session.csp?apiversion=1&twfid="+url.QueryEscape(c.session), nil)
-	if err != nil {
-		return err
-	}
-	if reply["ErrorCode"] != "1" || reply["Message"] != "success" {
-		return ErrSessionExpired
 	}
 	return nil
 }

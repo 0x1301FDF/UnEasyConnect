@@ -1,18 +1,52 @@
 package client
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"time"
 
 	"uneasyconnect/internal/atrust"
+	diag "uneasyconnect/internal/diagnostic"
 )
 
-// Keep all gateway I/O on the session loop, including checks after resume.
-func keepaliveTicks(c vpnClient) (<-chan time.Time, func()) {
+type keepaliveTimer struct {
+	ticks   <-chan time.Time
+	cancel  func()
+	request func(context.Context) error
+}
+
+// Only protocols with a periodic check need a session-loop timer.
+// EasyConnect manages its own command, data and TimeQuery connections.
+func newKeepaliveTimer(c vpnClient) keepaliveTimer {
+	periodic, ok := c.(interface{ KeepAlive(context.Context) error })
+	if !ok {
+		return keepaliveTimer{} // nil ticks disable the select case.
+	}
 	if _, ok := c.(*atrust.Client); ok && macSessionState != nil {
-		return resumeTicks(macSessionState)
+		ticks, stop := resumeTicks(macSessionState)
+		return keepaliveTimer{ticks: ticks, cancel: stop, request: periodic.KeepAlive}
 	}
 	t := time.NewTicker(time.Minute)
-	return t.C, t.Stop
+	return keepaliveTimer{ticks: t.C, cancel: t.Stop, request: periodic.KeepAlive}
+}
+
+func (k *keepaliveTimer) stop() {
+	if k.cancel != nil {
+		k.cancel()
+	}
+	*k = keepaliveTimer{}
+}
+
+func (k *keepaliveTimer) check(ctx context.Context, out io.Writer) error {
+	start := time.Now()
+	err := k.request(ctx)
+	elapsed := time.Since(start).Milliseconds()
+	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", elapsed, diag.Result(err))
+	if err == nil {
+		fmt.Fprintln(out, "VPN session keepalive succeeded")
+	}
+	return err
 }
 
 var macSessionState func() (locked, known bool)
