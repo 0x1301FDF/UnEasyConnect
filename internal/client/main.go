@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/term"
-
 	"uneasyconnect/internal/atrust"
 	"uneasyconnect/internal/atrustref/client/atrust/auth"
 	diag "uneasyconnect/internal/diagnostic"
@@ -247,6 +245,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		return writeProbe(out, cfg, result)
 	}
+	headless := (cfg.session == nil || cfg.session.manager.ChallengeUI == nil) && !isInteractiveTerminal()
 	var c vpnClient
 	if cfg.Protocol == "topsec" {
 		var tc *topsec.Client
@@ -267,7 +266,7 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		cfg.TopsecDeviceID = id
 		c = &topsecCLI{Client: tc, caPEM: caPEM, cfg: cfg, reconnecting: reconnecting}
 	} else if cfg.Protocol == "atrust" {
-		if (cfg.session == nil || cfg.session.manager.ChallengeUI == nil) && !term.IsTerminal(int(os.Stdin.Fd())) {
+		if headless {
 			opts.NonInteractive = true
 		}
 		var id string
@@ -306,6 +305,8 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		c = ac
 	} else {
+		// A headless CLI can still solve image challenges through the web page.
+		opts.DisableSMS = headless
 		c, err = easyconnect.New(opts)
 	}
 	if err != nil {
