@@ -17,6 +17,9 @@ type QueryDeviceResult struct {
 }
 
 func (s *Session) QueryDevice() (*QueryDeviceResult, error) {
+	if !s.loginActive {
+		return nil, fmt.Errorf("设备查询仅在已登录会话中可用")
+	}
 	log.Println("Perform GET /passport/v1/security/queryDevice")
 
 	u := s.baseURL + "/passport/v1/security/queryDevice"
@@ -65,6 +68,9 @@ func (s *Session) QueryDevice() (*QueryDeviceResult, error) {
 }
 
 func (s *Session) TrustDevice(idList []string) error {
+	if !s.loginActive || len(idList) != 1 || idList[0] == "" {
+		return fmt.Errorf("仅可在已登录会话中信任当前设备")
+	}
 	log.Println("Perform POST /passport/v1/security/trustDevice")
 
 	u := s.baseURL + "/passport/v1/security/trustDevice"

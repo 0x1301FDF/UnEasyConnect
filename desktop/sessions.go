@@ -27,6 +27,7 @@ type connection struct {
 	tunnel            client.TunnelInfo
 	wasReady          bool
 	cancel            context.CancelFunc
+	trust             *core.Signal[string]
 	done              chan struct{}
 }
 
@@ -75,6 +76,7 @@ func (c *controller) connect(path string) {
 	c.closeSessionError(path)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &connection{state: "连接中", cancel: cancel, done: make(chan struct{})}
+	s.trust = core.NewSignal(c.app, "")
 	c.sessions[path] = s
 	c.overview.Set(true)
 	c.updateStatus()

@@ -81,6 +81,30 @@ func TestSessionOwnership(t *testing.T) {
 	}
 }
 
+func TestTrustDeviceIsSessionScoped(t *testing.T) {
+	var m Manager
+	if err := m.TrustDevice(t.Context(), "missing"); err == nil {
+		t.Fatal("missing session accepted")
+	}
+	s := testSession(t, &m, "device")
+	calls := 0
+	s.trust = func(context.Context, string) (bool, error) { calls++; return true, nil }
+	var reported []bool
+	m.OnDeviceTrust = func(path string, trusted bool) {
+		if path != s.label {
+			t.Error("wrong profile", path)
+		}
+		reported = append(reported, trusted)
+	}
+	if err := m.TrustDevice(t.Context(), s.label); err != nil || calls != 1 || len(reported) != 1 || !reported[0] {
+		t.Fatal(calls, reported, err)
+	}
+	s.release()
+	if err := m.TrustDevice(t.Context(), s.label); err == nil || calls != 1 {
+		t.Fatal("released session accepted", calls, err)
+	}
+}
+
 func TestSimultaneousSOCKS(t *testing.T) {
 	var m Manager
 	start := func(s *session) (string, func()) {
@@ -90,7 +114,9 @@ func TestSimultaneousSOCKS(t *testing.T) {
 		client := &reconnectClient{ip: netip.MustParseAddr("10.1.1.1"), packets: &reconnectPackets{closed: make(chan struct{})}}
 		ready := make(chan string, 1)
 		done := make(chan error, 1)
-		go func() { done <- runClientSession(ctx, cfg, client, io.Discard, false, func() { ready <- cfg.Listen }) }()
+		go func() {
+			done <- runClientSession(ctx, cfg, client, s.label, io.Discard, false, func() { ready <- cfg.Listen })
+		}()
 		select {
 		case addr := <-ready:
 			return addr, func() {

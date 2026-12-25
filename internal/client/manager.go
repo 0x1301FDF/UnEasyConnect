@@ -45,8 +45,10 @@ type Manager struct {
 	// OnTunnel receives the initial network and subsequent successful route additions.
 	// It must enqueue the update without blocking or calling back into Manager.
 	OnTunnel func(path string, info TunnelInfo)
-	mu       sync.Mutex
-	sessions map[string]*session
+	// OnDeviceTrust may query the active session. It must enqueue updates.
+	OnDeviceTrust func(path string, trusted bool)
+	mu            sync.Mutex
+	sessions      map[string]*session
 }
 
 type session struct {
@@ -58,6 +60,7 @@ type session struct {
 	plan      systemtun.Plan
 	ip        netip.Addr
 	listen    string
+	trust     func(context.Context, string) (bool, error)
 	retrying  bool
 }
 type sessionKey struct{}
@@ -149,6 +152,7 @@ func (s *session) beginRetry() {
 	defer s.manager.mu.Unlock()
 	s.retrying = true
 	clear(s.endpoints)
+	s.trust = nil
 }
 
 func (s *session) protect(ip netip.Addr) error {
@@ -220,6 +224,33 @@ func (s *session) reserve(ip netip.Addr, p systemtun.Plan) error {
 	p.Domains = slices.Clone(p.Domains)
 	s.ip, s.plan = ip, p
 	s.retrying = false
+	return nil
+}
+
+// TrustDevice runs an explicit, user-confirmed action on the active session.
+// It rejects a callback left behind by a connection that has ended or retried.
+func (m *Manager) TrustDevice(ctx context.Context, path string) error {
+	m.mu.Lock()
+	s := m.sessions[path]
+	var trust func(context.Context, string) (bool, error)
+	var notify func(string, bool)
+	if s != nil {
+		trust, notify = s.trust, m.OnDeviceTrust
+	}
+	m.mu.Unlock()
+	if trust == nil {
+		return errors.New("当前连接不支持信任设备，或正在重连")
+	}
+	trusted, err := trust(ctx, path)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	active := m.sessions[path] == s
+	m.mu.Unlock()
+	if active && notify != nil {
+		notify(path, trusted)
+	}
 	return nil
 }
 

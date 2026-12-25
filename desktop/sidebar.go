@@ -309,6 +309,19 @@ func (c *controller) modal(cx *core.Scope) core.Node {
 		return c.sourceDialog(cx, panel, cancel)
 	}
 	path := c.dialogPath
+	if kind == "信任当前设备" {
+		s := c.sessions[path]
+		if s == nil || s.trust == nil || s.trust.GetUntracked() != "untrusted" {
+			return nil
+		}
+		panel.Description = "确定将当前配置使用的设备 ID 加入此账号的可信设备吗？此操作会修改网关状态。是否免除二次验证由网关策略决定。"
+		panel.Footer = []core.Node{cancel, button("确认信任", true, nil, func() {
+			closeDialog()
+			s.trust.Set("pending")
+			c.trustCurrentDevice(path, s)
+		})}
+		return panel
+	}
 	if kind == "删除配置" {
 		label := "删除"
 		message := "确定删除「" + c.name(path) + "」？"

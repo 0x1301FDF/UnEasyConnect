@@ -279,6 +279,12 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		cfg.ATrustDeviceID = id
 		var ac *atrust.Client
 		ac, err = atrust.New(opts, cfg.ATrustDomain, id)
+		if err == nil && cfg.session != nil && !reconnecting && cfg.ATrustMethod == "" && cfg.Mode != "web" {
+			diag.Printf(ctx, "atrust.device capability=true")
+			cfg.session.trust = func(ctx context.Context, _ string) (bool, error) {
+				return ac.TrustCurrentDevice(ctx)
+			}
+		}
 		if err == nil {
 			ac.SetTunnelFingerprints(cfg.tunnelPins)
 			if !reconnecting && cfg.Mode != "check" && !cfg.certificateConfirmed {
@@ -328,10 +334,10 @@ func runConfigured(ctx context.Context, cfg *Config, configPath string, out io.W
 		}
 		return writeProbe(out, cfg, result)
 	}
-	return runClientSession(ctx, cfg, c, out, reconnecting, ready)
+	return runClientSession(ctx, cfg, c, configPath, out, reconnecting, ready)
 }
 
-func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writer, reconnecting bool, ready func()) error {
+func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string, out io.Writer, reconnecting bool, ready func()) error {
 	server, proxy, mode := &cfg.Server, &cfg.Proxy, &cfg.Mode
 	directValue := cfg.Outbound == "direct"
 	direct := &directValue
@@ -430,6 +436,23 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 	}
 	diag.Printf(ctx, "tunnel.connected")
 	defer tunnel.Close()
+	// Query the device trust status in the background so it never delays the
+	// ready callback. The request is cancelled if the session ends first.
+	if cfg.session != nil && cfg.session.trust != nil {
+		if notify := cfg.session.manager.OnDeviceTrust; notify != nil {
+			ac := c.(*atrust.Client)
+			go func() {
+				trusted, trustErr := ac.DeviceTrusted(ctx)
+				diag.Printf(ctx, "atrust.device trust_result=%s", diag.Result(trustErr))
+				if trustErr != nil {
+					// The explicit action may still be supported without a query API.
+					notify(path, false)
+				} else {
+					notify(path, trusted)
+				}
+			}()
+		}
+	}
 	if ac, ok := c.(*atrust.Client); ok {
 		showWebApps(cfg, ac.WebApplications(), out, false)
 	}

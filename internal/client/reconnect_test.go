@@ -146,7 +146,7 @@ func TestSOCKSSessionRecreatedAfterCode8(t *testing.T) {
 		clients = append(clients, c)
 		contexts = append(contexts, ctx)
 		defer c.Close()
-		return runClientSession(ctx, cfg, c, &out, reconnecting, func() {
+		return runClientSession(ctx, cfg, c, cfg.profilePath, &out, reconnecting, func() {
 			ready()
 			if len(clients) == 1 {
 				close(c.packets.failed)

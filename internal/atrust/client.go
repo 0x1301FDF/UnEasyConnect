@@ -364,6 +364,53 @@ func (c *Client) Login(ctx context.Context, user, password string) error {
 
 func (c *Client) LoginDomain() string { return c.domain }
 
+// DeviceTrusted reports the gateway's current status for this persistent ID.
+// Callers must hold sessionMu so this cannot overlap login refresh or logout.
+func (c *Client) DeviceTrusted(ctx context.Context) (bool, error) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.closed || c.session == nil || c.login.SID == "" {
+		return false, errors.New("not authenticated")
+	}
+	result, err := c.session.QueryDevice()
+	if err != nil {
+		return false, err
+	}
+	diagnostic.Printf(ctx, "atrust.device status=%t", result.DeviceTrusted)
+	return result.DeviceTrusted, nil
+}
+
+// TrustCurrentDevice is explicit: only the persistent ID used by this session
+// can be submitted, and never during login or after logout has begun.
+func (c *Client) TrustCurrentDevice(ctx context.Context) (bool, error) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.closed || c.session == nil || c.login.SID == "" {
+		return false, errors.New("not authenticated")
+	}
+	result, err := c.session.QueryDevice()
+	if err != nil {
+		// Some gateways do not expose queryDevice even when an explicit trust
+		// operation is allowed. Fall back to the device identity for the call.
+		result = &auth.QueryDeviceResult{SelfID: c.device}
+	} else if result.DeviceTrusted {
+		return true, nil
+	}
+	if result.SelfID == "" {
+		return false, errors.New("网关未返回可信设备标识")
+	}
+	if err := c.session.TrustDevice([]string{result.SelfID}); err != nil {
+		return false, err
+	}
+	// The trust POST already succeeded. A later query failure must not turn a
+	// completed operation into an error; report it as submitted.
+	confirmed, err := c.session.QueryDevice()
+	if err != nil {
+		return true, nil
+	}
+	return confirmed.DeviceTrusted, nil
+}
+
 func (c *Client) OpenTunnel(ctx context.Context) (*easyconnect.Tunnel, error) {
 	if c.session == nil || c.login.SID == "" {
 		return nil, errors.New("not authenticated")

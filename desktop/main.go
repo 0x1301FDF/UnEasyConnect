@@ -250,6 +250,19 @@ func start(app *core.Scope, dir string) *controller {
 			}
 		})
 	}
+	c.manager.OnDeviceTrust = func(path string, trusted bool) {
+		app.Post(func() {
+			s := c.sessions[path]
+			if s == nil || s.trust == nil || s.state == "正在断开" {
+				return
+			}
+			if trusted {
+				s.trust.Set("trusted")
+			} else {
+				s.trust.Set("untrusted")
+			}
+		})
+	}
 	c.manager.PasswordUI = c
 	c.manager.ChallengeUI = c
 	c.manager.CertificateUI = c

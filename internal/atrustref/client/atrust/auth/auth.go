@@ -110,6 +110,7 @@ type Session struct {
 
 	deviceUnbindSent bool
 	deviceApplySent  bool
+	loginActive      bool
 
 	baseHost string
 	baseURL  string
@@ -478,6 +479,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 		if sid == "" {
 			return LoginResult{}, ErrSessionInvalid
 		}
+		s.loginActive = true
 		return LoginResult{
 			Username: username,
 			SID:      sid,
@@ -553,6 +555,7 @@ func (s *Session) Login(method LoginMethod, opts LoginOptions) (LoginResult, err
 	if sid == "" {
 		return LoginResult{}, ErrSessionInvalid
 	}
+	s.loginActive = true
 	return LoginResult{
 		Username: username,
 		SID:      sid,

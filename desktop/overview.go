@@ -141,6 +141,9 @@ func (c *controller) overviewPane(cx *core.Scope, summaries map[string]profileSu
 					if s.tunnel.IP.IsValid() {
 						body.Children = append(body.Children, tunnelDetails(cx, s))
 					}
+					if s.trust != nil {
+						body.Children = append(body.Children, c.deviceTrust(cx, path, s))
+					}
 				}
 				card := core.View{
 					Style: core.Style{
