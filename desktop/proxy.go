@@ -116,5 +116,30 @@ func (c *controller) outbound(cx *core.Scope) ui.FormSection {
 		return form
 	}
 	form.Children = append(form.Children, ui.FormRow{Title: "连接超时", Control: box("flex-row items-center gap-2", box("w-24", ui.Input{Label: "连接超时", TestID: "连接超时", DefaultValue: c.seconds, Placeholder: "默认 15", Disabled: c.locked, OnChange: func(v string) { c.seconds = v; c.changed() }}), text("秒", ""))})
+	if c.file.VPN.Protocol == "atrust" {
+		form.Children = append(form.Children, c.keepaliveRow())
+	}
 	return form
+}
+
+// keepaliveRow offers the aTrust session heartbeat period. TopSAP and
+// EasyConnect keep their fixed defaults and never read this field.
+func (c *controller) keepaliveRow() core.Node {
+	tabs := ui.Tabs[string]{Label: "保活间隔", Value: func() string {
+		if c.file.Connection.Keepalive == "" {
+			return "1"
+		}
+		return c.file.Connection.Keepalive
+	}, OnChange: func(v string) {
+		c.file.Connection.Keepalive = v
+		c.changed()
+		c.redraw()
+	}}
+	for _, opt := range []struct {
+		value string
+		label string
+	}{{"1", "1 分钟"}, {"5", "5 分钟"}, {"10", "10 分钟"}, {"30", "30 分钟"}, {"60", "60 分钟"}} {
+		tabs.Options = append(tabs.Options, ui.Option[string]{Value: opt.value, Label: opt.label, Disabled: c.locked})
+	}
+	return ui.FormRow{Title: "保活间隔", Control: tabs}
 }

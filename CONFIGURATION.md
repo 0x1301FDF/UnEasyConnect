@@ -320,6 +320,7 @@ aTrust 登录时会按官方桌面客户端的格式，向 `/controller/v1/publi
 | `connection.use_proxy` | `false` | 未指定 `transport` 时，`true` 选择 SOCKS5，`false` 选择直连。显式指定 `socks5` 时可省略此项。 |
 | `connection.proxy_url` | 空 | 仅 SOCKS5 出站时必填。使用 `socks5://` 或 `socks5h://`，两者都由代理解析网关域名。 |
 | `connection.timeout` | `15s` | 连接和请求的超时时间。使用大于零、带单位的时长，例如 `500ms`、`30s` 或 `1m30s`。 |
+| `connection.keepalive` | `1` | 仅 aTrust 生效的保活间隔，单位为分钟，可选 `1`、`5`、`10`、`30`、`60`。EasyConnect 和 TopSAP 保持各自的默认值，不受此字段影响。 |
 | `connection.reconnect` | `true` | EasyConnect、aTrust 和 TopSAP 均支持 TUN 和 SOCKS5 自动重连。设为 `false` 可关闭，对应桌面版的「断线后自动重连」。 |
 
 **自动重连**只用于持续运行的 VPN 连接。aTrust 手机号和浏览器登录时此设置不生效。aTrust 密码登录和 TopSAP 首次连接成功后，遇到临时网络故障会清理旧会话，重新登录并建立隧道。重试间隔从 1 秒开始逐次翻倍，最长 30 秒，连续连接满 1 分钟后恢复为 1 秒。手动断开或退出会停止重试。恢复后，应用需要重新建立已断开的连接。

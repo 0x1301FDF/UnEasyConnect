@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"uneasyconnect/internal/atrust"
 	diag "uneasyconnect/internal/diagnostic"
@@ -161,7 +162,7 @@ func (r tunRuntime) domainRouteHandler(name string, p systemtun.Plan) func(netip
 	}
 }
 
-func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, manualHosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session) (err error) {
+func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun.Plan, manualHosts map[string][]netip.Addr, out io.Writer, ready func(), owner *session, keepalive time.Duration) (err error) {
 	resources, _ := c.Resources()
 	hosts, domains, e := prepareTUNHosts(p, t.IP, routedGatewayHosts(p, t.IP, resources.Hosts), manualHosts)
 	if e != nil {
@@ -209,7 +210,7 @@ func runTUN(ctx context.Context, c vpnClient, t *easyconnect.Tunnel, p systemtun
 		addRoute: func(name string, ip netip.Addr) error {
 			return owner.addRoute(name, ip, func(_ string, dst netip.Addr) error { return link.AddRoute(dst) })
 		},
-		keepalive: newKeepaliveTimer(c),
+		keepalive: newKeepaliveTimer(c, keepalive),
 	})
 }
 

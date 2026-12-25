@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,7 @@ type Config struct {
 	Target         string `json:"target" yaml:"target"`
 	TargetInsecure bool   `json:"target_insecure" yaml:"target_insecure"`
 	Timeout        string `json:"timeout" yaml:"timeout"`
+	Keepalive      string `json:"keepalive" yaml:"keepalive"`
 }
 
 // Profile is the only accepted external schema. Config is the normalized
@@ -97,6 +99,7 @@ type Profile struct {
 		SSH       SSHOptions `yaml:"ssh,omitempty"`
 		Reconnect *bool      `yaml:"reconnect,omitempty"`
 		Timeout   string     `yaml:"timeout"`
+		Keepalive string     `yaml:"keepalive,omitempty"`
 		UseProxy  bool       `yaml:"use_proxy"`
 		ProxyURL  string     `yaml:"proxy_url"`
 		TLS       struct {
@@ -355,6 +358,15 @@ func normalizeProfile(raw Profile, refs Sources, path, diagnostic, target string
 	if d, e := time.ParseDuration(c.Timeout); e != nil || d <= 0 {
 		return c, errors.New("connection.timeout must be a positive duration")
 	}
+	c.Keepalive = raw.Connection.Keepalive
+	if c.Keepalive == "" {
+		c.Keepalive = "1"
+	}
+	keepaliveMinutes, err := strconv.Atoi(c.Keepalive)
+	if err != nil || !slices.Contains([]int{1, 5, 10, 30, 60}, keepaliveMinutes) {
+		return c, errors.New("connection.keepalive must be one of 1, 5, 10, 30 or 60 minutes")
+	}
+	c.Keepalive = strconv.Itoa(keepaliveMinutes)
 	c.Outbound = raw.Connection.Transport
 	if c.Outbound == "" {
 		c.Outbound = "direct"
@@ -461,6 +473,17 @@ func normalizeProfile(raw Profile, refs Sources, path, diagnostic, target string
 		}
 	}
 	return c, nil
+}
+
+// keepaliveInterval returns the configured aTrust keepalive period. Other
+// protocols keep the default minute and do not read this field.
+func (c *Config) keepaliveInterval() time.Duration {
+	if c.Protocol == "atrust" {
+		if minutes, err := strconv.Atoi(c.Keepalive); err == nil && minutes > 0 {
+			return time.Duration(minutes) * time.Minute
+		}
+	}
+	return time.Minute
 }
 
 // Reject aliases, nulls, duplicates and non-string list elements before decoding.

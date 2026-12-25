@@ -2,14 +2,17 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const minimalConfig = `vpn:
@@ -36,6 +39,41 @@ func TestNestedConfigDefaults(t *testing.T) {
 	}
 	if c.Mode != "connect" || c.Timeout != "15s" || c.Outbound != "direct" || c.Insecure || c.Routes != "auto" || c.DNS != "" {
 		t.Fatalf("unexpected defaults: mode=%s timeout=%s", c.Mode, c.Timeout)
+	}
+	if c.Keepalive != "1" {
+		t.Fatalf("keepalive default = %q, want \"1\"", c.Keepalive)
+	}
+}
+
+func TestKeepaliveInterval(t *testing.T) {
+	for _, tc := range []struct {
+		value int
+		valid bool
+	}{
+		{0, true}, {1, true}, {5, true}, {10, true}, {30, true}, {60, true},
+		{2, false}, {15, false}, {-1, false}, {61, false},
+	} {
+		t.Run(fmt.Sprint(tc.value), func(t *testing.T) {
+			// keepalive only affects aTrust; use an aTrust profile for interval checks.
+			raw := strings.Replace(minimalConfig, "protocol: easyconnect", "protocol: atrust", 1)
+			if tc.value != 0 {
+				raw = strings.Replace(raw, "network:", "connection:\n  keepalive: \""+strconv.Itoa(tc.value)+"\"\nnetwork:", 1)
+			}
+			c, err := loadConfig(writeConfig(t, raw))
+			if !tc.valid {
+				if err == nil {
+					t.Fatal("accepted invalid keepalive interval")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := time.Duration(max(tc.value, 1)) * time.Minute
+			if c.keepaliveInterval() != want {
+				t.Fatalf("interval = %v, want %v", c.keepaliveInterval(), want)
+			}
+		})
 	}
 }
 func TestConfigRejectsInvalidInput(t *testing.T) {

@@ -398,7 +398,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 		}
 		fmt.Fprintln(out, "网页应用会话已连接，未启动 TUN 或 SOCKS5。浏览器可能需要单独登录。")
 		ready()
-		keepalive := newKeepaliveTimer(c)
+		keepalive := newKeepaliveTimer(c, cfg.keepaliveInterval())
 		defer keepalive.stop()
 		for {
 			select {
@@ -495,7 +495,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 		if *mode == "plan" {
 			return json.NewEncoder(out).Encode(p)
 		}
-		return runTUN(ctx, c, tunnel, p, cfg.Hosts, out, ready, cfg.session)
+		return runTUN(ctx, c, tunnel, p, cfg.Hosts, out, ready, cfg.session, cfg.keepaliveInterval())
 	}
 	// Resource discovery is best-effort here, as before: manual DNS and hosts
 	// remain usable when another protocol cannot supply automatic resources.
@@ -546,7 +546,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, path string
 			fmt.Fprintln(out, "VPN ready; local SOCKS5:", ln.Addr())
 		}
 		ready()
-		keepalive := newKeepaliveTimer(c)
+		keepalive := newKeepaliveTimer(c, cfg.keepaliveInterval())
 		defer keepalive.stop()
 		for {
 			select {

@@ -18,16 +18,19 @@ type keepaliveTimer struct {
 
 // Only protocols with a periodic check need a session-loop timer.
 // EasyConnect manages its own command, data and TimeQuery connections.
-func newKeepaliveTimer(c vpnClient) keepaliveTimer {
+func newKeepaliveTimer(c vpnClient, interval time.Duration) keepaliveTimer {
 	periodic, ok := c.(interface{ KeepAlive(context.Context) error })
 	if !ok {
 		return keepaliveTimer{} // nil ticks disable the select case.
 	}
+	if interval <= 0 {
+		interval = time.Minute
+	}
 	if _, ok := c.(*atrust.Client); ok && macSessionState != nil {
-		ticks, stop := resumeTicks(macSessionState)
+		ticks, stop := resumeTicks(macSessionState, interval)
 		return keepaliveTimer{ticks: ticks, cancel: stop, request: periodic.KeepAlive}
 	}
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(interval)
 	return keepaliveTimer{ticks: t.C, cancel: t.Stop, request: periodic.KeepAlive}
 }
 
@@ -55,6 +58,7 @@ type resumeState struct {
 	lastCheck time.Time
 	lastPoll  time.Time
 	locked    bool
+	interval  time.Duration
 }
 
 func (s *resumeState) due(now time.Time, locked, known bool) bool {
@@ -66,20 +70,20 @@ func (s *resumeState) due(now time.Time, locked, known bool) bool {
 	// for the wake event, but keep the regular heartbeat on monotonic time.
 	woke := now.Unix()-s.lastPoll.Unix() > 5
 	s.lastPoll = now
-	if unlocked || woke && !s.locked || now.Sub(s.lastCheck) >= time.Minute {
+	if unlocked || woke && !s.locked || now.Sub(s.lastCheck) >= s.interval {
 		s.lastCheck = now
 		return true
 	}
 	return false
 }
 
-func resumeTicks(read func() (bool, bool)) (<-chan time.Time, func()) {
+func resumeTicks(read func() (bool, bool), interval time.Duration) (<-chan time.Time, func()) {
 	out := make(chan time.Time, 1)
 	stop := make(chan struct{})
 	go func() {
 		locked, _ := read()
 		now := time.Now()
-		state := resumeState{lastCheck: now, lastPoll: now, locked: locked}
+		state := resumeState{lastCheck: now, lastPoll: now, locked: locked, interval: interval}
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {

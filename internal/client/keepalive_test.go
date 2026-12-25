@@ -20,7 +20,7 @@ func TestKeepaliveTimerByProtocol(t *testing.T) {
 		{"TopSAP", &topsecCLI{Client: &topsec.Client{}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			timer := newKeepaliveTimer(tc.client)
+			timer := newKeepaliveTimer(tc.client, time.Minute)
 			defer timer.stop()
 			if (timer.ticks != nil) != tc.enabled || (timer.request != nil) != tc.enabled || (timer.cancel != nil) != tc.enabled {
 				t.Fatalf("ticks=%t request=%t cancel=%t, want all %t", timer.ticks != nil, timer.request != nil, timer.cancel != nil, tc.enabled)
@@ -31,7 +31,7 @@ func TestKeepaliveTimerByProtocol(t *testing.T) {
 
 func TestResumeCheck(t *testing.T) {
 	start := time.Now()
-	state := resumeState{lastCheck: start, lastPoll: start}
+	state := resumeState{lastCheck: start, lastPoll: start, interval: time.Minute}
 	for _, tc := range []struct {
 		sec                 int
 		locked, known, want bool
