@@ -399,7 +399,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			case <-ctx.Done():
 				return nil
 			case <-keepalive.ticks:
-				if err := keepalive.check(ctx, c, io.Discard); err != nil {
+				if err := keepalive.check(ctx, io.Discard); err != nil {
 					return err
 				}
 			}
@@ -542,10 +542,7 @@ func runClientSession(ctx context.Context, cfg *Config, c vpnClient, out io.Writ
 			case err := <-result:
 				return err
 			case <-keepalive.ticks:
-				if !tunnel.NeedsKeepAliveCheck() {
-					continue
-				}
-				if err := keepalive.check(ctx, c, out); err != nil {
+				if err := keepalive.check(ctx, out); err != nil {
 					cancel()
 					<-result
 					return fmt.Errorf("VPN keepalive: %w", err)
@@ -583,7 +580,6 @@ type vpnClient interface {
 	Login(context.Context, string, string) error
 	OpenTunnel(context.Context) (*easyconnect.Tunnel, error)
 	Resources() (easyconnect.Resources, error)
-	KeepAlive(context.Context) error
 }
 
 func showWebApps(cfg *Config, entries []atrust.Application, out io.Writer, list bool) int {

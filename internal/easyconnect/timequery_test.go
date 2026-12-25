@@ -81,7 +81,7 @@ func TestTimeQuerySwitch(t *testing.T) {
 		queryReply(t, peer, wireTestSession, 3, 4, 0, next)
 		queryReply(t, peer, next, 3, 2, 60, "")
 		queryReply(t, peer, next, 3, 3, 0, "")
-		if err := <-done; !errors.Is(err, ErrSessionTerminated) || tun.NeedsKeepAliveCheck() {
+		if err := <-done; !errors.Is(err, ErrSessionTerminated) {
 			t.Fatalf("gateway logout: %v", err)
 		}
 		token := tun.currentToken()
@@ -138,33 +138,8 @@ func TestTimeQueryReconnectAndExpiry(t *testing.T) {
 			t.Fatal("no early refresh for short lifetime")
 		}
 		b.Close()
-		if err := <-done; !errors.Is(err, ErrSessionExpired) || time.Since(start) != 10*time.Second ||
-			dials != 4 || tun.NeedsKeepAliveCheck() {
+		if err := <-done; !errors.Is(err, ErrSessionExpired) || time.Since(start) != 10*time.Second || dials != 4 {
 			t.Fatalf("wrong lifetime across reconnects: %v, dials=%d, elapsed=%v", err, dials, time.Since(start))
-		}
-	})
-}
-
-func TestTimeQueryUnsupportedHandshake(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := &Client{timeout: time.Second, session: wireTestSession}
-		tun := &Tunnel{sessionErrors: make(chan error, 1)}
-		if tun.NeedsKeepAliveCheck() {
-			t.Fatal("duplicate HTTP timer before first query")
-		}
-		client, peer := net.Pipe()
-		defer peer.Close()
-		done := make(chan error, 1)
-		dials := 0
-		go func() {
-			done <- c.runTimeQuery(t.Context(), tun, func(context.Context) (net.Conn, error) {
-				dials++
-				return client, nil
-			})
-		}()
-		queryReply(t, peer, wireTestSession, 4, 99, 0, "")
-		if err := <-done; err != nil || dials != 1 || !tun.NeedsKeepAliveCheck() {
-			t.Fatalf("missing fallback: %v, dials=%d", err, dials)
 		}
 	})
 }
@@ -185,7 +160,7 @@ func TestTimeQueryCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) || tun.NeedsKeepAliveCheck() || time.Since(start) != 0 {
+		if err := <-done; !errors.Is(err, context.Canceled) || time.Since(start) != 0 {
 			t.Fatalf("cancel blocked in handshake: %v", err)
 		}
 	})
@@ -212,71 +187,95 @@ func TestTimeQueryUnconfirmedSwitch(t *testing.T) {
 	})
 }
 
-type unavailableQueryDialer struct{ calls int }
+type timeQueryTestDialer struct {
+	conn  net.Conn
+	calls int
+}
 
-func (d *unavailableQueryDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+func (d *timeQueryTestDialer) DialContext(context.Context, string, string) (net.Conn, error) {
 	d.calls++
+	if d.calls == 1 && d.conn != nil {
+		return d.conn, nil
+	}
 	return nil, io.EOF
 }
 
-func TestTimeQueryTunnelSurvivesHTTP404(t *testing.T) {
+func rejectTimeQueryHTTP(t *testing.T) http.RoundTripper {
+	return smsTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected HTTP request outside a session switch")
+		return nil, io.ErrUnexpectedEOF
+	})
+}
+
+func TestTimeQueryUnsupportedHandshake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dialer := &unavailableQueryDialer{}
-		c := &Client{server: "vpn.example", session: wireTestSession, timeout: time.Second, dialer: dialer}
-		c.http = &http.Client{Transport: smsTransport(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path != "/por/update_session.csp" {
-				t.Error("unexpected HTTP request")
-			}
-			resp := smsResponse("not found")
-			resp.StatusCode = http.StatusNotFound
-			return resp, nil
-		})}
+		dialer := &timeQueryTestDialer{}
+		c, server, _ := newTimeQueryTLSPipe(t, newTLSTestPKI(t), dialer, "vpn.example", nil)
 		defer c.Close()
-		tun := heartbeatTestTunnel()
-		tun.ctx, tun.cancel = context.WithCancel(t.Context())
-		var control, data net.Conn
-		tun.control, control = net.Pipe()
-		tun.tx, data = net.Pipe()
-		defer control.Close()
-		defer data.Close()
-		defer tun.Close()
-		start := time.Now()
-		c.StartKeepAlive(tun)
-		c.StartKeepAlive(tun) // Starting twice must not install duplicate timers.
-		for i := 1; i <= 6; i++ {
-			var cmd [64]byte
-			if _, err := io.ReadFull(control, cmd[:]); err != nil || binary.LittleEndian.Uint32(cmd[:4]) != 3 {
-				t.Fatalf("missing command heartbeat %d: %v", i, err)
-			}
-			if _, err := control.Write(testControlFrame(15)); err != nil {
-				t.Fatal(err)
-			}
-			if p, err := readIPv4(data); err != nil || !bytes.Equal(p, tun.dataHeartbeatPacket()) {
-				t.Fatalf("missing data heartbeat %d: %v", i, err)
-			}
-			if time.Since(start) != time.Duration(i)*30*time.Second {
-				t.Fatal("unexpected tunnel heartbeat schedule")
-			}
-			if i == 2 {
-				if !tun.NeedsKeepAliveCheck() || !errors.Is(c.KeepAlive(t.Context()), ErrKeepAliveUnsupported) {
-					t.Fatal("expected HTTP fallback and a non-fatal 404 at one minute")
-				}
-			}
-			select {
-			case err := <-tun.SessionErrors():
-				t.Fatalf("tunnel stopped before gateway logout: %v", err)
-			default:
-			}
-		}
-		if _, err := control.Write(testControlFrame(14)); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-tun.SessionErrors(); !errors.Is(err, ErrSessionTerminated) || !tun.SessionTerminated() {
-			t.Fatal("failed to act on server logout after HTTP fallback")
-		}
-		tun.Close()
-		if dialer.calls != 5 {
-			t.Fatal("unexpected query retries")
+		checkL3WithoutTimeQuery(t, c, server)
+		if dialer.calls != 1 {
+			t.Fatalf("unexpected retries after unsupported handshake: %d attempts", dialer.calls)
 		}
 	})
+}
+
+func TestTimeQueryDialFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dialer := &timeQueryTestDialer{}
+		c := &Client{server: "vpn.example", session: wireTestSession, timeout: time.Second, dialer: dialer}
+		c.http = &http.Client{Transport: rejectTimeQueryHTTP(t)}
+		defer c.Close()
+		checkL3WithoutTimeQuery(t, c, nil)
+		if dialer.calls != 5 {
+			t.Fatalf("got %d TIMQ attempts, want 5", dialer.calls)
+		}
+	})
+}
+
+func checkL3WithoutTimeQuery(t *testing.T, c *Client, server net.Conn) {
+	t.Helper()
+	tun := heartbeatTestTunnel()
+	tun.ctx, tun.cancel = context.WithCancel(t.Context())
+	var control, data net.Conn
+	tun.control, control = net.Pipe()
+	tun.tx, data = net.Pipe()
+	defer control.Close()
+	defer data.Close()
+	defer tun.Close()
+	start := time.Now()
+	c.StartKeepAlive(tun)
+	c.StartKeepAlive(tun) // Starting twice must not install duplicate timers.
+	if server != nil {
+		queryReply(t, server, wireTestSession, 4, 99, 0, "")
+		var extra [1]byte
+		if n, err := server.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatal("unsupported TIMQ channel did not close")
+		}
+	}
+	for i := 1; i <= 6; i++ {
+		var cmd [64]byte
+		if _, err := io.ReadFull(control, cmd[:]); err != nil || binary.LittleEndian.Uint32(cmd[:4]) != 3 {
+			t.Fatalf("missing command heartbeat %d: %v", i, err)
+		}
+		if _, err := control.Write(testControlFrame(15)); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := readIPv4(data); err != nil || !bytes.Equal(p, tun.dataHeartbeatPacket()) {
+			t.Fatalf("missing data heartbeat %d: %v", i, err)
+		}
+		if time.Since(start) != time.Duration(i)*30*time.Second {
+			t.Fatal("unexpected tunnel heartbeat schedule")
+		}
+		select {
+		case err := <-tun.SessionErrors():
+			t.Fatalf("tunnel stopped before gateway logout: %v", err)
+		default:
+		}
+	}
+	if _, err := control.Write(testControlFrame(14)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-tun.SessionErrors(); !errors.Is(err, ErrSessionTerminated) || !tun.SessionTerminated() {
+		t.Fatal("failed to act on control channel logout")
+	}
 }

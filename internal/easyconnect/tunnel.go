@@ -162,7 +162,6 @@ type Tunnel struct {
 	workers         sync.WaitGroup
 	sessionErrors   chan error
 	terminated      atomic.Bool
-	httpFallback    atomic.Bool
 }
 
 func (t *Tunnel) currentToken() [48]byte {

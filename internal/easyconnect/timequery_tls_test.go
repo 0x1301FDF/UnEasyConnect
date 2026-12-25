@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -26,10 +25,37 @@ func (c *timeQueryHelloConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func TestTimeQueryTLSKeepAlive(t *testing.T) {
-	p := newTLSTestPKI(t)
+func newTimeQueryTLSPipe(t *testing.T, p *tlsTestPKI, dialer *timeQueryTestDialer, host string, pins Fingerprints) (*Client, *tls.Conn, *timeQueryHelloConn) {
+	t.Helper()
 	roots := x509.NewCertPool()
 	roots.AddCert(p.root)
+	c, err := New(Options{
+		Server: "https://vpn.example", Dialer: dialer,
+		RootCAs: roots, Fingerprints: pins, Timeout: 3 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.session = wireTestSession
+	c.http.Transport = rejectTimeQueryHTTP(t)
+	cert := p.leaf(t, host, false, false)
+	cert.Certificate = append(cert.Certificate, p.intermediate.Raw)
+	var raw net.Conn
+	dialer.conn, raw = net.Pipe()
+	t.Cleanup(func() { raw.Close() })
+	if err := raw.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+		t.Fatal(err)
+	}
+	capture := &timeQueryHelloConn{Conn: raw}
+	server := tls.Server(capture, &tls.Config{
+		Certificates: []tls.Certificate{cert}, CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA},
+		MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11,
+	})
+	return c, server, capture
+}
+
+func TestTimeQueryTLSKeepAlive(t *testing.T) {
+	p := newTLSTestPKI(t)
 	wrongPin := Fingerprints{sha256.Sum256(p.intermediate.Raw): {}}
 	for _, tc := range []struct {
 		name, hostname string
@@ -41,47 +67,17 @@ func TestTimeQueryTLSKeepAlive(t *testing.T) {
 		{"wrong fingerprint", "vpn.example", wrongPin, new(*FingerprintMismatch)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cert := p.leaf(t, tc.hostname, false, false)
-			cert.Certificate = append(cert.Certificate, p.intermediate.Raw)
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			c, err := New(Options{
-				Server: "https://vpn.example", Dialer: tlsTestDialer{listener.Addr().String()},
-				RootCAs: roots, Fingerprints: tc.pins, Timeout: 3 * time.Second,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			dialer := &timeQueryTestDialer{}
+			c, server, capture := newTimeQueryTLSPipe(t, p, dialer, tc.hostname, tc.pins)
 			defer c.Close()
-			c.session = wireTestSession
 
 			control, peer := net.Pipe()
 			defer peer.Close()
 			ctx, cancel := context.WithCancel(t.Context())
 			tunnel := &Tunnel{ctx: ctx, cancel: cancel, control: control}
 			defer tunnel.Close()
-			deadline := time.Now().Add(3 * time.Second)
-			if err := listener.SetDeadline(deadline); err != nil {
-				t.Fatal(err)
-			}
 			c.StartKeepAlive(tunnel)
-			raw, err := listener.Accept()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer raw.Close()
-			if err := raw.SetDeadline(deadline); err != nil {
-				t.Fatal(err)
-			}
-			capture := &timeQueryHelloConn{Conn: raw}
-			server := tls.Server(capture, &tls.Config{
-				Certificates: []tls.Certificate{cert}, CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA},
-				MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11,
-			})
-			err = server.Handshake()
+			err := server.Handshake()
 			// TLS record header, handshake header, version and random precede
 			// the one-byte length and the 32-byte channel marker.
 			hello := capture.received.Bytes()
@@ -101,19 +97,10 @@ func TestTimeQueryTLSKeepAlive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var req [28]byte
-				if _, err := io.ReadFull(server, req[:]); err != nil {
-					t.Fatal(err)
-				}
-				if string(req[:4]) != "TIMQ" || binary.BigEndian.Uint32(req[4:8]) != 4 || string(req[12:]) != wireTestSession {
-					t.Fatal("invalid TIMQ connect request")
-				}
-				var ack [60]byte
-				copy(ack[:4], "ACKQ")
-				binary.BigEndian.PutUint32(ack[4:8], 3) // Explicit server shutdown.
-				copy(ack[8:12], req[8:12])
-				if _, err := server.Write(ack[:]); err != nil {
-					t.Fatal(err)
+				queryReply(t, server, wireTestSession, 4, 3, 0, "")
+				var extra [1]byte
+				if n, err := server.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatal("TIMQ channel did not close after shutdown")
 				}
 			}
 			select {
@@ -125,11 +112,12 @@ func TestTimeQueryTLSKeepAlive(t *testing.T) {
 				} else if !errors.Is(err, ErrSessionTerminated) {
 					t.Fatalf("unexpected session result: %v", err)
 				}
-			case <-time.After(time.Until(deadline)):
+			case <-time.After(c.timeout):
 				t.Fatal("TIMQ did not stop")
 			}
-			if tunnel.NeedsKeepAliveCheck() {
-				t.Fatal("switched to HTTP after a terminal TIMQ result")
+			tunnel.Close()
+			if dialer.calls != 1 {
+				t.Fatal("retried after a terminal TIMQ result")
 			}
 		})
 	}

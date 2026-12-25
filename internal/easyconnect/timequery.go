@@ -56,12 +56,6 @@ func (t *Tunnel) SessionErrors() <-chan error { return t.sessionErrors }
 // SessionTerminated also covers a gateway logout racing a data channel EOF.
 func (t *Tunnel) SessionTerminated() bool { return t.terminated.Load() }
 
-// Other VPN protocols keep their regular session checks. EasyConnect only
-// needs the legacy HTTP timer if TIMQ could not be established.
-func (t *Tunnel) NeedsKeepAliveCheck() bool {
-	return t.sessionErrors == nil || t.httpFallback.Load()
-}
-
 const timeQueryInterval = 10 * time.Second
 
 type timeQueryState struct {
@@ -118,8 +112,8 @@ func (c *Client) runTimeQuery(ctx context.Context, t *Tunnel, dial func(context.
 		}
 		q.failures++
 		if !q.connected && (q.failures >= 5 || errors.Is(err, errInvalidTimeQueryReply)) {
-			diag.Printf(ctx, "easyconnect.timequery fallback=http attempts=%d", q.failures)
-			t.httpFallback.Store(true)
+			// Gateways without TIMQ still have independent L3 heartbeats.
+			diag.Printf(ctx, "easyconnect.timequery stopped reason=unavailable attempts=%d", q.failures)
 			return nil
 		}
 		if q.connected && q.expires.IsZero() && q.failures >= 5 {

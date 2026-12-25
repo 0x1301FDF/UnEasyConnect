@@ -1,76 +1,18 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
-	diag "uneasyconnect/internal/diagnostic"
 	"uneasyconnect/internal/easyconnect"
 	"uneasyconnect/internal/systemtun"
 )
-
-func TestTUNSurvivesEasyConnectKeepAlive404(t *testing.T) {
-	linkErrors := make(chan error, 1)
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/por/login_auth.csp":
-			fmt.Fprintf(w, "<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY></Auth>", strings.Repeat("F", 256))
-		case "/por/login_psw.csp":
-			fmt.Fprint(w, "<Auth><Result>1</Result><TwfID>private-session</TwfID></Auth>")
-		case "/por/update_session.csp":
-			if r.Method != http.MethodGet || r.URL.Query().Get("twfid") != "private-session" {
-				t.Error("unexpected keepalive request")
-			}
-			http.Error(w, "private-body", http.StatusNotFound)
-		default:
-			t.Errorf("unexpected endpoint %s", r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer gateway.Close()
-	c, err := easyconnect.New(easyconnect.Options{Server: gateway.URL, Insecure: true, Dialer: &net.Dialer{}, Timeout: 3 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	var out, debug bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	ctx = diag.Start(diag.WithSink(ctx, func(line string) { fmt.Fprintln(&debug, line) }), "easyconnect")
-	if err := c.Login(ctx, "user", "password"); err != nil {
-		t.Fatal(err)
-	}
-	ticks := make(chan time.Time, 1)
-	runtime := tunRuntime{
-		open: func(netip.Addr, systemtun.PacketTunnel, systemtun.Plan) (tunRuntimeSession, error) {
-			return tunRuntimeSession{name: "fake", errors: linkErrors, close: func() error { return nil }}, nil
-		},
-		hosts: func(context.Context, vpnClient, *easyconnect.Tunnel, string, systemtun.Plan, map[string][]netip.Addr) (func() error, <-chan error, error) {
-			return func() error { return nil }, nil, nil
-		},
-		// Only a subsequent data channel failure should end this session.
-		keepalive: keepaliveTimer{ticks: ticks, cancel: func() { linkErrors <- io.EOF }},
-	}
-	err = runTUNRuntime(ctx, c, &easyconnect.Tunnel{}, systemtun.Plan{}, nil, &out, func() { ticks <- time.Now() }, runtime)
-	if !errors.Is(err, io.EOF) || !retrySession(err) {
-		t.Fatalf("expected retryable data channel error, got %v", err)
-	}
-	if !strings.Contains(debug.String(), "result=unsupported") || strings.Contains(out.String(), "keepalive succeeded") ||
-		strings.Contains(debug.String()+out.String(), "private-") {
-		t.Fatalf("unexpected keepalive logs: %s %s", out.String(), debug.String())
-	}
-}
 
 func TestTUNReconnectRefreshesNetworkAndCleansBeforeLogin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -115,7 +57,7 @@ func TestTUNReconnectRefreshesNetworkAndCleansBeforeLogin(t *testing.T) {
 					events = append(events, "mapping installed")
 					return func() error { events = append(events, "mapping removed"); return nil }, nil
 				})
-			}, keepalive: keepaliveTimer{ticks: ticks},
+			}, keepalive: keepaliveTimer{ticks: ticks, request: c.KeepAlive},
 		}
 		return runTUNRuntime(ctx, c, &easyconnect.Tunnel{IP: ip}, p, nil, io.Discard, func() {
 			ready()
@@ -148,6 +90,7 @@ func TestTUNCleanupOnSetupFailureAndCleanupFailureStopsReconnect(t *testing.T) {
 		failure := errors.New("DNS cleanup failed")
 		err := superviseSessions(context.Background(), true, io.Discard, func(ctx context.Context, _ bool, ready func()) error {
 			calls++
+			c := &reconnectClient{}
 			ticks := make(chan time.Time, 1)
 			ticks <- time.Now()
 			runtime := tunRuntime{
@@ -159,9 +102,9 @@ func TestTUNCleanupOnSetupFailureAndCleanupFailureStopsReconnect(t *testing.T) {
 						return nil, nil, io.EOF
 					}
 					return func() error { return nil }, nil, nil
-				}, keepalive: keepaliveTimer{ticks: ticks},
+				}, keepalive: keepaliveTimer{ticks: ticks, request: c.KeepAlive},
 			}
-			return runTUNRuntime(ctx, &reconnectClient{}, &easyconnect.Tunnel{}, systemtun.Plan{}, nil, io.Discard, ready, runtime)
+			return runTUNRuntime(ctx, c, &easyconnect.Tunnel{}, systemtun.Plan{}, nil, io.Discard, ready, runtime)
 		}, func(context.Context, time.Duration) error { t.Fatal("retried after failed cleanup"); return nil }, time.Now)
 		if calls != 1 || closed != 1 || !errors.Is(err, failure) {
 			t.Fatalf("calls=%d closes=%d err=%v", calls, closed, err)

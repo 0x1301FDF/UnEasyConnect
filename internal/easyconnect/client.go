@@ -31,13 +31,10 @@ import (
 )
 
 // ErrSessionExpired signals an expired session that may be reauthenticated.
-var ErrSessionExpired = errors.New("VPN session keepalive rejected")
+var ErrSessionExpired = errors.New("VPN session expired")
 
 // ErrSessionTerminated is an explicit server logout, not a transport failure.
 var ErrSessionTerminated = errors.New("EasyConnect 网关已主动结束此会话")
-
-// ErrKeepAliveUnsupported means the gateway lacks the optional HTTP heartbeat.
-var ErrKeepAliveUnsupported = errors.New("EasyConnect session keepalive unsupported")
 
 // ErrLoginUnconfirmed prevents replay when the gateway may have received the password.
 var ErrLoginUnconfirmed = errors.New("EasyConnect 登录结果未确认，请手动连接")
@@ -436,24 +433,6 @@ func (c *Client) checkPasswordChange(reply map[string]string) error {
 		c.passwordSession = session
 		c.passwordCode = code
 		return &PasswordChangeRequired{Code: code}
-	}
-	return nil
-}
-
-func (c *Client) KeepAlive(ctx context.Context) error {
-	if c.session == "" {
-		return errors.New("not authenticated")
-	}
-	reply, err := c.request(ctx, "GET", "/por/update_session.csp?apiversion=1&twfid="+url.QueryEscape(c.session), nil)
-	if err != nil {
-		var status *HTTPStatusError
-		if errors.As(err, &status) && status.Status == http.StatusNotFound {
-			return ErrKeepAliveUnsupported
-		}
-		return err
-	}
-	if reply["ErrorCode"] != "1" || reply["Message"] != "success" {
-		return ErrSessionExpired
 	}
 	return nil
 }

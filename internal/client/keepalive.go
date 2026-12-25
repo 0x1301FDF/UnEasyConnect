@@ -2,29 +2,33 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"uneasyconnect/internal/atrust"
 	diag "uneasyconnect/internal/diagnostic"
-	"uneasyconnect/internal/easyconnect"
 )
 
 type keepaliveTimer struct {
-	ticks  <-chan time.Time
-	cancel func()
+	ticks   <-chan time.Time
+	cancel  func()
+	request func(context.Context) error
 }
 
-// Schedule HTTP checks on the session loop, including checks after resume.
+// Only protocols with a periodic check need a session-loop timer.
+// EasyConnect manages its own command, data and TimeQuery connections.
 func newKeepaliveTimer(c vpnClient) keepaliveTimer {
+	periodic, ok := c.(interface{ KeepAlive(context.Context) error })
+	if !ok {
+		return keepaliveTimer{} // nil ticks disable the select case.
+	}
 	if _, ok := c.(*atrust.Client); ok && macSessionState != nil {
 		ticks, stop := resumeTicks(macSessionState)
-		return keepaliveTimer{ticks, stop}
+		return keepaliveTimer{ticks: ticks, cancel: stop, request: periodic.KeepAlive}
 	}
 	t := time.NewTicker(time.Minute)
-	return keepaliveTimer{t.C, t.Stop}
+	return keepaliveTimer{ticks: t.C, cancel: t.Stop, request: periodic.KeepAlive}
 }
 
 func (k *keepaliveTimer) stop() {
@@ -34,17 +38,10 @@ func (k *keepaliveTimer) stop() {
 	*k = keepaliveTimer{}
 }
 
-func (k *keepaliveTimer) check(ctx context.Context, c vpnClient, out io.Writer) error {
+func (k *keepaliveTimer) check(ctx context.Context, out io.Writer) error {
 	start := time.Now()
-	err := c.KeepAlive(ctx)
+	err := k.request(ctx)
 	elapsed := time.Since(start).Milliseconds()
-	if errors.Is(err, easyconnect.ErrKeepAliveUnsupported) {
-		// Leave tunnel error handling active. A new session gets a fresh timer.
-		k.stop()
-		diag.Printf(ctx, "keepalive elapsed_ms=%d result=unsupported status=404", elapsed)
-		fmt.Fprintln(out, "EasyConnect HTTP session keepalive disabled (HTTP 404). VPN tunnel remains open.")
-		return nil
-	}
 	diag.Printf(ctx, "keepalive elapsed_ms=%d result=%s", elapsed, diag.Result(err))
 	if err == nil {
 		fmt.Fprintln(out, "VPN session keepalive succeeded")
